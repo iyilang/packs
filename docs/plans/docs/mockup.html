@@ -341,9 +341,11 @@ a.chip:hover{border-color:var(--brand);color:var(--brand-deep)}
 .search-results li span{color:var(--mute);font:10px var(--font-mono);white-space:nowrap}
 .search-results p{margin:0;font-size:12px;color:var(--mute)}
 .filter-empty{padding:30px 20px;border:1px dashed var(--hairline);border-radius:8px;text-align:center;color:var(--mute);font-size:13px;margin:0 0 30px}
-.module-grid .package p{font-family:var(--font-text)}
-.module-grid .package{min-width:0}
-.module-grid .package h3{font-family:var(--font-mono);font-size:17px;letter-spacing:-.3px;overflow-wrap:anywhere}
+.module-grid{list-style:none;margin:0;padding:0;border-top:1px solid var(--hairline)}
+.module-grid li{padding:16px 0;border-bottom:1px solid var(--hairline)}
+.module-grid h3{font-family:var(--font-mono);font-size:17px;letter-spacing:-.3px;overflow-wrap:anywhere;margin:0}
+.module-grid p{font-family:var(--font-text);margin:5px 0}
+.module-grid .module-counts{font-size:12px;color:var(--mute)}
 .doc .doc-h{font-family:var(--font-text);font-size:15px;font-weight:500;color:var(--ink);margin:22px 0 8px}
 .state{border:1px dashed var(--hairline);border-radius:8px;padding:34px 34px 26px;margin:0 0 34px}
 .state h2{font-size:22px;font-weight:500;margin:0 0 10px}
@@ -857,7 +859,7 @@ ${versionList(activeModule)}
 }
 function head({ title, h1, sans, lead, tags, crumbs }) {
   return `<nav class="breadcrumbs" aria-label="Breadcrumb">${crumbs}</nav>
-<div class="docs-head"><h1 class="${sans ? 'sans' : ''}">${h1}<span class="accent">.</span></h1>
+<div class="docs-head"><h1 class="${sans ? 'sans' : ''}">${h1}</h1>
 ${lead ? `<p class="lead">${lead}</p>` : ''}<div class="docs-tags">${tags || ''}</div></div>`;
 }
 const crumbBase = () => `<a class="text-link" href="#/packages/db">Packages</a> / <a class="text-link" href="#/packages/db">Data &amp; serialization</a> / <a class="text-link" href="#/packages/db">db</a> / `;
@@ -871,16 +873,15 @@ function oldNotice(module) {
 }
 
 function renderOverview() {
-  const cards = API.modules.map(m => {
+  const rows = API.modules.map(m => {
     const types = m.flat.length, fns = m.api.functions.length;
     const lead = m.api.functions.find(f => f.doc) || m.flat.find(t => t.doc);
     const counts = [types && `${types} type${types > 1 ? 's' : ''}`, fns && `${fns} def${fns > 1 ? 's' : ''}`, m.api.impls.length && `${m.api.impls.length} impl${m.api.impls.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
-    return `<article class="package" data-search="${esc((m.module + ' ' + m.flat.map(t => t.full).join(' ') + ' ' + m.api.functions.map(f => f.name).join(' ')).toLowerCase())}">
-<div class="package-top"><span class="package-icon">${esc(m.module.split('/').pop()[0])}</span><span class="badge module">${route.version}</span></div>
-<h3><a href="${here(m.module)}">${esc(m.module)}<span aria-hidden="true">↗</span></a></h3>
+    return `<li data-search="${esc((m.module + ' ' + m.flat.map(t => t.full).join(' ') + ' ' + m.api.functions.map(f => f.name).join(' ')).toLowerCase())}">
+<h3><a href="${here(m.module)}">${esc(m.module)}</a></h3>
 <p>${lead ? plain(firstSentence(lead.doc)) : ''}</p>
-<div class="package-bottom"><span>${counts}</span></div>
-</article>`;
+<div class="module-counts">${counts}</div>
+</li>`;
   }).join('\n');
   return `<section class="docs"><div class="catalog">${aside('', true)}
 <div>
@@ -891,7 +892,7 @@ ${oldNotice('')}
 <pre><code>iyi get ${PKG} --as db
 import db                 # Db.open and the driver registry
 import db/db/core::*      # the package's other modules, under the short name</code></pre>
-<div class="package-grid module-grid" id="filterable">${cards}</div>
+<ul class="module-grid" id="filterable">${rows}</ul>
 </div></div></section>`;
 }
 
@@ -959,7 +960,7 @@ ${head({ h1: 'db', sans: true, lead: 'Database API for iyi', tags: `<span class=
 function renderLicence() {
   return `<section class="detail">
 <nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="#/packages/db">Packages</a> / <a class="text-link" href="#/packages/db">Other</a> / <a class="text-link" href="#/packages/db">solidb_iyi</a> / <span aria-current="page">Docs</span></nav>
-<h1>solidb_iyi<span class="accent">.</span></h1>
+<h1>solidb_iyi</h1>
 <p class="lead">SoliDB native driver for iyi (binary protocol, pure iyi)</p>
 <span class="badge module">v0.1.0</span>
 <div class="detail-grid">
@@ -1022,7 +1023,7 @@ function renderPackage(slug) {
   const readme = document.getElementById(isDb ? 'readme-db' : 'readme-slang').innerHTML;
   return `<section class="detail">
 <nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="#/packages/db">Packages</a> / <a class="text-link" href="#/packages/db">${live.cat}</a> / <span aria-current="page">${live.name}</span></nav>
-<h1>${live.name}<span class="accent">.</span></h1>
+<h1>${live.name}</h1>
 <p class="lead">${live.desc}</p>
 <span class="badge module">${live.ver}</span>
 <div class="detail-grid">
