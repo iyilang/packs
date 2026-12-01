@@ -7,6 +7,16 @@
 <div>
 <h2>Get started</h2>
 <pre><code><%= pack.usage %></code></pre>
+<% if docs_enabled && !pack.std? -%>
+<h2>Docs</h2>
+<% if !docs_allowed -%>
+<p>Docs are not shown because the package licence is not on the redistribution allowlist.</p>
+<% elsif docs_built -%>
+<p><a href="/<%= pack.module %>">Read the API docs</a> (<%= docs_latest %>).</p>
+<% else -%>
+<p>Docs are not built for <%= pack.name %>.<% unless docs_reason.empty? %> <%= docs_reason %><% end %></p>
+<% end -%>
+<% end -%>
 <% if pack.std? -%>
 <h2>Notes</h2>
 <p><%= pack.note %></p>

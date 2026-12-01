@@ -1,0 +1,11 @@
+<section class="detail docs">
+<nav class="breadcrumbs"><a href="/<%= pack.module %>"><%= pack.name %> docs</a> / <%= module_name %></nav>
+<h1><%= module_name %></h1>
+<p><%= version %></p>
+<% unless version == versions.last -%>
+<p>You are reading <%= version %>. <a href="/<%= pack.module %>/<%= module_name %>">Read the latest version</a>.</p>
+<% end -%>
+<%= raw(body) %>
+<h2>Versions</h2>
+<ul><% versions.each do |v| %><li><a href="/<%= pack.module %>@<%= v %>/<%= module_name %>"><%= v %></a></li><% end %></ul>
+</section>

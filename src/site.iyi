@@ -3,6 +3,7 @@ module src/site
 import std/digest::{SHA256}
 import std/file::{File}
 import std/list::{List}
+import std/json::{JSON}
 import std/text
 import std/time::{Time}
 import std/uri::{URI}
@@ -17,6 +18,8 @@ import src/catalog::*
 import src/modules::{activity, ago}
 import src/markdown::{render_markdown}
 import src/seo::*
+import src/docs::*
+import src/docs_files::*
 
 # The pages of the directory, rendered on each request from the catalog in
 # SQLite. The HTML is in the `.eiy` templates under src/views/, compiled into
@@ -109,9 +112,67 @@ def detail_page(db : Database, slug : String) : String | StatusError | DBError
   readme_html = readme_source.strip.empty? ? "" : render_markdown(readme_source, readme_base)
   requires = pack.requires.split(' ').reject(&.empty?)
   now = Time.utc
+  docs_enabled = !docs_packages.empty?
+  docs_allowed = docs_license?(pack)
+  versions = docs_versions(pack.module)
+  docs_latest = versions.empty? ? "" : versions.last
+  docs_reason = docs_latest.empty? ? "" : (docs_file(pack.module, docs_latest, ".error.txt") || "")
+  docs_built = !docs_latest.empty? && !docs_file(pack.module, docs_latest, ".json").nil?
   meta = Meta.new(clip(pack.description.empty? ? "#{pack.name} for iyi" : "#{pack.name}: #{pack.description}", 60) + " · iyipacks",
     clip(package_summary(pack, users.size)), "/packages/" + pack.slug, true, package_data(pack, category))
   render "views/detail.eiy", "views/layout.eiy"
+end
+
+def docs_license?(pack : Package) : Bool
+  ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Zlib", "0BSD", "Unlicense"].includes?(pack.license)
+end
+
+def docs_page(db : Database, env : Context, rest : String) : String | StatusError | DBError | Nil
+  path = "github.com/" + rest
+  return StatusError.new(404) if path.includes?("%") || path.includes?("\\") || path.split('/').any? { |part| part == "." || part == ".." || part.empty? }
+  package = docs_packages.select { |name| path == name || path.starts_with?(name + "/") || path.starts_with?(name + "@") }.sorted_by(&.size).last?
+  return StatusError.new(404) unless package
+  listed = packages(db)!
+  pack = listed.find { |p| p.module == package }
+  return StatusError.new(404) unless pack && docs_license?(pack)
+  versions = docs_versions(package)
+  return StatusError.new(404) if versions.empty?
+  remaining = path[package.size, path.size - package.size]
+  version = versions.last
+  if remaining.starts_with?("@")
+    parts = remaining[1, remaining.size - 1].split("/", 2)
+    version = parts[0]
+    remaining = parts.size == 2 ? "/" + parts[1] : ""
+  end
+  return StatusError.new(404) unless valid_version?(version) && versions.includes?(version)
+  if reason = docs_file(package, version, ".error.txt")
+    env.response.content_type = "text/html; charset=utf-8"
+    built_version = versions.reversed.find { |v| !docs_file(package, v, ".json").nil? } || ""
+    meta = Meta.new("Docs not built · iyipacks", "Docs are not available for this version.", nil, false)
+    body = render "views/docs_missing.eiy", "views/layout.eiy"
+    env.halt(404, body)
+    return nil
+  end
+  source = docs_file(package, version, ".json")
+  return StatusError.new(404) unless source
+  return env.text(source, content_type: "application/json") if remaining == "/-/exports.json"
+  document = JSON.parse(source)
+  module_name = remaining.empty? ? "" : remaining[1, remaining.size - 1]
+  return StatusError.new(404) if !remaining.empty? && !remaining.starts_with?("/")
+  mod = module_name.empty? ? nil : doc_module(document, module_name)
+  return StatusError.new(404) if !module_name.empty? && !mod
+  canonical = "/" + package + (version == versions.last ? "" : "@" + version) + (module_name.empty? ? "" : "/" + module_name)
+  description = mod ? module_summary(mod) : pack.description
+  description = pack.description if description.empty?
+  title = (module_name.empty? ? pack.name : module_name) + " · iyi API reference"
+  meta = Meta.new(title, clip(description), canonical, version == versions.last, docs_data(title, description, canonical))
+  if mod
+    body = module_content(mod, package)
+    render "views/docs_module.eiy", "views/layout.eiy"
+  else
+    body = module_overview(document, package, version)
+    render "views/docs_overview.eiy", "views/layout.eiy"
+  end
 end
 
 # The description search engines show for a package.
@@ -185,6 +246,10 @@ pub def site_routes(db : Database) : Router
     end
   end
 
+  router.get "/github.com/*rest" do |env|
+    docs_page(db, env, env.params.url["rest"])
+  end
+
   router.get "/about" do |env|
     about_page
   end
@@ -206,7 +271,18 @@ pub def site_routes(db : Database) : Router
     in Array(Category)
       case listed = packages(db)
       in DBError then listed
-      in Array(Package) then env.xml(sitemap(found, listed))
+      in Array(Package)
+        docs_paths = [] of String
+        listed.each do |pack|
+          next unless docs_license?(pack)
+          versions = docs_versions(pack.module)
+          next if versions.empty?
+          source = docs_file(pack.module, versions.last, ".json")
+          next unless source
+          docs_paths << "/" + pack.module
+          JSON.parse(source)["modules"].as_a.each { |mod| docs_paths << "/" + pack.module + "/" + mod["module"].as_s }
+        end
+        env.xml(sitemap(found, listed, docs_paths))
       end
     end
   end

@@ -46,6 +46,10 @@ unless set; canonical links, the sitemap and link previews use it.
 `DATABASE_URL` names another catalog, e.g.
 `DATABASE_URL='sqlite3:./other.db?foreign_keys=on'`. `IYI_WEB_ENV=production`
 hides error details from visitors.
+`DOCS_DIR` points to the generated API docs, defaulting to `./data/docs`.
+It contains `packages.txt`, then each package's `@v/list` and versioned
+`.json` exports or `.error.txt` build failures. Without that data the
+directory behaves as before.
 
 ## Routes
 
@@ -54,6 +58,8 @@ hides error details from visitors.
 | `/` | Every package, the most recently pushed first; `?q=`, `?category=` and `?sort=` (`packages`, `name`, `reverse`, `stars`, `used`, `updated`) search, filter and sort |
 | `/categories/:slug` | One category |
 | `/packages/:slug` | A package: install command, source, GitHub numbers, what it requires and what uses it, its README; a slug the module had before, as before its repository was renamed, redirects (301) to it |
+| `/github.com/OWNER/REPO[@VERSION][/MODULE]` | API overview or module reference for an allowed package and version |
+| `/github.com/OWNER/REPO[@VERSION]/-/exports.json` | The compiler's stored exports JSON |
 | `/about` | About the directory |
 | `/packages.json` | The catalog as JSON |
 | `/sitemap.xml`, `/robots.txt` | For search engines |
