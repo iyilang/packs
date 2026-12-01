@@ -250,3 +250,15 @@ footer>span{order:3;width:100%}
 .button:disabled{opacity:.45;cursor:default}
 
 
+.docs-module-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--hairline)}
+.docs-module-list li{padding:16px 0;border-bottom:1px solid var(--hairline)}
+.docs-module-list h3{font-family:var(--font-mono);font-size:17px;overflow-wrap:anywhere;margin:0}
+.docs-module-list p{margin:5px 0}
+.docs-module-list small{font-size:12px;color:var(--mute)}
+.docs-entry pre{overflow-x:auto}
+.docs h1{font:500 44px/1.1 var(--font-mono);letter-spacing:-1.5px;overflow-wrap:anywhere}
+.docs pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--raise);border:1px solid var(--hairline);padding:14px 18px;border-radius:8px;color:var(--ink);font:12.5px/1.7 var(--font-mono);margin:0 0 16px}
+.docs-entry{border-top:1px solid var(--hairline);padding:34px 0 18px;scroll-margin-top:60px}
+.docs-entry h3{font:500 24px/1.2 var(--font-mono);letter-spacing:-.6px;overflow-wrap:anywhere}
+.docs-entry pre{border-left:3px solid var(--brand)}
+.docs-entry p{color:var(--graphite);font-size:14px;line-height:1.75;max-width:760px}
