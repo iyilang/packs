@@ -107,10 +107,16 @@ function render() {
   try { html = route.site === 'docs' ? renderDocs() : renderPacks(); }
   catch (e) { console.error(e); html = notFound(String(e.message || e)); }
   if (html === null) return; // redirected
-  const main = document.getElementById('main');
-  main.innerHTML = html;
-  document.getElementById('site-header').innerHTML = route.site === 'docs' ? docsHeader() : packsHeader();
-  document.getElementById('site-footer').innerHTML = route.site === 'docs' ? docsFooter() : packsFooter();
+  // Each site is drawn with its own chrome and its own stylesheet, the live
+  // one: packs' public/style.css, or iyi.dev's Page.css. Only the active
+  // site's sheet applies, so neither borrows the other's rules.
+  document.getElementById('css-packs').media = route.site === 'packs' ? 'all' : 'not all';
+  document.getElementById('css-docs').media = route.site === 'docs' ? 'all' : 'not all';
+  document.documentElement.dataset.site = route.site;
+  const site = document.getElementById('site');
+  site.innerHTML = route.site === 'docs'
+    ? `<a class="skip" href="#main" data-astro-cid-ybatimd6 data-skip>Skip to content</a>${docsHeader()}<main id="main" tabindex="-1" data-astro-cid-ybatimd6>${docsBar()}<div class="wrap">${html}</div></main>${docsFooter()}`
+    : `<a class="skip-link" href="#main" data-skip>Skip to content</a><div class="shell"><header>${packsHeader()}</header><main id="main" tabindex="-1">${html}</main>${packsFooter()}</div>`;
   document.title = (page.title ? page.title + ' · ' : '') + (route.site === 'docs' ? 'iyi docs' : 'iyipacks');
   mockbar();
   wire();
@@ -144,15 +150,28 @@ function searchForm({ id, action, placeholder, noun, value = '' }) {
     <p class="visually-hidden" role="status" data-suggest-status></p>
   </form>`;
 }
+// packs src/views/layout.eiy at f4ebe39, as served by packs.iyi.dev.
 function packsHeader() {
   return `<a class="logo" href="#/" aria-label="iyipacks home"><span class="logo-mark">${LOGO}</span><span class="logo-name"><b>iyi</b>packs<span class="accent">.</span></span></a>
-  <div class="masthead-search">${searchForm({ id: 'masthead-search', action: '/search', placeholder: 'Search modules, authors or topics', noun: 'module', value: route.path === '/search' ? route.query.get('q') || '' : '' })}</div>
-  <nav aria-label="Main navigation"><a href="#/?anchor=catalog" data-jump="catalog">Packages</a><a href="#/search">Browse</a><a href="#/docs">Documentation</a><a class="header-std" href="#/docs/std">Standard library reference</a></nav>
-  <a class="header-link" href="https://iyi.dev/" target="_blank" rel="noopener noreferrer">iyi language ↗</a>`;
+<nav aria-label="Main navigation">
+<a href="#/?anchor=catalog" data-jump="catalog">Packages</a>
+<a href="#/?anchor=categories" data-jump="categories">Categories</a>
+<a href="#/about">About</a>
+</nav>
+<a class="header-link" href="https://iyi.dev/" target="_blank" rel="noopener noreferrer">iyi language ↗</a>`;
 }
 function packsFooter() {
-  return `<section class="closing" aria-label="Build something iyi"><div class="eyebrow">THE FIRST PACKAGES. YOURS COULD BE NEXT.</div><h2>Build something <em>iyi.</em></h2><a class="text-link" href="https://github.com/iyilang/iyi" target="_blank" rel="noopener noreferrer">Meet the language ↗</a></section>
-  <footer><a class="footer-logo" href="#/">iyi<span class="accent">packs.</span></a><span>A community-minded directory. Built with iyi. <a href="#/docs/std">Standard library reference</a> lives on docs.iyi.dev.</span><a href="https://github.com/iyilang/packs" target="_blank" rel="noopener noreferrer">About the catalog ↗</a></footer>`;
+  return `<section class="closing" aria-label="Build something iyi">
+<div class="eyebrow">THE FIRST PACKAGES. YOURS COULD BE NEXT.</div>
+<h2>Build something <em>iyi.</em></h2>
+<a class="text-link" href="https://github.com/iyilang/iyi" target="_blank" rel="noopener noreferrer">Meet the language ↗</a>
+</section>
+<footer>
+<a class="footer-logo" href="#/">iyi<span class="accent">packs.</span></a>
+<span>A community-minded directory. Built with iyi.</span>
+<a href="#/docs/std">Standard library reference ↗</a>
+<a href="https://github.com/iyilang/packs" target="_blank" rel="noopener noreferrer">About the catalog ↗</a>
+</footer>`;
 }
 
 // --------------------------------------------------------------- packs routes
@@ -179,10 +198,7 @@ function packsHome() {
   list.sort(sorts[sort] || sorts.updated);
   const topics = topicCounts();
   const label = topic === '_none' ? 'Uncategorized' : topic || 'Discover packages';
-  const card = m => `<article class="package"><div class="package-top"><span class="package-icon" aria-hidden="true">${esc(m.slug[0])}</span><span class="badge module">${esc(m.version || 'No release')}</span></div>
-    <h3><a href="${modHref(m)}">${esc(m.name)}<span aria-hidden="true">↗</span></a></h3><p>${esc(m.description)}</p>
-    <p class="package-stats">${esc(['★ ' + m.stars, m.dependents ? 'used by ' + m.dependents : '', m.pushed ? 'updated ' + ago(m.pushed) : ''].filter(Boolean).join(' · '))}</p>
-    <div class="package-bottom">${m.topics.length ? `<span class="shard-topics">${m.topics.slice(0, 3).map(t => `<a href="${href('/', { topic: t })}">${esc(t)}</a>`).join(' · ')}</span>` : `<a href="${href('/', { topic: '_none' })}">Uncategorized</a>`}</div></article>`;
+  const card = m => packCard(m, 3);
   return `<section class="hero"><div><div class="eyebrow"><span class="dot"></span>THE IYI PACKAGE DIRECTORY</div>
     <h1>Find an iyi package.<br>Or write <em>the next one.</em></h1>
     <p>Every iyi module on GitHub, in one place.<br class="desktop">Crystal shards are supported too, with iyi build --crystal.</p>
@@ -191,19 +207,19 @@ function packsHome() {
     <div class="art-term"><div class="art-line"><span class="art-prompt">&gt;</span> iyi get github.com/sdogruyol/iyi-web --as web</div><div class="art-line art-out"><span class="art-ok">added</span> github.com/sdogruyol/iyi-web v0.6.0</div></div>
     <div class="art-file"><div class="art-name">your_app.iyi</div><div class="art-line art-add">import web/iyi_web/dsl::*</div><div class="art-line art-add">get "/" do |env|</div><div class="art-line art-add">&nbsp;&nbsp;"It works!"</div><div class="art-line art-add">end</div><div class="art-line art-add">run</div></div>
     <div class="art-term"><div class="art-line"><span class="art-prompt">&gt;</span> iyi run your_app.iyi</div><div class="art-line art-out">iyi-web is ready to lead at http://localhost:3000</div><div class="art-line"><span class="art-prompt">&gt;</span> curl localhost:3000</div><div class="art-line art-out">It works!</div></div></div></section>
-  <div class="stats"><span><b>${MODS.length}</b> packages</span><span><b>${topics.length}</b> topics</span><span><span class="dot"></span> Served by iyi</span><span class="stats-note">A small ecosystem. A good beginning.</span></div>
-  <section id="catalog" class="catalog"><aside id="categories"><div class="eyebrow">BROWSE BY TOPIC</div>
-    <a class="category-link${!topic ? ' active' : ''}" href="${href('/', { q: route.query.get('q'), sort: route.query.get('sort') })}"><span>All packages</span><span>${MODS.length}</span></a>
+  <div class="stats"><span><b>${MODS.length}</b> packages</span><span><b>${topics.length}</b> categories</span><span><span class="dot"></span> Served by iyi</span><span class="stats-note">A small ecosystem. A good beginning.</span></div>
+  <section id="catalog" class="catalog"><aside id="categories"><div class="eyebrow">BROWSE BY CATEGORY</div>
+    <a class="category-link${!topic ? ' active' : ''}" href="${href('/', { q: route.query.get('q'), sort: route.query.get('sort') })}"><span>⊞ &nbsp; All packages</span><span>${MODS.length}</span></a>
     ${topics.map(([t, n]) => `<a class="category-link${topic === t ? ' active' : ''}" href="${href('/', { topic: t, q: route.query.get('q'), sort: route.query.get('sort') })}"><span>${esc(t)}</span><span>${n}</span></a>`).join('')}
     <a class="category-link${topic === '_none' ? ' active' : ''}" href="${href('/', { topic: '_none', q: route.query.get('q'), sort: route.query.get('sort') })}"><span>Uncategorized</span><span>${uncategorized().length}</span></a>
     <div class="aside-note"><span aria-hidden="true">↗</span><h3>Made for builders.</h3><p>The iyi modules on GitHub, with their numbers.</p><a href="#/about">About this directory →</a></div></aside>
   <div class="results"><div class="section-title"><h2 id="results-title">${esc(label)}</h2><span id="results-count">${list.length} packages</span></div>
-    <form class="filters" id="filters" data-action="/">
+    <form class="filters" id="filters" data-action="/" data-search-action="/search">
       <label class="search"><span aria-hidden="true">⌕</span><input id="search" name="q" value="${esc(route.query.get('q') || '')}" placeholder="Search packages…" aria-label="Search packages"><kbd>/</kbd></label>
-      <select name="topic" aria-label="Topic"><option value="">All topics</option>${topics.map(([t]) => `<option value="${esc(t)}"${topic === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}<option value="_none"${topic === '_none' ? ' selected' : ''}>Uncategorized</option></select>
+      <select name="topic" aria-label="Category"><option value="">All categories</option>${topics.map(([t]) => `<option value="${esc(t)}"${topic === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}<option value="_none"${topic === '_none' ? ' selected' : ''}>Uncategorized</option></select>
       <select name="sort" aria-label="Sort order">${[['updated', 'Recently updated'], ['name', 'Name A–Z'], ['reverse', 'Name Z–A'], ['stars', 'Most stars'], ['used', 'Most used']].map(([v, l]) => `<option value="${v}"${sort === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <button type="submit">Search →</button></form>
-    <div class="catalog-note"><span class="dot"></span>Numbers from GitHub, as imported. Topics are the repository's own GitHub topics. No invented popularity scores.</div>
+    <div class="catalog-note"><span class="dot"></span>Numbers from GitHub, as imported. No invented popularity scores.</div>
     <div class="package-grid" id="package-grid">${list.map(card).join('')}</div>
     ${list.length ? '' : `<div class="empty" id="empty"><h3>No packages found.</h3><p>Try another search or clear your filters.</p><a class="button" href="#/">Clear filters ↗</a></div>`}
   </div></section>`;
@@ -231,36 +247,35 @@ function searchPage() {
   const licenses = [...new Set(MODS.map(m => m.license).filter(Boolean))].sort();
   const state = { q: qRaw, sort: sort === 'dependents' ? '' : sort, license, min_stars: minStars, has_docs: hasDocs ? 'true' : '', topic };
   const active = license || minStars || hasDocs || topic || sort !== 'dependents';
-  const sel = (name, id, label, opts, cur) => `<div class="filter-group"><label for="${id}">${label}</label><select name="${name}" id="${id}" class="filter-select">${opts.map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
-  return `<section class="cs-section"><div class="page-header"><h1>${esc(page.title)}</h1>
-    ${qRaw ? `<p class="search-results-count">Found ${total} module${total === 1 ? '' : 's'} matching <strong>${esc(qRaw)}</strong></p>` : ''}</div>
-    <div class="filters-section"><form class="filters-form" data-action="/search">${qRaw ? `<input type="hidden" name="q" value="${esc(qRaw)}">` : ''}
-      <div class="filters-row">
-        ${sel('sort', 'sort', 'Sort by:', [['dependents', 'Most Depended On'], ['stars', 'Most Stars'], ['updated', 'Recently Updated'], ['name', 'Name A-Z']], sort)}
-        ${sel('license', 'license', 'License:', [['', 'All Licenses'], ...licenses.map(l => [l, l]), ['_none', 'Not declared']], license)}
-        ${sel('min_stars', 'min_stars', 'Min Stars:', [['', 'Any'], ['1', '1+'], ['3', '3+'], ['5', '5+']], minStars)}
-        ${sel('topic', 'topic-filter', 'Topic:', [['', 'All topics'], ...topicCounts().map(([t]) => [t, t]), ['_none', 'Uncategorized']], topic)}
-        <div class="filter-group"><label><input type="checkbox" name="has_docs" value="true"${hasDocs ? ' checked' : ''}> Has Documentation</label></div>
-        <div class="filter-group"><button type="submit" class="button">Apply Filters</button></div>
-        ${active ? `<div class="filter-group"><a class="button button-secondary" href="${href('/search', { q: qRaw })}">Clear Filters</a></div>` : ''}
-      </div></form></div>
-    ${shown.length ? `<div class="shard-list">${shown.map(m => shardCard(m, 2)).join('')}</div>
-      ${pages > 1 ? `<div class="pagination">${pg > 1 ? `<a class="pagination-link" href="${href('/search', { ...state, page: pg - 1 })}">← Previous</a>` : ''}<span class="pagination-info">Page ${pg} of ${pages}</span>${pg < pages ? `<a class="pagination-link" href="${href('/search', { ...state, page: pg + 1 })}">Next →</a>` : ''}</div>` : ''}`
-      : `<div class="empty-state"><p>${qRaw ? 'No modules found matching your search.' : 'No modules available yet.'}</p>${qRaw || active ? `<a class="button" href="#/search">View All Modules</a>` : ''}</div>`}
+  const sel = (name, label, opts, cur) => `<select name="${name}" aria-label="${label}">${opts.map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<section class="detail search-page"><nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="#/?anchor=catalog">Packages</a> / <span aria-current="page">Search</span></nav>
+    <h1>${qRaw ? `Search: ${esc(qRaw)}` : 'Browse modules'}<span class="accent">.</span></h1>
+    ${qRaw ? `<p class="lead search-results-count">Found ${total} module${total === 1 ? '' : 's'} matching <strong>${esc(qRaw)}</strong></p>` : `<p class="lead search-results-count">${total} module${total === 1 ? '' : 's'}</p>`}
+    <form class="filters search-filters" data-action="/search">
+      <label class="search"><span aria-hidden="true">⌕</span><input id="search" name="q" value="${esc(qRaw)}" placeholder="Search packages…" aria-label="Search packages"><kbd>/</kbd></label>
+      ${sel('sort', 'Sort by', [['dependents', 'Most depended on'], ['stars', 'Most stars'], ['updated', 'Recently updated'], ['name', 'Name A–Z']], sort)}
+      ${sel('license', 'License', [['', 'All licenses'], ...licenses.map(l => [l, l]), ['_none', 'License not declared']], license)}
+      ${sel('min_stars', 'Minimum stars', [['', 'Any stars'], ['1', '1+ stars'], ['3', '3+ stars'], ['5', '5+ stars']], minStars)}
+      ${sel('topic', 'Category', [['', 'All categories'], ...topicCounts().map(([t]) => [t, t]), ['_none', 'Uncategorized']], topic)}
+      <label class="check"><input type="checkbox" name="has_docs" value="true"${hasDocs ? ' checked' : ''}> Has documentation</label>
+      <button type="submit">Apply filters →</button>
+    </form>
+    <div class="catalog-note"><span class="dot"></span>${active ? `Filtered. <a class="text-link clear-filters" href="${href('/search', { q: qRaw })}">Clear filters</a>` : 'Sorted by how many indexed modules require each one, then stars.'}</div>
+    ${shown.length ? `<h2 class="visually-hidden">Results</h2><div class="package-grid" id="package-grid">${shown.map(m => packCard(m, 3)).join('')}</div>
+      ${pages > 1 ? `<nav class="pagination" aria-label="Pages">${pg > 1 ? `<a class="text-link pagination-link" href="${href('/search', { ...state, page: pg - 1 })}">← Previous</a>` : ''}<span class="pagination-info">Page ${pg} of ${pages}</span>${pg < pages ? `<a class="text-link pagination-link" href="${href('/search', { ...state, page: pg + 1 })}">Next →</a>` : ''}</nav>` : ''}`
+      : `<div class="empty"><h3>${qRaw ? 'No modules found matching your search.' : 'No modules available yet.'}</h3><p>Try another search or clear your filters.</p>${qRaw || active ? `<a class="button" href="#/search">View all modules ↗</a>` : ''}</div>`}
   </section>`;
 }
 
-// crystalshards ShardCard.
-function shardCard(m, level) {
+// A packs card (src/views/listing.eiy), carrying what a crystalshards
+// ShardCard adds: the docs link and the license.
+function packCard(m, level) {
   const v = latest(m);
-  return `<article class="shard-card"><div class="shard-card-header"><h${level} class="shard-name"><a href="${modHref(m)}">${esc(m.name)}</a></h${level}>${v ? `<span class="version-number">${esc(v.tag)}</span>` : ''}</div>
-    <p class="shard-identity">${esc(m.module)}</p>
-    ${m.description ? `<p class="shard-description">${esc(m.description)}</p>` : ''}
-    <div class="shard-meta"><span class="shard-stars">${ICON.star}${m.stars} <span class="visually-hidden">stars</span></span>
-      <span class="shard-dependents">${ICON.graph}${m.dependents} <span class="visually-hidden">dependents</span></span>
-      <a class="shard-docs-link" href="${docsHref(m)}">${ICON.file}Docs<span class="visually-hidden"> for ${esc(m.name)}</span></a>
-      ${m.topics.length ? `<span class="shard-topics">${m.topics.map(t => `<a class="topic-chip" href="${href('/search', { topic: t })}">${esc(t)}</a>`).join('')}</span>` : ''}
-      ${m.license ? `<span class="shard-license">${esc(m.license)}</span>` : ''}</div></article>`;
+  const cat = m.topics.length ? `<a href="${href('/', { topic: m.topics[0] })}#catalog">${esc(m.topics[0])}</a>` : `<a href="${href('/', { topic: '_none' })}">Uncategorized</a>`;
+  return `<article class="package"><div class="package-top"><span class="package-icon" aria-hidden="true">${esc(m.slug[0])}</span><span class="badge module">${esc(v ? v.tag : 'No release')}</span></div>
+    <h${level}><a href="${modHref(m)}">${esc(m.name)}<span aria-hidden="true">↗</span></a></h${level}><p>${esc(m.description)}</p>
+    <p class="package-stats">${esc(['★ ' + m.stars, m.dependents ? 'used by ' + m.dependents : '', m.pushed ? 'updated ' + ago(m.pushed) : ''].filter(Boolean).join(' · '))}</p>
+    <div class="package-bottom">${cat}<span class="package-links"><a href="${docsHref(m)}">Docs<span class="visually-hidden"> for ${esc(m.name)}</span></a>${m.license ? ` · ${esc(m.license)}` : ''}</span></div></article>`;
 }
 
 // crystalshards Shards::ShowPage, section for section, in order.
@@ -287,25 +302,24 @@ function modulePage(pathRaw) {
     <ul class="version-picker-list">${versions.map((v, i) => { const cur = v.tag === sel.tag; const body = `<span class="version-picker-label">${esc(v.tag)}</span>${i === 0 ? '<span class="badge badge-latest">latest</span>' : ''}${v.mod ? '' : '<span class="badge badge-warn">no iyi.mod</span>'}<span class="version-date">${fmtDate(v.date)}</span>`; return `<li class="version-picker-item"${cur ? ' aria-current="true"' : ''}>${cur ? `<span class="version-picker-option version-picker-option-static">${body}</span>` : `<a class="version-picker-option" href="${modHref(m, v.tag)}">${body}</a>`}</li>`; }).join('')}</ul></details>`;
 
   const notices = [];
-  const notice = (level, icon, text) => `<div class="shard-notice shard-notice-${level}">${ICON[icon]}<p>${text}</p></div>`;
+  const notice = (level, icon, text) => `<div class="module-notice module-notice-${level}">${ICON[icon]}<p>${text}</p></div>`;
   if (!versions.length) notices.push(notice('info', 'tag', `No tagged releases. <code>iyi get</code> resolves a version from a git tag, and this repository has none, so it takes the default branch (<code>${esc(m.default_branch)}</code>) as the latest and records a pseudo-version for the commit.`));
   else if (sel && !sel.mod) notices.push(notice('warn', 'warn', `There is no iyi.mod at ${esc(sel.tag)}, so the requirements below are unknown for this tag rather than absent.`));
 
-  const installCmd = `# Adds it to iyi.mod and fetches it\niyi get ${m.module}${sel && older ? '@' + sel.tag : ''}`;
-  const install = `<section class="shard-section"><h2>Installation</h2>${codeBlock(installCmd, 'shell')}
-    ${!versions.length ? `<p class="text-muted">No release to pin to, so this tracks the default branch and will change under you.</p>` : ''}
-    ${sel && !sel.mod ? `<p class="text-muted">There is no iyi.mod at ${esc(sel.tag)}, and <code>iyi doc</code> refuses the tag for that reason: “there is no iyi.mod … a package is a directory with one”.</p>` : `<p>It writes this line to your iyi.mod:</p>${codeBlock(`require ${m.module} ${sel ? sel.tag : 'v0.0.0-<time>-<commit>'}`, 'mod')}`}</section>`;
-
+  const installCmd = `iyi get ${m.module}${sel && older ? '@' + sel.tag : ''}`;
+  const install = `<h2>Installation</h2><pre><code>${esc(installCmd)}</code></pre>
+    ${!versions.length ? `<p>No release to pin to, so this tracks the default branch and will change under you.</p>` : ''}
+    ${sel && !sel.mod ? `<p>There is no iyi.mod at ${esc(sel.tag)}, and <code>iyi doc</code> refuses the tag for that reason: “there is no iyi.mod … a package is a directory with one”.</p>` : `<p>iyi get adds it to iyi.mod and fetches ${sel ? `the ${older ? '' : 'newest '}version tag` : 'the default branch'}. It writes this line:</p><pre><code>require ${esc(m.module)} ${sel ? esc(sel.tag) : 'v0.0.0-&lt;time&gt;-&lt;commit&gt;'}</code></pre>`}`;
   let manifest;
   if (!sel) manifest = `<p class="text-muted">No iyi.mod has been indexed for this repository: there is no tag to read it from. You can read it on the <a href="${esc(m.source)}" target="_blank" rel="noopener">repository</a>.</p>`;
   else if (!sel.mod) manifest = `<p class="text-muted">No iyi.mod at ${esc(sel.tag)}. You can read the tree on the <a href="${esc(m.source)}/tree/${esc(sel.tag)}" target="_blank" rel="noopener">repository</a>.</p>`;
   else if (!sel.mod.require.length && !sel.mod.replace.length) manifest = `<dl class="manifest-facts"><dt>Module</dt><dd><code>${esc(sel.mod.module)}</code></dd></dl><p class="text-muted">This iyi.mod declares only its module path: no requirements and no replacements.</p>`;
   else manifest = `<dl class="manifest-facts"><dt>Module</dt><dd><code>${esc(sel.mod.module)}</code></dd><dt>Requires</dt><dd>${plural(sel.mod.require.length, 'module')}</dd>${sel.mod.replace.length ? `<dt>Replace</dt><dd><ul class="manifest-list">${sel.mod.replace.map(r => `<li><code>${esc(r)}</code></li>`).join('')}</ul></dd>` : ''}</dl>`;
 
-  const depItem = d => { const target = byPath[d.path.toLowerCase()]; return `<li>${target ? `<a class="dependency-link" href="${modHref(target)}"><strong>${esc(target.name)}</strong></a>` : `<strong>${esc(d.path.split('/').pop())}</strong>`}<span class="dependency-requirement" title="minimum version, minimal version selection">${esc(d.version)}</span><span class="dependency-source${target ? '' : ' text-muted'}">${esc(d.path)}${d.alias ? ` as ${esc(d.alias)}` : ''}${target ? '' : ' · not in the registry'}</span></li>`; };
-  const depSection = !versions.length ? '' : `<section class="shard-section"><h2>Dependencies</h2>${deps.length ? `<h3 class="shard-subhead">Requires</h3><ul class="dependency-list">${deps.map(depItem).join('')}</ul>` : `<p class="text-muted">${sel.mod ? 'This version declares no dependencies.' : 'Unknown: there is no iyi.mod at this tag.'}</p>`}</section>`;
+  const depItem = d => { const target = byPath[d.path.toLowerCase()]; return `<li>${target ? `<a href="${modHref(target)}"><code>${esc(d.path)}</code></a>` : `<code>${esc(d.path)}</code>`} <span class="dep-version">${esc(d.version)}</span>${d.alias ? ` <span class="dep-note">as ${esc(d.alias)}</span>` : ''}${target ? '' : ' <span class="dep-note">not in the registry</span>'}</li>`; };
+  const depSection = !versions.length ? '' : `<h2>Dependencies</h2>${deps.length ? `<h3 class="module-subhead">Requires</h3><ul>${deps.map(depItem).join('')}</ul>` : `<p>${sel.mod ? 'This version declares no dependencies.' : 'Unknown: there is no iyi.mod at this tag.'}</p>`}`;
 
-  const readme = `<section class="shard-section"><h2>README</h2><div class="readme-content">${m.readme ? `${older ? '<p class="text-muted">This README is the one indexed from the repository at its latest ref, not from the tag for this version.</p>' : ''}${m.readme}` : `<p>No README has been indexed for this module yet. You can read it on the <a href="${esc(m.source)}" target="_blank" rel="noopener">repository</a>.</p>`}</div></section>`;
+  const readme = `<h2>README</h2>${m.readme ? `${older ? '<p>This README is the one indexed from the repository at its latest ref, not from the tag for this version.</p>' : ''}<div class="readme">${m.readme}</div>` : `<p>No README has been indexed for this module yet. You can read it on the <a href="${esc(m.source)}" target="_blank" rel="noopener">repository</a>.</p>`}`;
 
   const lv = latest(m);
   const builtOlder = builtVersions(m).filter(v => !lv || v.tag !== lv.tag);
@@ -313,18 +327,24 @@ function modulePage(pathRaw) {
   if (!lv) docNote = 'No release to build docs from yet. Docs are built per tagged release.';
   else if (lv.docs.status === 'built') docNote = `Built from the current release, ${esc(lv.tag)}, by <code>iyi doc --json</code>.`;
   else docNote = `The current release, ${esc(lv.tag)}, did not build: ${esc(shortReason(lv.docs.reason))}${builtOlder.length ? ` Docs exist for ${builtOlder.map(v => `<a href="${docsHref(m, v.tag)}">${esc(v.tag)}</a>`).join(', ')}.` : ''}`;
-  const sidebar = `<section class="sidebar-section sidebar-section-lead"><h3>Documentation</h3><p><a class="button button-block" href="${docsHref(m)}">Read the API docs</a></p><p class="sidebar-note">${docNote}</p></section>
-    <section class="sidebar-section"><h3>Links</h3><ul class="link-list"><li><a href="${esc(m.source)}" target="_blank" rel="noopener">Repository</a></li>${m.homepage ? `<li><a href="${esc(m.homepage)}" target="_blank" rel="noopener">Homepage</a></li>` : ''}<li><a href="${page.md}">This page as Markdown</a></li><li><a href="${page.json}">Module data (JSON)</a></li></ul></section>
-    ${sel ? `<section class="sidebar-section"><h3>This release</h3><dl class="meta-facts"><dt>Version</dt><dd><code>${esc(sel.tag)}</code></dd><dt>Tagged</dt><dd>${fmtDate(sel.date)}</dd><dt>Commit</dt><dd><code>${esc(sel.sha.slice(0, 12))}</code></dd><dt>Indexed</dt><dd>${sel.mod ? 'yes' : '<span class="text-muted">no iyi.mod</span>'}</dd><dt>API docs</dt><dd>${sel.docs.status === 'built' ? `<a href="${docsHref(m, sel.tag)}">built</a>` : `<a href="${docsHref(m, sel.tag)}">build failed</a>`}</dd></dl></section>` : ''}
-    <section class="sidebar-section"><h3>Dependents</h3>${dependents.length ? `<ul class="link-list">${dependents.map(d => `<li><a href="${modHref(d)}">${esc(d.name)}</a></li>`).join('')}</ul>` : '<p class="text-muted">No indexed module depends on this one yet.</p>'}</section>
-    <section class="sidebar-section"><h3>Repository</h3><p>${esc(m.module.replace(/\/v\d+$/, ''))}</p><p class="care">Published by its author, not reviewed by iyipacks. Check the source before you use it. <a href="https://github.com/iyilang/packs/issues" target="_blank" rel="noopener noreferrer">Report a problem ↗</a></p></section>
-    <section class="sidebar-section"><h3>Metadata</h3><dl class="meta-facts"><dt>Created</dt><dd>${fmtDate(m.created)}</dd><dt>Updated</dt><dd>${fmtDate(m.pushed)}</dd><dt>Versions</dt><dd>${versions.length}</dd><dt>Forks</dt><dd>${m.forks}</dd><dt>Watchers</dt><dd>${m.watchers}</dd><dt>Issues and PRs</dt><dd>${m.issues} open</dd><dt>Contributors</dt><dd>${m.contributors}</dd><dt>Topics</dt><dd>${m.topics.length ? `<span class="shard-topics">${m.topics.map(t => `<a class="topic-chip" href="${href('/search', { topic: t })}">${esc(t)}</a>`).join('')}</span>` : '<span class="text-muted">none on GitHub</span>'}</dd></dl></section>`;
+  // crystalshards' sidebar sections, in its order, each in a packs
+  // `.metadata` box (src/views/detail.eiy).
+  const box = (title, body, extra = '') => `<div class="metadata${extra}"><h3>${esc(title)}</h3>${body}</div>`;
+  const sidebar = [
+    box('Documentation', `<a class="button" href="${docsHref(m)}">Read the API docs ↗</a><p class="care">${docNote}</p>`, ' metadata-lead'),
+    box('Links', `<ul class="link-list"><li><a href="${esc(m.source)}" target="_blank" rel="noopener">Repository ↗</a></li>${m.homepage ? `<li><a href="${esc(m.homepage)}" target="_blank" rel="noopener">Homepage ↗</a></li>` : ''}<li><a href="${page.md}">This page as Markdown</a></li><li><a href="${page.json}">Module data (JSON)</a></li></ul>`),
+    sel ? box('This release', `<dl><dt>Version</dt><dd>${esc(sel.tag)}</dd><dt>Tagged</dt><dd>${fmtDate(sel.date)}, ${ago(sel.date)}</dd><dt>Commit</dt><dd><code>${esc(sel.sha.slice(0, 12))}</code></dd><dt>iyi.mod</dt><dd>${sel.mod ? 'indexed' : 'none at this tag'}</dd><dt>API docs</dt><dd><a href="${docsHref(m, sel.tag)}">${sel.docs.status === 'built' ? 'built' : 'build failed'}</a></dd></dl>`) : '',
+    box('Dependents', dependents.length ? `<ul class="link-list">${dependents.map(d => `<li><a href="${modHref(d)}">${esc(d.name)}</a></li>`).join('')}</ul>` : '<p>No indexed module depends on this one yet.</p>'),
+    box('Repository', `<p>${esc(m.module.replace(/\/v\d+$/, ''))}</p><a class="button" href="${esc(m.source)}" target="_blank" rel="noopener noreferrer">View source ↗</a><p class="care">Published by its author, not reviewed by iyipacks. Check the source before you use it. <a href="https://github.com/iyilang/packs/issues" target="_blank" rel="noopener noreferrer">Report a problem ↗</a></p>`),
+    box('Metadata', `<dl><dt>Created</dt><dd>${fmtDate(m.created)}</dd><dt>Activity</dt><dd>last push ${ago(m.pushed)}</dd><dt>Versions</dt><dd>${versions.length}</dd><dt>Stars</dt><dd>${m.stars}</dd><dt>Contributors</dt><dd>${m.contributors}</dd><dt>Forks</dt><dd>${m.forks}</dd><dt>Open issues and PRs</dt><dd>${m.issues}</dd><dt>Topics</dt><dd>${m.topics.length ? m.topics.map(t => `<a href="${href('/search', { topic: t })}">${esc(t)}</a>`).join(', ') : 'none on GitHub'}</dd></dl>`),
+  ].join('');
 
-  return `<section class="cs-section" style="padding-top:0"><div class="shard-header"><div class="shard-title-block"><h1 class="shard-title">${esc(m.name)}</h1>${picker}</div>
-    <p class="shard-identity">${esc(m.module)}</p>
-    <p class="shard-description-large${m.description ? '' : ' text-muted'}">${m.description ? esc(m.description) : 'No description on the GitHub repository.'}</p>
-    <div class="shard-stats-block"><div class="stat-item">${ICON.star}<strong>${m.stars}</strong> stars</div><div class="stat-item">${ICON.graph}<strong>${m.dependents}</strong> ${m.dependents === 1 ? 'dependent' : 'dependents'}</div><div class="stat-item">${ICON.scale}License: ${m.license ? `<strong>${esc(m.license)}</strong>` : '<span class="stat-unknown">not declared</span>'}</div></div></div>
-    <div class="shard-content"><div class="shard-main">${notices.join('')}${install}<section class="shard-section"><h2>iyi.mod</h2>${manifest}</section>${depSection}${readme}</div><div class="shard-sidebar">${sidebar}</div></div></section>`;
+  return `<section class="detail module-page"><nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="#/?anchor=catalog">Packages</a> / ${m.topics.length ? `<a class="text-link" href="${href('/', { topic: m.topics[0] })}">${esc(m.topics[0])}</a> / ` : ''}<span aria-current="page">${esc(m.name)}</span></nav>
+    <div class="module-title"><h1>${esc(m.name)}<span class="accent">.</span></h1>${picker}</div>
+    <p class="module-path">${esc(m.module)}</p>
+    <p class="lead">${m.description ? esc(m.description) : 'No description on the GitHub repository.'}</p>
+    <div class="stats module-stats"><span><b>${m.stars}</b> stars</span><span><b>${m.dependents}</b> ${m.dependents === 1 ? 'dependent' : 'dependents'}</span><span>License <b>${m.license ? esc(m.license) : 'not declared'}</b></span></div>
+    <div class="detail-grid"><div class="module-main">${notices.join('')}${install}<h2>iyi.mod</h2>${manifest}${depSection}${readme}</div><div class="module-side">${sidebar}</div></div></section>`;
 }
 const shortReason = r => { if (!r) return 'the compiler gave no reason.'; const s = r.replace(/^\S+@v\S+ does not compile: ?/, ''); if (!s) return 'the compiler gave no reason.'; const m = s.match(/^(.+?[.!?])(\s|$)/); return (m ? m[1] : s).replace(/\s*\(SPEC[^)]*\)\.?$/, '.'); };
 
@@ -348,14 +368,33 @@ function twinView(title, text, type, back) {
 function notFound(msg) { page.title = 'Not found'; return `<section class="detail"><h1>Not found<span class="accent">.</span></h1><p class="lead">${esc(msg)}</p><a class="button" href="${route.site === 'docs' ? '#/docs' : '#/'}">Home</a></section>`; }
 
 // ---------------------------------------------------------------- docs site
+// The iyi.dev masthead and colophon (iyilang/website src/layouts/Page.astro,
+// as iyi.dev serves it), with the same scoped attribute so iyi.dev's own
+// Page.css styles them. Docs joins the nav after Reference.
+const CID = 'data-astro-cid-ybatimd6';
+const IYI = 'https://iyi.dev';
 function docsHeader() {
-  return `<a class="logo" href="#/docs" aria-label="iyi docs home"><span class="logo-mark">${LOGO}</span><span class="logo-name"><b>iyi</b>docs<span class="accent">.</span></span></a>
-  <div class="masthead-search">${searchForm({ id: 'docs-search', action: '/docs/search', placeholder: 'Search documentation…', noun: 'docs', value: route.path === '/docs/search' ? route.query.get('q') || '' : '' })}</div>
-  <nav aria-label="Main navigation"><a href="#/docs/std">Standard library</a><a href="#/docs/browse">Browse Docs</a><a href="#/">Packages</a></nav>
-  <a class="header-link" href="https://iyi.dev/" target="_blank" rel="noopener noreferrer">iyi language ↗</a>`;
+  const B = window.BRAND;
+  const nav = [['Why iyi', IYI + '/why/'], ['Learn', IYI + '/learn/'], ['Reference', IYI + '/reference/'], ['Docs', '#/docs', true], ['Agents', IYI + '/agents/'], ['Playground', IYI + '/playground/'], ['Blog', IYI + '/blog/'], ['Install', IYI + '/install/'], ['Packages', '#/'], ['Forum', 'https://forum.iyi.dev/'], ['GitHub', 'https://github.com/iyilang/iyi']];
+  return `<header class="masthead" ${CID} data-js="true" data-open="false"><div class="masthead-inner" ${CID}>
+<a class="wordmark" href="#/docs" aria-label="iyi docs, home" ${CID}><img src="${B.mascot28}" srcset="${B.mascot28} 1x, ${B.mascot28x2} 2x" alt="" width="28" height="26" ${CID}="true"><span ${CID}>iyi</span><span class="wordmark-site">docs</span></a>
+<nav id="site-nav" aria-label="Sections" ${CID}><ul ${CID}>${nav.map(([l, h, cur]) => `<li ${CID}><a href="${h}" ${CID}${cur ? ' aria-current="page"' : ''}>${l}</a></li>`).join('')}</ul></nav>
+<div class="masthead-controls" ${CID}>
+<button type="button" class="icon-button scheme-toggle" ${CID}><svg class="to-dark" viewBox="0 0 16 16" aria-hidden="true" focusable="false" ${CID}><path d="M14 8.53A6 6 0 1 1 7.47 2a4.67 4.67 0 0 0 6.53 6.53z" ${CID}></path></svg><svg class="to-light" viewBox="0 0 16 16" aria-hidden="true" focusable="false" ${CID}><circle cx="8" cy="8" r="3" ${CID}></circle><path d="M8 1.1V3.4M8 12.6V14.9M1.1 8H3.4M12.6 8H14.9M3.12 3.12l1.63 1.63M11.25 11.25l1.63 1.63M3.12 12.88l1.63-1.63M11.25 4.75l1.63-1.63" ${CID}></path></svg><span class="visually-hidden" ${CID}>Switch the color scheme</span></button>
+<button type="button" class="icon-button menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Menu" ${CID}><span class="bars" aria-hidden="true" ${CID}><i ${CID}></i><i ${CID}></i><i ${CID}></i></span></button>
+</div></div></header>`;
+}
+// Crystal Docs puts search in its masthead; iyi.dev's masthead is full, so
+// the docs site carries it on a bar of its own under the masthead.
+function docsBar() {
+  return `<div class="docs-bar"><div class="wrap docs-bar-inner"><a class="docs-bar-title" href="#/docs">API documentation</a><a class="docs-bar-link" href="#/docs/std">Standard library</a><a class="docs-bar-link" href="#/docs/browse">Browse docs</a><div class="docs-bar-search">${searchForm({ id: 'docs-search', action: '/docs/search', placeholder: 'Search documentation…', noun: 'docs', value: route.path === '/docs/search' ? route.query.get('q') || '' : '' })}</div></div></div>`;
 }
 function docsFooter() {
-  return `<footer><a class="footer-logo" href="#/docs">iyi<span class="accent">docs.</span></a><span>API documentation for the iyi standard library and every module on <a href="#/">packs.iyi.dev</a>, built by <code>iyi doc</code>.</span><a href="https://github.com/iyilang/packs" target="_blank" rel="noopener noreferrer">Source ↗</a></footer>`;
+  const B = window.BRAND;
+  const a = (h, l) => `<li ${CID}><a href="${h}" ${CID}>${l}</a></li>`;
+  return `<footer class="colophon" ${CID}><div class="colophon-inner" ${CID}><div class="colophon-top" ${CID}><div class="colophon-brand" ${CID}><a class="wordmark wordmark--large" href="#/docs" ${CID}><img src="${B.mascot40}" srcset="${B.mascot40} 1x, ${B.mascot40x2} 2x" alt="The iyi mascot, a waving heart" width="40" height="37" ${CID}="true"><span ${CID}>iyi</span></a><p ${CID}><strong ${CID}>iyi is Turkish for good.</strong> docs.iyi.dev is the API reference for the iyi standard library and for every module on packs.iyi.dev, built by <code>iyi doc --json</code> from the source at each tag.</p><a class="button button--ink" href="${IYI}/install/" ${CID}>Install iyi →</a></div>
+<nav class="colophon-links" aria-label="Footer" ${CID}><ul ${CID}>${a(IYI + '/why/', 'Why iyi')}${a(IYI + '/learn/', 'Learn')}${a(IYI + '/reference/', 'Reference')}${a('#/docs', 'Docs')}${a(IYI + '/agents/', 'Agents')}${a(IYI + '/playground/', 'Playground')}${a(IYI + '/blog/', 'Blog')}${a(IYI + '/install/', 'Install')}</ul><ul ${CID}>${a('#/', 'Packages')}${a('https://github.com/iyilang/iyi', 'Source on GitHub')}${a('https://www.reddit.com/r/iyilang/', 'Reddit')}${a('https://discord.gg/hKYtbSNTx2', 'Discord')}${a('https://forum.iyi.dev/', 'Forum')}${a('https://x.com/iyi_lang', 'X')}${a(IYI + '/project/notice/', 'License and notices')}</ul></nav></div>
+<p class="colophon-bottom" ${CID}><span ${CID}>docs built with iyi <a href="https://github.com/iyilang/iyi/releases/tag/v0.22.0" ${CID}>0.22.0</a> · ${esc(SNAPSHOT)}</span><span ${CID}>${totalBuilt()} of ${totalVersions()} tagged versions built</span></p></div></footer>`;
 }
 
 function renderDocs() {
@@ -579,7 +618,7 @@ function docsNoReleases(m) {
   page.title = m.module;
   return `<section class="docs-page"><div class="doc-header"><h1 class="docs-type-name">${esc(m.name)}</h1><p class="text-muted"><code>${esc(m.module)}</code></p>${m.description ? `<p class="docs-summary">${esc(m.description)}</p>` : ''}</div>
     <div class="docs-section" style="margin-top:28px"><h2 class="docs-section-heading">No documentation yet</h2><p class="empty-state" style="text-align:left">${esc(m.name)} has no published releases. Documentation is built from a release, so there is nothing to build yet. Tag one and this page becomes the documentation.</p>
-    <div class="error-actions"><a class="button button-secondary" href="${esc(m.source)}" target="_blank" rel="noopener">View the repository</a><a class="button" href="#/docs/browse">Browse all packages</a></div></div></section>`;
+    <div class="error-actions"><a class="button button--ghost" href="${esc(m.source)}" target="_blank" rel="noopener">View the repository</a><a class="button" href="#/docs/browse">Browse all packages</a></div></div></section>`;
 }
 function docsVersionNotFound(m, tag) { page.title = 'Version not found'; return `<section class="docs-page"><h1 class="docs-type-name">${esc(m.module)}</h1><p class="docs-summary">${esc(m.name)} has no version ${esc(tag)}.</p><p><a href="${href('/docs/' + m.module + '/versions')}">See the versions it has</a></p></section>`; }
 // crystaldocs Docs::ShowPage "Available Versions".
@@ -638,13 +677,28 @@ function wireSuggest(form) {
 }
 function wire() {
   document.querySelectorAll('form[data-action]').forEach(form => {
-    form.addEventListener('submit', e => { e.preventDefault(); const params = {}; new FormData(form).forEach((v, k) => { if (v !== '') params[k] = v; }); location.hash = href(form.dataset.action, params).slice(1) + (form.id === 'filters' ? '' : ''); });
+    form.addEventListener('submit', e => {
+      e.preventDefault(); const params = {}; new FormData(form).forEach((v, k) => { if (v !== '') params[k] = v; });
+      // The packs home filters in place, as it does today; a typed search
+      // goes to the search results page, crystalshards' listing.
+      const inPlace = form.dataset.inPlace === '1'; delete form.dataset.inPlace;
+      if (form.dataset.searchAction && params.q && !inPlace) { location.hash = href(form.dataset.searchAction, { q: params.q, topic: params.topic }).slice(1); return; }
+      location.hash = href(form.dataset.action, params).slice(1);
+    });
     if (form.dataset.suggest) wireSuggest(form);
   });
   const filters = document.getElementById('filters');
-  if (filters) filters.querySelectorAll('select').forEach(s => s.addEventListener('change', () => filters.requestSubmit()));
+  if (filters) filters.querySelectorAll('select').forEach(s => s.addEventListener('change', () => { filters.dataset.inPlace = '1'; filters.requestSubmit(); }));
+  const searchFilters = document.querySelector('.search-filters');
+  if (searchFilters) searchFilters.querySelectorAll('select').forEach(s => s.addEventListener('change', () => searchFilters.requestSubmit()));
   document.querySelectorAll('[data-nav-select]').forEach(s => s.addEventListener('change', () => { location.hash = s.value.slice(1); }));
   document.querySelectorAll('[data-jump]').forEach(a => a.addEventListener('click', e => { if (route.path === '/') { e.preventDefault(); document.getElementById(a.dataset.jump).scrollIntoView(); } }));
+  // iyi.dev masthead: the scheme switch flips data-theme between dark (its
+  // default) and light; the menu folds the nav on narrow screens.
+  const scheme = document.querySelector('.scheme-toggle');
+  if (scheme) scheme.addEventListener('click', () => { const light = document.documentElement.dataset.theme === 'light'; document.documentElement.dataset.theme = light ? 'dark' : 'light'; mockbar(); });
+  const menu = document.querySelector('.menu-toggle'); const mast = document.querySelector('.masthead');
+  if (menu && mast) menu.addEventListener('click', () => { const open = mast.dataset.open !== 'true'; mast.dataset.open = String(open); menu.setAttribute('aria-expanded', String(open)); });
   const filter = document.querySelector('[data-docs-filter]');
   document.querySelectorAll('.docs-nav-toggle').forEach(b => b.addEventListener('click', () => { const open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(open)); document.getElementById(b.getAttribute('aria-controls')).hidden = !open; }));
   if (filter) filter.addEventListener('input', () => {
@@ -658,8 +712,8 @@ function wire() {
 document.addEventListener('click', e => { const b = e.target.closest('[data-theme-set]'); if (!b) return; const t = b.dataset.themeSet; if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; mockbar(); });
 document.addEventListener('keydown', e => { if (e.key === '/' && !e.ctrlKey && !e.metaKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { const s = document.querySelector('#search') || document.querySelector('.search-input'); if (s) { e.preventDefault(); s.focus(); } } });
 document.addEventListener('click', e => { const d = document.querySelector('details.version-picker[open]'); if (d && !d.contains(e.target)) d.open = false; });
-window.addEventListener('hashchange', render);
-render();
+// Skip link: move focus to main without changing the route hash.
+document.addEventListener('click', e => { if (e.target.closest('[data-skip]')) { e.preventDefault(); document.getElementById('main').focus(); } });
 // A region that scrolls sideways must take keyboard focus (WCAG 2.1.1), so
 // code and tables that overflow at this width get a tab stop, and lose it
 // again when they fit.
@@ -671,3 +725,5 @@ function markScrollables() {
   });
 }
 window.addEventListener('resize', markScrollables);
+window.addEventListener('hashchange', render);
+render();

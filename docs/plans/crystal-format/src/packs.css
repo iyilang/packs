@@ -1,0 +1,89 @@
+/* packs.iyi.dev additions, applied after public/style.css (the live sheet,
+   unmodified). They only add what the module page and the search results
+   need, built from packs' own components and tokens: .detail, .lead,
+   .stats, .metadata, .filters, .package, .badge, .eyebrow, pre. Section order
+   and states follow crystalshards.org (apps/crystalshards at f5c7a1de). */
+
+:root{--tap:24px}
+.text-muted{color:var(--mute)}
+.icon{width:13px;height:13px;flex-shrink:0;vertical-align:-2px;fill:currentColor}
+main:focus{outline:none}
+
+/* ---- search results: crystalshards Shards::IndexPage in packs parts ---- */
+.search-page .lead{margin:0}
+.search-filters{margin:32px 0 0}
+.search-filters .search{flex-basis:100%}
+.filters .check{display:inline-flex;align-items:center;gap:7px;background:var(--raise);border:1px solid var(--hairline);border-radius:5px;color:var(--mute);padding:9px 10px;font-size:11px;cursor:pointer}
+.filters .check input{margin:0;accent-color:var(--brand-deep)}
+.clear-filters{font-size:10px;color:var(--brand-deep);text-decoration:underline;text-underline-offset:2px;gap:0}
+.package-links{display:inline-flex;gap:5px;align-items:center}
+.package-bottom .package-links a{color:var(--brand-deep);text-decoration:underline;text-underline-offset:2px}
+.pagination{display:flex;justify-content:center;align-items:center;gap:28px;margin-top:30px;font:11px var(--font-mono);color:var(--mute)}
+.pagination .text-link{font:inherit;color:var(--brand-deep);gap:0}
+
+/* ---- module page: crystalshards Shards::ShowPage in packs parts ---- */
+.module-title{display:flex;flex-wrap:wrap;align-items:center;gap:14px 20px;margin:26px 0 0}
+.detail .module-title h1{margin:0}
+.module-path{margin:12px 0 0;font:13px var(--font-mono);color:var(--mute);overflow-wrap:anywhere}
+.module-page .lead{margin:14px 0 0}
+.module-stats{margin-top:32px}
+.module-stats span b{margin-left:0}
+.detail-grid{margin-top:40px}
+.module-main{min-width:0}
+.module-main>h2:first-child,.module-main>.module-notice+h2{margin-top:0}
+.module-main ul{padding-left:20px}
+.module-main ul li{margin:6px 0;color:var(--graphite)}
+.module-subhead{font:11px var(--font-mono);letter-spacing:1.6px;text-transform:uppercase;color:var(--mute);font-weight:400;margin:0 0 8px}
+.dep-version{font:12px var(--font-mono);color:var(--graphite)}
+.dep-note{font-size:12px;color:var(--mute)}
+.manifest-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 18px;margin:0 0 12px;font-size:13px}
+.manifest-facts dt{font-size:11px;color:var(--mute);margin:0}
+.manifest-facts dd{margin:0;overflow-wrap:anywhere}
+.manifest-list{margin:0;padding-left:16px}
+.module-notice{display:flex;align-items:flex-start;gap:12px;border:1px solid var(--hairline);border-radius:8px;background:var(--raise);padding:15px 17px;margin:0 0 14px}
+.module-notice .icon{width:15px;height:15px;margin-top:3px;color:var(--brand-deep)}
+.module-notice p{margin:0;font-size:14px;color:var(--graphite)}
+.module-side{display:grid;gap:14px;align-content:start;min-width:0}
+.module-side .metadata{padding:20px 22px}
+.module-side .metadata h3{margin:0 0 4px}
+.module-side .metadata dl{margin:0}
+.module-side .metadata dt{margin-top:12px}
+.module-side .metadata dd a,.link-list a{color:var(--brand);text-decoration:underline;text-underline-offset:2px}
+.module-side .metadata .button{margin-top:10px}
+.module-side .metadata p{font-size:13px;margin:8px 0 0;overflow-wrap:anywhere}
+.module-side .metadata .care{font-size:11px;margin-top:14px}
+.metadata-lead{box-shadow:inset 3px 0 0 var(--brand-deep)}
+.link-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:7px;font-size:13px}
+.module-main code,.module-side code{font-family:var(--font-mono);font-size:.92em}
+
+/* version picker: crystalshards VersionSelector (a details of links) */
+.version-picker{position:relative}
+.version-picker-summary{display:inline-flex;align-items:center;gap:9px;min-height:34px;padding:6px 11px;border:1px solid var(--hairline);border-radius:5px;background:var(--raise);cursor:pointer;list-style:none}
+.version-picker-summary::-webkit-details-marker{display:none}
+.version-picker-summary:hover{border-color:var(--brand)}
+.version-picker-current{font:500 14px/1 var(--font-mono);color:var(--brand-deep)}
+.version-picker-count{font:10px/1 var(--font-mono);color:var(--mute)}
+.version-picker-caret{color:var(--mute);transition:transform .12s}
+.version-picker[open] .version-picker-caret{transform:rotate(180deg)}
+.version-picker-list{position:absolute;z-index:20;top:calc(100% + 6px);left:0;min-width:290px;max-width:min(420px,88vw);max-height:352px;overflow-y:auto;margin:0;padding:0;list-style:none;background:var(--paper);border:1px solid var(--hairline);border-radius:8px;box-shadow:0 14px 30px rgba(0,0,0,.14)}
+.version-picker-item{border-bottom:1px solid var(--hairline)}
+.version-picker-item:last-child{border-bottom:0}
+.version-picker-item[aria-current=true]{background:var(--brand-soft)}
+.version-picker-option{display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-height:var(--tap);padding:9px 12px;font-size:13px;color:var(--ink)}
+a.version-picker-option:hover{background:var(--raise);color:var(--brand-deep)}
+.version-picker-option-static{color:var(--mute);cursor:default}
+.version-picker-label{font:500 13px var(--font-mono)}
+.version-date{margin-left:auto;font:11px var(--font-mono);color:var(--mute)}
+.badge-latest{color:var(--brand-deep);background:var(--brand-soft)}
+.badge-warn{border-style:dashed}
+.version-pill{font:11px var(--font-mono);border:1px dashed var(--boundary);border-radius:5px;padding:7px 10px;color:var(--mute)}
+
+/* Markdown and JSON views */
+.twin h1{overflow-wrap:anywhere}
+.twin pre{color:var(--ink);font-size:12.5px}
+.twin .mock-note{font-size:13px;color:var(--mute);max-width:80ch}
+
+@media(max-width:720px){
+  .module-title{gap:12px}
+  .pagination{gap:16px}
+}

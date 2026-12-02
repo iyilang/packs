@@ -2,9 +2,12 @@
 
 `mockup.html` is one self-contained file: open it in a browser. It makes no network requests. The yellow bar at the top is mock-only: it switches between the two sites, shows the URL each page would have, links each page's Markdown and JSON twins, and sets light, dark or automatic theme.
 
-- packs.iyi.dev keeps the current packs home and look. The module page, search results and version picker follow crystalshards.org.
-- docs.iyi.dev follows crystaldocs.org and serves the standard library and every module's API reference.
+- packs.iyi.dev is drawn with the live packs `public/style.css`, unmodified, and the live packs header, home and footer (`src/views/layout.eiy`, `listing.eiy`). The module page, search results and version picker follow crystalshards.org, built from packs' own components (`.detail`, `.stats`, `.metadata`, `.filters`, `.package`); `src/packs.css` adds only what those need.
+- docs.iyi.dev is an iyi.dev-family site: iyi.dev's own `Page.css` (`brand/iyi-dev/page.css`, as iyi.dev serves it from iyilang/website `45d9fb7`), its Mona Sans and JetBrains Mono faces, its masthead, colophon and heart mascot, dark by default with its light scheme. The layout follows crystaldocs.org; `src/docs.css` uses only iyi.dev tokens.
+- Only the active site's stylesheet applies, so neither site borrows the other's rules.
 - The standard library is not a pack, so it is not on packs.iyi.dev at all.
+
+It runs as a Relic: the page carries one executable script and no inline event handlers or runtime-built scripts, so it runs under the Relic viewer's sandbox CSP (`script-src` with hashes and `blob:`, `font-src data:`), and the fonts and mascot are inlined as `data:` URIs.
 
 `INVENTORY.md` lists what is copied from where, page by page.
 
