@@ -308,10 +308,9 @@ function modulePage(pathRaw) {
   if (!versions.length) notices.push(notice('info', 'tag', `No tagged releases. <code>iyi get</code> resolves a version from a git tag, and this repository has none, so it takes the default branch (<code>${esc(m.default_branch)}</code>) as the latest and records a pseudo-version for the commit.`));
   else if (sel && !sel.mod) notices.push(notice('warn', 'warn', `There is no iyi.mod at ${esc(sel.tag)}, so the requirements below are unknown for this tag rather than absent.`));
 
-  const installCmd = `iyi get ${m.module}${sel && older ? '@' + sel.tag : ''}`;
-  const install = `<h2>Installation</h2><pre><code>${esc(installCmd)}</code></pre>
-    ${!versions.length ? `<p>No release to pin to, so this tracks the default branch and will change under you.</p>` : ''}
-    ${sel && !sel.mod ? `<p>There is no iyi.mod at ${esc(sel.tag)}, and <code>iyi doc</code> refuses the tag for that reason: “there is no iyi.mod … a package is a directory with one”.</p>` : `<p>iyi get adds it to iyi.mod and fetches ${sel ? `the ${older ? '' : 'newest '}version tag` : 'the default branch'}. It writes this line:</p><pre><code>require ${esc(m.module)} ${sel ? esc(sel.tag) : 'v0.0.0-&lt;time&gt;-&lt;commit&gt;'}</code></pre>`}`;
+  // crystalshards "Installation": the get, the iyi.mod line it writes, and
+  // the import, each with Copy (getStep and rootStep, shared with the docs).
+  const install = `<h2>Installation</h2><div class="use">${getStep(m, sel)}${!versions.length ? `<p class="use-note">No release to pin to, so this tracks the default branch and will change under you.</p>` : ''}${rootStep(m, sel)}</div>`;
   let manifest;
   if (!sel) manifest = `<p class="text-muted">No iyi.mod has been indexed for this repository: there is no tag to read it from. You can read it on the <a href="${esc(m.source)}" target="_blank" rel="noopener">repository</a>.</p>`;
   else if (!sel.mod) manifest = `<p class="text-muted">No iyi.mod at ${esc(sel.tag)}. You can read the tree on the <a href="${esc(m.source)}/tree/${esc(sel.tag)}" target="_blank" rel="noopener">repository</a>.</p>`;
@@ -352,10 +351,12 @@ const shortReason = r => { if (!r) return 'the compiler gave no reason.'; const 
 
 function moduleJson(m, v) {
   const { readme, ...rest } = m;
-  return { ...rest, selected_version: v ? v.tag : null, readme: m.readme ? '(rendered HTML, omitted from this view)' : null };
+  const inst = installOf(m, v), row = checkRow(m, v), ex = importsOf(v && v.docs.exports);
+  const imp = ex ? (ex.root || ex.example) && ex.modules[ex.root || ex.example].shown : row && row.rootFile ? inst.root : null;
+  return { ...rest, selected_version: v ? v.tag : null, install: { get: inst.get, refused: row && row.get && !row.get.ok ? row.get.out : null, require: row && row.require && row.require[0] || inst.require, alias: inst.alias, import: imp || null, import_checked: imp && row && row.lines[imp] ? { compiler: CHECKED, ...row.lines[imp] } : null }, readme: m.readme ? '(rendered HTML, omitted from this view)' : null };
 }
 function moduleMarkdown(m, v) {
-  const L = [`# ${m.name}`, '', `\`${m.module}\``, '', m.description || '(no description)', '', `- Stars: ${m.stars}`, `- Dependents: ${m.dependents}${m.dependent_list.length ? ' (' + m.dependent_list.map(s => bySlug[s].module).join(', ') + ')' : ''}`, `- License: ${m.license || 'not declared'}`, `- Topics: ${m.topics.join(', ') || 'none'}`, `- Repository: ${m.source}`, `- Docs: https://docs.iyi.dev/${m.module}`, '', '## Installation', '', '```sh', `iyi get ${m.module}${v && v !== latest(m) ? '@' + v.tag : ''}`, '```', ''];
+  const L = [`# ${m.name}`, '', `\`${m.module}\``, '', m.description || '(no description)', '', `- Stars: ${m.stars}`, `- Dependents: ${m.dependents}${m.dependent_list.length ? ' (' + m.dependent_list.map(s => bySlug[s].module).join(', ') + ')' : ''}`, `- License: ${m.license || 'not declared'}`, `- Topics: ${m.topics.join(', ') || 'none'}`, `- Repository: ${m.source}`, `- Docs: https://docs.iyi.dev/${m.module}`, '', '## Installation', '', ...useMarkdown(m, v, null, v && v.docs.exports)];
   if (v) { L.push(`## ${v.tag}`, '', `- Tagged: ${v.date.slice(0, 10)}`, `- Commit: ${v.sha}`, `- API docs: ${v.docs.status === 'built' ? 'built' : 'build failed: ' + (v.docs.reason || 'no reason given')}`, ''); L.push('## Requires', ''); if (v.mod && v.mod.require.length) v.mod.require.forEach(d => L.push(`- ${d.path} ${d.version}`)); else L.push(v.mod ? 'None.' : 'Unknown: no iyi.mod at this tag.'); L.push(''); }
   L.push('## Versions', ''); m.versions.forEach(x => L.push(`- ${x.tag} (${x.date.slice(0, 10)})`)); if (!m.versions.length) L.push('No tagged releases.');
   return L.join('\n');
@@ -422,7 +423,7 @@ function renderDocs() {
   const isMd = rest.endsWith('/-/index.md') || rest === '-/index.md';
   const inner = rest.replace(/\/?-\/index\.md$/, '');
   if (!exp) return docsNotBuilt(m, v, !!tag);
-  const ctx = { pkg: m, v, exp, base: '/docs/' + m.module + (tag ? '@' + v.tag : ''), label: m.module, older: v.tag !== latest(m).tag, repo: m.source };
+  const ctx = { pkg: m, v, exp, key: v.docs.exports, base: '/docs/' + m.module + (tag ? '@' + v.tag : ''), label: m.module, older: v.tag !== latest(m).tag, repo: m.source };
   if (isMd) return twinView('Markdown twin', docsMarkdown(ctx, inner), 'text/markdown', href(ctx.base + (inner ? '/' + inner : '')));
   return docsInner(ctx, inner);
 }
@@ -484,6 +485,7 @@ function packageMain(ctx) {
   return `${crumbs(baseCrumbs(ctx))}${olderNotice(ctx)}<header class="docs-type-header"><span class="docs-kind">package</span><h1 class="docs-type-name">${esc(m.module)}</h1>
     <p class="docs-ancestry">${esc(v.tag)} / published ${fmtDate(v.date)} / <a class="docs-external" href="${esc(m.source)}/tree/${esc(v.tag)}" target="_blank" rel="noopener">repository</a> / <a href="${href(ctx.base + '/-/exports.json')}">exports.json</a> / built with iyi ${esc(exp.compiler)}</p>
     ${m.description ? `<p class="docs-summary">${esc(m.description)}</p>` : ''}</header>
+    ${useSection(ctx)}
     ${m.readme ? `<section class="docs-section"><div class="docs-readme readme-content">${ctx.older ? '<p class="text-muted">This README is the one indexed from the repository at its latest ref, not from the tag for this version.</p>' : ''}${m.readme}</div></section>` : ''}
     <section class="docs-section"><h2 class="docs-section-heading">API</h2><ul class="docs-toc">${exp.modules.map(mod => `<li><a class="docs-toc-link" href="${href(ctx.base + '/' + mod.module)}">${esc(mod.module)}</a><span class="docs-toc-meta">${[mod.types.length ? plural(mod.types.length, 'type') : '', mod.functions.length ? plural(mod.functions.length, 'function') : '', mod.macros.length ? plural(mod.macros.length, 'macro') : ''].filter(Boolean).join(', ') || 'no public exports'}</span></li>`).join('')}</ul></section>`;
 }
@@ -514,6 +516,92 @@ function member(ctx, f, i, modName, file) {
 }
 const sourceFile = (ctx, modName) => ctx.pkg ? `${ctx.pkg.source}/blob/${ctx.v.tag}/${modName}.iyi` : `https://github.com/iyilang/iyi/blob/v${STD.compiler}/src/${modName}.iyi`;
 
+// ---------------------------------------------------------------- get and import
+// Every `iyi get`, `require` and `import` line below comes from D.imports,
+// which imports.py derive() computes from the module path and the exports.
+// D.imports.check is imports.py's run of each line through `iyi check`.
+const IMP = D.imports;
+const CHECKED = IMP.check.compiler;
+const installOf = (m, v) => v ? IMP.modules[m.slug].versions[v.tag] : IMP.modules[m.slug].head;
+const checkRow = (m, v) => IMP.check.results[m ? `${m.slug}@${v ? v.tag : 'head'}` : 'std'] || null;
+const importsOf = key => key ? IMP.exports[key] : null;
+const cmd = text => `<div class="cmd"><code>${text.split(/(\s+)/).map(t => /^--?[a-z]/.test(t) ? `<span class="cmd-flag">${esc(t)}</span>` : esc(t)).join('')}</code><button type="button" class="cmd-copy" data-copy-text="${esc(text)}" aria-label="Copy: ${esc(text)}">Copy</button></div>`;
+function checkNote(row, line) {
+  const r = row && row.lines && row.lines[line];
+  if (!r) return '';
+  return r.ok ? `<p class="use-check">Checked: compiles under iyi ${esc(CHECKED)}.</p>` : `<p class="use-check use-check-bad">Does not compile under iyi ${esc(CHECKED)}: <code>${esc(r.error.replace(/^Error: /, ''))}</code></p>`;
+}
+function starNote(d) { return d.names.length > IMP.shownNames ? `<p class="use-note"><code>::*</code> brings all ${d.names.length} exported names; <code>::{…}</code> selects only the ones you use.</p>` : ''; }
+function everyLine(row, d) { return d.names.length > IMP.shownNames ? `<details class="use-more"><summary>Every export by name</summary>${cmd(d.every)}${checkNote(row, d.every)}</details>` : ''; }
+// Step 1, `iyi get`, and what it writes into iyi.mod, or why it refuses.
+function getStep(m, v) {
+  const inst = installOf(m, v), row = checkRow(m, v);
+  const refused = row && row.get && !row.get.ok;
+  const wrote = row && row.require && row.require[0] || inst.require;
+  return `<p class="use-label">Add it to iyi.mod</p>${cmd(inst.get)}${refused ? `<p class="use-check use-check-bad">iyi ${esc(CHECKED)} refuses this: <code>${esc(row.get.out.replace(/^Error: (get: )?/, ''))}</code></p>` : `<p class="use-note">It writes <code>${esc(wrote)}</code>, and <code>${esc(inst.alias)}</code> stands for <code>${esc(inst.path)}</code> in this project's imports.</p>`}`;
+}
+// Step 2 for a whole version: the root module's line, or, when the package
+// has no root file, one of its modules and why there is no bare import.
+function rootStep(m, v) {
+  const inst = installOf(m, v), row = checkRow(m, v);
+  if (row && row.get && !row.get.ok) return '';
+  const ex = importsOf(v && v.docs.exports);
+  if (ex) {
+    const name = ex.root || ex.example; if (!name) return '';
+    const d = ex.modules[name];
+    const lead = ex.root ? `<p class="use-label">Import it</p>` : `<p class="use-label">Import a module</p><p class="use-note">There is no <code>${esc(inst.rootFile)}</code> at the root, so there is no bare <code>import ${esc(inst.alias)}</code>: each module is imported by its path. For example, ${esc(name)}:</p>`;
+    return `${lead}${cmd(d.shown)}${checkNote(row, d.shown)}${starNote(d)}`;
+  }
+  if (row && row.rootFile) {
+    const r = row.lines[inst.root];
+    return `<p class="use-label">Import it</p>${cmd(inst.root)}${checkNote(row, inst.root)}${r && r.ok && v ? '<p class="use-note">The import compiles; only the documentation build refused this version.</p>' : ''}`;
+  }
+  if (row && row.files) return `<p class="use-label">Import a module</p><p class="use-note">There is no <code>${esc(inst.rootFile)}</code> at the root, so there is no bare <code>import ${esc(inst.alias)}</code>. Each file is a module imported by its path; without a doc build, which of them export anything is unknown.</p><details class="use-more"><summary>${plural(row.files.length, 'file')} at this ${v ? 'tag' : 'commit'}</summary><ul class="use-files">${row.files.map(f => `<li><code>import ${esc(inst.alias)}/${esc(f)}</code></li>`).join('')}</ul></details>`;
+  return '';
+}
+// The block on docs pages: the whole version, one module, or std.
+function useSection(ctx, modName) {
+  const head = h => `<section class="docs-section use" aria-labelledby="use-h"><h2 class="docs-section-heading" id="use-h">${h}</h2>`;
+  if (!ctx.pkg) { const d = importsOf(ctx.key).modules[modName]; const row = checkRow(null); return `${head('Import')}<p class="use-note">Part of the standard library: nothing to get.</p>${cmd(d.shown)}${checkNote(row, d.shown)}${starNote(d)}${everyLine(row, d)}</section>`; }
+  const row = checkRow(ctx.pkg, ctx.v);
+  if (!modName) return `${head('Get and import')}${getStep(ctx.pkg, ctx.v)}${rootStep(ctx.pkg, ctx.v)}</section>`;
+  const d = importsOf(ctx.key).modules[modName];
+  return `${head('Get and import')}${getStep(ctx.pkg, ctx.v)}<p class="use-label">Import ${esc(modName)}</p>${cmd(d.shown)}${checkNote(row, d.shown)}${starNote(d)}${everyLine(row, d)}</section>`;
+}
+// A type page: the line that brings the type in, compact. A nested type comes
+// in with its outermost type; a namespace (a `module` or `lib` the exports
+// list without visibility) cannot be selected by name.
+function typeLine(ctx, mod, typePath) {
+  const d = importsOf(ctx.key).modules[mod.module];
+  const named = d.names.includes(typePath[0]);
+  return { d, named, line: named ? `import ${d.path}::{${typePath[0]}}` : `import ${d.path}` };
+}
+function typeImport(ctx, mod, typePath) {
+  const { d, named, line } = typeLine(ctx, mod, typePath);
+  const row = checkRow(ctx.pkg, ctx.v);
+  const every = row && row.lines && row.lines[d.every];
+  const notes = [];
+  if (ctx.pkg) notes.push(`After <code>${esc(installOf(ctx.pkg, ctx.v).get)}</code>.`);
+  if (typePath.length > 1) notes.push(`Then write <code>${esc(typePath.join('::'))}</code>.`);
+  else if (!named) notes.push(`<code>${esc(typePath[0])}</code> is a namespace, not a name <code>::{…}</code> can select.`);
+  if (every) notes.push(every.ok ? `Checked: compiles under iyi ${esc(CHECKED)}.` : `<span class="use-inline-bad">Does not compile under iyi ${esc(CHECKED)}</span>: the module page has the error.`);
+  return `<div class="use-inline">${cmd(line)}<p class="use-note">${notes.join(' ')}</p></div>`;
+}
+// The same lines as Markdown, for the twins.
+function useMarkdown(m, v, modName, key, typeImportLine) {
+  const L = [];
+  if (m) {
+    const inst = installOf(m, v), row = checkRow(m, v);
+    L.push('```sh', inst.get, '```', '', row && row.get && !row.get.ok ? `iyi ${CHECKED} refuses it: ${row.get.out.replace(/^Error: (get: )?/, '')}` : `It writes \`${row && row.require && row.require[0] || inst.require}\`.`, '');
+  }
+  const ex = importsOf(key);
+  const name = modName || (ex && (ex.root || ex.example));
+  if (typeImportLine) L.push('```iyi', typeImportLine, '```', '');
+  else if (ex && name) L.push('```iyi', ex.modules[name].shown, '```', '');
+  else if (m) { const row = checkRow(m, v); if (row && row.rootFile) L.push('```iyi', installOf(m, v).root, '```', ''); }
+  return L;
+}
+
 function moduleMain(ctx, mod) {
   page.title = `${mod.module} · ${ctx.label}${ctx.v ? ' ' + ctx.v.tag : ''}`;
   const file = sourceFile(ctx, mod.module);
@@ -521,6 +609,7 @@ function moduleMain(ctx, mod) {
   return `${crumbs([...baseCrumbs(ctx), [mod.module, '']])}${ctx.pkg ? olderNotice(ctx) : ''}<header class="docs-type-header"><span class="docs-kind">module</span><h1 class="docs-type-name">${esc(mod.module)}</h1>
     <p class="docs-ancestry">${ctx.pkg ? `in ${esc(ctx.pkg.module)} ${esc(ctx.v.tag)} / ` : ''}<a class="docs-external" href="${esc(file)}" target="_blank" rel="noopener">source file</a> / interface ${esc((mod.interface_hash || '').slice(0, 12))}</p>
     ${ctx.summary ? `<p class="docs-summary">${esc(ctx.summary)}</p>` : ''}</header>
+    ${useSection(ctx, mod.module)}
     ${mod.types.length ? `<section class="docs-section"><h2 class="docs-section-heading">Types</h2><ul class="docs-toc">${mod.types.map(t => `<li><a class="docs-toc-link" href="${href(ctx.base + '/' + mod.module + '/' + t.name)}">${esc(t.name)}${t.type_parameters ? '(' + esc(t.type_parameters.join(', ')) + ')' : ''}</a><span class="docs-toc-meta">${esc(t.kind)}</span>${t.doc ? `<div class="docs-member-doc">${md(firstSentence(t.doc))}</div>` : ''}</li>`).join('')}</ul></section>` : ''}
     ${mod.functions.length ? `<section class="docs-section"><h2 class="docs-section-heading">Functions</h2>${mod.functions.map((f, i) => member(ctx, f, i, mod.module, file)).join('')}</section>` : ''}
     ${mod.macros.length ? `<section class="docs-section"><h2 class="docs-section-heading">Macros</h2>${mod.macros.map((f, i) => member(ctx, f, 'm' + i, mod.module, file)).join('')}</section>` : ''}
@@ -541,7 +630,7 @@ function typeMain(ctx, mod, t, typePath) {
   const section = (h, list, pre) => list.length ? `<section class="docs-section"><h2 class="docs-section-heading">${h}</h2>${list.map((f, i) => member(ctx, f, pre + i, mod.module, file)).join('')}</section>` : '';
   return `${crumbs([...baseCrumbs(ctx), [mod.module, href(ctx.base + '/' + mod.module)], ...typePath.map((s, i) => [s, href(ctx.base + '/' + mod.module + '/' + typePath.slice(0, i + 1).join('/'))])])}${ctx.pkg ? olderNotice(ctx) : ''}
     <header class="docs-type-header"><span class="docs-kind">${esc(t.kind)}</span><h1 class="docs-type-name">${esc(full)}</h1>
-    <p class="docs-ancestry">in <a href="${href(ctx.base + '/' + mod.module)}">${esc(mod.module)}</a>${t.alias_of ? ` / alias of ${sig(ctx, t.alias_of, '\u0000', mod.module)}` : ''}${impls.length ? ` / implements ${impls.map(x => esc(x.trait)).join(', ')}` : ''}${t.assoc_types ? ` / associated types ${esc(JSON.stringify(t.assoc_types))}` : ''}</p></header>
+    <p class="docs-ancestry">in <a href="${href(ctx.base + '/' + mod.module)}">${esc(mod.module)}</a>${t.alias_of ? ` / alias of ${sig(ctx, t.alias_of, '\u0000', mod.module)}` : ''}${impls.length ? ` / implements ${impls.map(x => esc(x.trait)).join(', ')}` : ''}${t.assoc_types ? ` / associated types ${esc(JSON.stringify(t.assoc_types))}` : ''}</p>${typeImport(ctx, mod, typePath)}</header>
     ${t.doc ? `<div class="docs-doc docs-section">${md(t.doc, 2)}</div>` : '<p class="text-muted docs-section">No doc comment.</p>'}
     ${t.members && t.members.length ? `<section class="docs-section"><h2 class="docs-section-heading">Members</h2>${t.members.map(x => `<div class="docs-member" id="member-${esc(x.name)}"><p class="docs-member-signature"><span class="docs-member-name">${esc(x.name)}</span> = ${esc(x.value)}</p></div>`).join('')}</section>` : ''}
     ${section('Constructors', ctor, 'c')}${section('Class methods', cls, 's')}${section('Instance methods', inst, 'i')}
@@ -592,7 +681,7 @@ function stdPage(p) {
   if (!entry) return notFound(`No standard library module ${modName}.`);
   if (!key) { page.title = modName; return `<section class="docs-page">${crumbs([['Home', '#/docs'], ['Standard library', '#/docs/std'], [modName, '']])}<header class="docs-type-header"><span class="docs-kind">module</span><h1 class="docs-type-name">${esc(modName)}</h1><p class="docs-summary">${esc(entry.summary)}</p></header><p class="docs-notice">Not in this mock: only std/json and std/http carry exports here. The real site builds every std module the same way.</p></section>`; }
   const exp = EXPORTS[key];
-  const ctx = { pkg: null, v: null, exp, base: '/docs', label: 'std', summary: entry.summary };
+  const ctx = { pkg: null, v: null, exp, key, base: '/docs', label: 'std', summary: entry.summary };
   let inner = segs.join('/');
   if (inner.endsWith('/-/index.md')) { inner = inner.replace(/\/-\/index\.md$/, ''); return twinView('Markdown twin', docsMarkdown(ctx, inner), 'text/markdown', href('/docs/' + inner)); }
   if (inner.endsWith('/-/exports.json')) return twinView(`${modName} exports.json`, JSON.stringify(exp, null, 1), 'application/json', href('/docs/' + modName));
@@ -614,13 +703,14 @@ function docsNotBuilt(m, v, explicit) {
       <p class="build-state-meta">Built once with iyi 0.22.0 on ${esc(SNAPSHOT)}. Reloading will not start another build: a version that does not compile under the current compiler is terminal until a new compiler release.</p>
       <details class="build-state-error"><summary>What the builder reported</summary><pre>${esc(v.docs.reason || '(empty)')}</pre></details>
       <p>${others.length ? `Built versions: ${others.map(x => `<a href="${docsHref(m, x.tag)}">${esc(x.tag)}</a>`).join(', ')}. ` : 'No version of this module has built yet. '}<a href="${href('/docs/' + m.module + '/versions')}">Browse the other versions</a></p>
-    </section></section>`;
+    </section>${useSection({ pkg: m, v })}</section>`;
 }
 function docsNoReleases(m) {
   page.title = m.module;
   return `<section class="docs-page"><div class="doc-header"><h1 class="docs-type-name">${esc(m.name)}</h1><p class="text-muted"><code>${esc(m.module)}</code></p>${m.description ? `<p class="docs-summary">${esc(m.description)}</p>` : ''}</div>
-    <div class="docs-section" style="margin-top:28px"><h2 class="docs-section-heading">No documentation yet</h2><p class="empty-state" style="text-align:left">${esc(m.name)} has no published releases. Documentation is built from a release, so there is nothing to build yet. Tag one and this page becomes the documentation.</p>
-    <div class="error-actions"><a class="button button--ghost" href="${esc(m.source)}" target="_blank" rel="noopener">View the repository</a><a class="button" href="#/docs/browse">Browse all packages</a></div></div></section>`;
+    <div class="docs-section" style="margin-top:28px"><h2 class="docs-section-heading">No documentation yet</h2><p class="empty-state" style="text-align:left">${esc(m.name)} has no published releases. Documentation is built from a release, so there is nothing to build yet. Tag one and this page becomes the documentation.</p></div>
+    ${useSection({ pkg: m, v: null })}
+    <div class="docs-section"><div class="error-actions"><a class="button button--ghost" href="${esc(m.source)}" target="_blank" rel="noopener">View the repository</a><a class="button" href="#/docs/browse">Browse all packages</a></div></div></section>`;
 }
 function docsVersionNotFound(m, tag) { page.title = 'Version not found'; return `<section class="docs-page"><h1 class="docs-type-name">${esc(m.module)}</h1><p class="docs-summary">${esc(m.name)} has no version ${esc(tag)}.</p><p><a href="${href('/docs/' + m.module + '/versions')}">See the versions it has</a></p></section>`; }
 // crystaldocs Docs::ShowPage "Available Versions".
@@ -651,9 +741,9 @@ function docsSearch() {
 function docsMarkdown(ctx, inner) {
   const r = resolveInner(ctx.exp, inner); const L = [];
   const fn = f => { L.push('```iyi', f.rendered, '```'); if (f.doc) L.push('', f.doc); L.push(''); };
-  if (r.type) { const t = r.type; L.push(`# ${r.typePath.join('::')} (${t.kind})`, '', `Module \`${r.mod.module}\` of ${ctx.label}${ctx.v ? ' ' + ctx.v.tag : ''}.`, ''); if (t.doc) L.push(t.doc, ''); (t.members || []).forEach(x => L.push(`- ${x.name} = ${x.value}`)); (t.methods || []).forEach(fn); }
-  else if (r.mod) { L.push(`# ${r.mod.module}`, '', `Module of ${ctx.label}${ctx.v ? ' ' + ctx.v.tag : ''}.`, ''); if (r.mod.types.length) { L.push('## Types', ''); r.mod.types.forEach(t => L.push(`- ${t.name} (${t.kind})${t.doc ? ': ' + firstSentence(t.doc) : ''}`)); L.push(''); } if (r.mod.functions.length) { L.push('## Functions', ''); r.mod.functions.forEach(fn); } if (r.mod.macros.length) { L.push('## Macros', ''); r.mod.macros.forEach(fn); } }
-  else { L.push(`# ${ctx.pkg.module} ${ctx.v.tag}`, '', ctx.pkg.description || '', '', `Built with iyi ${ctx.exp.compiler}. Exports as JSON: https://docs.iyi.dev/${ctx.pkg.module}@${ctx.v.tag}/-/exports.json`, '', '## Modules', ''); ctx.exp.modules.forEach(mod => L.push(`- ${mod.module}: ${mod.types.length} types, ${mod.functions.length} functions`)); }
+  if (r.type) { const t = r.type; L.push(`# ${r.typePath.join('::')} (${t.kind})`, '', `Module \`${r.mod.module}\` of ${ctx.label}${ctx.v ? ' ' + ctx.v.tag : ''}.`, '', '## Import', '', ...useMarkdown(ctx.pkg, ctx.v, r.mod.module, ctx.key, typeLine(ctx, r.mod, r.typePath).line)); if (t.doc) L.push(t.doc, ''); (t.members || []).forEach(x => L.push(`- ${x.name} = ${x.value}`)); (t.methods || []).forEach(fn); }
+  else if (r.mod) { L.push(`# ${r.mod.module}`, '', `Module of ${ctx.label}${ctx.v ? ' ' + ctx.v.tag : ''}.`, '', '## Import', '', ...useMarkdown(ctx.pkg, ctx.v, r.mod.module, ctx.key)); if (r.mod.types.length) { L.push('## Types', ''); r.mod.types.forEach(t => L.push(`- ${t.name} (${t.kind})${t.doc ? ': ' + firstSentence(t.doc) : ''}`)); L.push(''); } if (r.mod.functions.length) { L.push('## Functions', ''); r.mod.functions.forEach(fn); } if (r.mod.macros.length) { L.push('## Macros', ''); r.mod.macros.forEach(fn); } }
+  else { L.push(`# ${ctx.pkg.module} ${ctx.v.tag}`, '', ctx.pkg.description || '', '', `Built with iyi ${ctx.exp.compiler}. Exports as JSON: https://docs.iyi.dev/${ctx.pkg.module}@${ctx.v.tag}/-/exports.json`, '', '## Get and import', '', ...useMarkdown(ctx.pkg, ctx.v, null, ctx.key), '## Modules', ''); const ex = importsOf(ctx.key); ctx.exp.modules.forEach(mod => L.push(`- ${mod.module}: ${mod.types.length} types, ${mod.functions.length} functions; \`${ex.modules[mod.module].shown}\``)); }
   return L.join('\n');
 }
 
@@ -715,6 +805,17 @@ function wire() {
   if (copy) copy.addEventListener('click', () => { navigator.clipboard && navigator.clipboard.writeText(document.getElementById('twin-text').textContent).then(() => { copy.textContent = 'Copied'; }, () => { copy.textContent = 'Copy failed'; }); });
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-theme-set]'); if (!b) return; const t = b.dataset.themeSet; if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; mockbar(); });
+// Copy for every get, require and import line. The Clipboard API can be
+// refused (the Relic viewer's frame does not grant clipboard-write), so a
+// selected textarea and execCommand('copy') back it up.
+function copyText(text) {
+  const fallback = () => { const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(t); t.select(); let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } t.remove(); return ok; };
+  return navigator.clipboard && window.isSecureContext ? navigator.clipboard.writeText(text).then(() => true, fallback) : Promise.resolve(fallback());
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-copy-text]'); if (!b) return;
+  copyText(b.dataset.copyText).then(ok => { b.textContent = ok ? 'Copied' : 'Select and copy'; if (!ok) { const r = document.createRange(); r.selectNodeContents(b.previousElementSibling); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } setTimeout(() => { b.textContent = 'Copy'; }, 1600); });
+});
 document.addEventListener('keydown', e => { if (e.key === '/' && !e.ctrlKey && !e.metaKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { const s = document.querySelector('#search') || document.querySelector('.search-input'); if (s) { e.preventDefault(); s.focus(); } } });
 document.addEventListener('click', e => { const d = document.querySelector('details.version-picker[open]'); if (d && !d.contains(e.target)) d.open = false; });
 // The Relic viewer's shim cancels link clicks inside the sandbox, so the

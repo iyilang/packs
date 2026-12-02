@@ -34,5 +34,21 @@ All of it is real and was gathered on 2026-12-01:
 - `data/exports/*.json`: `iyi doc --json` output from the iyi 0.22.0 darwin-arm64 release (checked against its `SHA256SUMS`), deduplicated by content. Private and protected entries and instance-variable `fields` are removed to keep the file small.
 - Standard library: `iyi doc --json` reads only a directory with an `iyi.mod`, so `std/json` and `std/http` were each copied into a scratch package with `module std/json` changed to `module json`. The one-line summaries of the 121 std modules are the first sentence of the comment at the top of each source file.
 - Topics are the repository's own GitHub topics, as the catalog importer already stores them, minus `iyi` itself. A module with none is Uncategorized.
+- `data/import-check.json`: `python3 imports.py <path to iyi>` run against the same iyi 0.22.0. For every version it makes a scratch consumer (`iyi init`, `iyi get PATH@TAG --as ALIAS`), records what `iyi get` wrote or why it refused, and runs `iyi check` on a file holding each import line the page shows.
 
-`python3 build.py` rebuilds `mockup.html` from `../../../public/style.css`, `../../../public/logo.svg`, `src/` and `data/`.
+## Get and import lines
+
+Every module page (packs Installation; docs package, in-package module and std module pages; the failed-build and no-release pages) shows how to fetch it and the exact import line, each with Copy, and type pages show the one line that brings the type in. None of it is typed into the page: `imports.py derive()` computes it from the module path and the `iyi doc --json` exports, and the page shows the `iyi check` result beside each line.
+
+The rule, read from SPEC.md ("A short name for a requirement", R-2b), `iyi get --help` and iyi 0.22.0 itself:
+
+- The path `iyi get` takes is the tag's iyi.mod `module` line. It refuses capitals (`github.com/Tuntii/kilim` "is not a module path") and a path the iyi.mod disagrees with (`github.com/canermastan/itui` "says it is github.com/canermastan/iyi-tui").
+- `--as` is one lower-case word other than `std` (`iyi-web` and `Web` are refused). The page derives it from the path's last segment, a `/vN` suffix dropped and `-` written `_`: `db`, `iyi_web`, `ccharts`.
+- `iyi get PATH --as ALIAS` writes `require PATH TAG as ALIAS`.
+- A module the exports name M is `import ALIAS/M`. The bare `import ALIAS` is the file named after the path's last segment: `import db` and `import db/db` are the same module; iyi-web has no `iyi-web.iyi`, so `import iyi_web` fails and its modules are `import iyi_web/iyi_web/dsl`.
+- `::{…}` takes exported types, functions and macros. Namespaces (the exports' `module` and `lib` entries, which carry no visibility) cannot be selected, and neither can a setter (`connection_url=` fails to parse in braces). `::*` takes every name. The page lists the names when there are 8 or fewer and shows `::*` otherwise, with the full list a click away.
+- std is `import std/<module>::{…}` with nothing to get.
+
+For the real generator, `iyi doc --json` already carries what this needs: `package` (the path) and each module's name, its types with `kind` and `visibility`, its functions and macros. It does not carry whether a module imports cleanly, whether the package has a root file, or what a version that did not build contains, so the builder has to run `iyi check` on each line itself and list the checkout's files for a version with no doc build.
+
+`python3 build.py` rebuilds `mockup.html` from `../../../public/style.css`, `../../../public/logo.svg`, `src/`, `data/` and `imports.py`.

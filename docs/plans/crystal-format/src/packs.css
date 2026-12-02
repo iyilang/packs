@@ -83,6 +83,23 @@ a.version-picker-option:hover{background:var(--raise);color:var(--brand-deep)}
 .twin pre{color:var(--ink);font-size:12.5px}
 .twin .mock-note{font-size:13px;color:var(--mute);max-width:80ch}
 
+/* Installation: crystalshards' dependency snippet, as get, iyi.mod line and
+   import, each with Copy, in packs' pre colours */
+.use .cmd{display:flex;align-items:stretch;background:var(--raise);border:1px solid var(--hairline);border-radius:8px;min-width:0}
+.use .cmd code{flex:1;min-width:0;padding:12px 14px;font:13px/1.55 var(--font-mono);color:var(--brand-deep);overflow-wrap:break-word;white-space:pre-wrap}
+.use .cmd-copy{flex:none;min-width:64px;min-height:var(--tap);border:0;border-left:1px solid var(--hairline);border-radius:0 8px 8px 0;background:transparent;color:var(--brand-deep);font:600 12px var(--font-mono);padding:0 12px;cursor:pointer}
+.use .cmd-copy:hover{background:var(--brand-soft)}
+.use-label{margin:18px 0 8px;font:11px var(--font-mono);letter-spacing:1.6px;text-transform:uppercase;color:var(--mute)}
+.use>.use-label:first-child{margin-top:0}
+.use-note,.use-check{margin:8px 0 0;font-size:13px;color:var(--graphite)}
+.use-check{color:var(--mute)}
+.use-check-bad{color:var(--brand-deep)}
+.use-more{margin:10px 0 0;font-size:13px}
+.use-more summary{cursor:pointer;color:var(--brand-deep)}
+.use-files{list-style:none;margin:8px 0 0;padding:0;max-height:300px;overflow-y:auto}
+
+.cmd-flag{white-space:nowrap}
+.use-check code,.use-note code{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:720px){
   .module-title{gap:12px}
   .pagination{gap:16px}

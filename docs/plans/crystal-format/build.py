@@ -6,6 +6,10 @@ Inputs, all in this directory or the repository:
   src/mock.css, src/app.js                             the mock
   data/catalog.json                                    catalog snapshot
   data/exports/*.json                                  `iyi doc --json` output
+  data/import-check.json                               imports.py run against iyi
+
+Every `iyi get`, `require` and `import` line comes from imports.derive(),
+computed from the module path and the exports, never typed into the page.
 
 The data is gzipped and base64-encoded into the page and inflated with the
 browser's DecompressionStream, which keeps the file under 3 MB.
@@ -18,7 +22,7 @@ an onclick attribute) runs it the same as a browser opening the file.
 
     python3 build.py   # writes mockup.html next to this file
 """
-import base64, gzip, json, pathlib, re
+import base64, gzip, json, pathlib, re, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -26,7 +30,11 @@ BRAND = HERE / "brand/iyi-dev"
 
 catalog = json.loads((HERE / "data/catalog.json").read_text())
 exports = {p.stem: json.loads(p.read_text()) for p in sorted((HERE / "data/exports").glob("*.json"))}
-payload = json.dumps({"catalog": catalog, "exports": exports}, separators=(",", ":")).encode()
+sys.path.insert(0, str(HERE))
+import imports
+derived = imports.derive(catalog, exports)
+derived["check"] = json.loads((HERE / "data/import-check.json").read_text())
+payload = json.dumps({"catalog": catalog, "exports": exports, "imports": derived}, separators=(",", ":")).encode()
 packed = base64.b64encode(gzip.compress(payload, 9, mtime=0)).decode()
 
 def data_uri(path, mime):

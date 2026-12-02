@@ -215,3 +215,28 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 @media (max-width:380px){
   .colophon-links[data-astro-cid-ybatimd6]{gap:12px 24px;grid-template-columns:repeat(2,minmax(0,auto))}
 }
+
+/* get and import: every line from imports.py, each with Copy */
+.use{border:var(--hair) solid var(--hairline);border-radius:var(--radius);background:var(--raise);padding:16px 18px 14px}
+.docs-section.use .docs-section-heading{margin-top:0;font-size:var(--step-1)}
+.use-label{margin:14px 0 6px;font:600 13px var(--font-sans);color:var(--ink)}
+.use .docs-section-heading+.use-label,.use>.use-label:first-child{margin-top:0}
+.cmd{display:flex;align-items:stretch;background:var(--code);border:var(--hair) solid var(--hairline);border-radius:var(--radius);min-width:0}
+.cmd code{flex:1;min-width:0;padding:9px 12px;font:500 13.5px/1.55 var(--font-mono);color:var(--ink);overflow-wrap:break-word;white-space:pre-wrap}
+.cmd-copy{flex:none;min-width:64px;min-height:var(--tap);border:0;border-left:var(--hair) solid var(--hairline);border-radius:0 var(--radius) var(--radius) 0;background:transparent;color:var(--brand-deep);font:600 12.5px var(--font-sans);padding:0 12px;cursor:pointer}
+.cmd-copy:hover{background:var(--brand-soft)}
+.cmd-copy:focus-visible{outline:2px solid var(--brand);outline-offset:-2px}
+.use-note,.use-check{margin:6px 0 0;font-size:13.5px;line-height:1.5;color:var(--graphite);max-width:var(--measure)}
+.use-check{color:var(--mute)}
+.use-check-bad,.use-inline-bad{color:var(--brand-deep)}
+.use-check code,.use-note code{overflow-wrap:anywhere}
+.use-more{margin:10px 0 0}
+.use-more summary{cursor:pointer;font-size:13.5px;color:var(--brand-deep);min-height:var(--tap)}
+.use-files{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:4px;max-height:320px;overflow-y:auto}
+.use-files code{font-size:12.5px;color:var(--graphite)}
+.use-inline{margin:14px 0 0;max-width:var(--measure)}
+.use-inline .cmd code{font-size:13px;padding:7px 11px}
+.docs-page>.use{margin-top:28px}
+.cmd-flag{white-space:nowrap}
+.use-check code,.use-note code{white-space:normal}
+.docs-member-doc,.docs-doc{overflow-wrap:break-word}

@@ -1,0 +1,3238 @@
+{
+ "checked": "2026-12-01",
+ "compiler": "0.22.0",
+ "results": {
+  "ccharts@v3.0.0": {
+   "get": {
+    "command": "iyi get github.com/dethrandir/ccharts/v3@v3.0.0 --as ccharts",
+    "ok": false,
+    "out": "Error: get: github.com/dethrandir/ccharts/v3 v3.0.0 has no iyi.mod at its root; a module says whose it is before anything can require it"
+   }
+  },
+  "ccharts@v3.1.0": {
+   "files": [
+    "bindings/iyi/ccharts",
+    "bindings/iyi/examples/market",
+    "bindings/iyi/examples/quickstart",
+    "bindings/iyi/test/native_memory",
+    "ccharts"
+   ],
+   "get": {
+    "command": "iyi get github.com/dethrandir/ccharts/v3@v3.1.0 --as ccharts",
+    "ok": true,
+    "out": "added github.com/dethrandir/ccharts/v3 v3.1.0"
+   },
+   "lines": {
+    "import ccharts": {
+     "error": "Error: `lib Native` declares C functions the compiler does not check, and `github.com/dethrandir/ccharts/v3/bindings/iyi/ccharts` is not marked unsafe (237 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/dethrandir/ccharts/v3 v3.1.0 as ccharts"
+   ],
+   "rootFile": true
+  },
+  "db@v0.1.0": {
+   "files": [
+    "iyi_db/core",
+    "iyi_db/db",
+    "iyi_db/errors",
+    "iyi_db/pooling",
+    "iyi_db/query_params",
+    "iyi_db/serializable",
+    "iyi_db/spec",
+    "iyi_db/testing/dummy_driver",
+    "iyi_db/value",
+    "manual/load",
+    "manual/pool_concurrency"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.1.0 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.1.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/iyilang/db v0.1.0 as db"
+   ],
+   "rootFile": false
+  },
+  "db@v0.1.1": {
+   "files": [
+    "db/core",
+    "db/db",
+    "db/errors",
+    "db/pooling",
+    "db/query_params",
+    "db/serializable",
+    "db/spec",
+    "db/testing/dummy_driver",
+    "db/value",
+    "manual/load",
+    "manual/pool_concurrency"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.1.1 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.1.1"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/iyilang/db v0.1.1 as db"
+   ],
+   "rootFile": false
+  },
+  "db@v0.2.0": {
+   "files": [
+    "db",
+    "db/core",
+    "db/errors",
+    "db/pooling",
+    "db/query_params",
+    "db/serializable",
+    "db/spec",
+    "db/testing/dummy_driver",
+    "db/value",
+    "manual/load",
+    "manual/pool_concurrency"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.2.0 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.2.0"
+   },
+   "lines": {
+    "import db": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/db v0.2.0 as db"
+   ],
+   "rootFile": true
+  },
+  "db@v0.3.0": {
+   "files": [
+    "db",
+    "db/core",
+    "db/errors",
+    "db/pooling",
+    "db/query_params",
+    "db/serializable",
+    "db/spec",
+    "db/testing/dummy_driver",
+    "db/value",
+    "manual/load",
+    "manual/pool_concurrency"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.3.0 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.3.0"
+   },
+   "lines": {
+    "import db": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/db v0.3.0 as db"
+   ],
+   "rootFile": true
+  },
+  "db@v0.4.0": {
+   "files": [
+    "db",
+    "db/core",
+    "db/errors",
+    "db/pooling",
+    "db/query_params",
+    "db/serializable",
+    "db/spec",
+    "db/testing/dummy_driver",
+    "db/value",
+    "manual/load",
+    "manual/pool_concurrency"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.4.0 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.4.0"
+   },
+   "lines": {
+    "import db": {
+     "error": "Error: @[Share] on `Db::SharedBuilder` is a claim the compiler takes on trust, and `github.com/iyilang/db` is not marked unsafe. Make its fields Share (`Atomic`, `Mutex`, `List`) and `Db::SharedBuilder` is Share without it (SPEC.md III.4.4), or, if this module handles raw memory, say why above its \u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/db v0.4.0 as db"
+   ],
+   "rootFile": true
+  },
+  "db@v0.5.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.5.0 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.5.0"
+   },
+   "lines": {
+    "import db/db/core::*": {
+     "ok": true
+    },
+    "import db/db/core::{BeginTransaction, Connection, ConnectionBuilder, ConnectionContext, ConnectionLost, Database, Disposable, Driver, PoolPreparedStatement, PoolStatement, PoolUnpreparedStatement, PreparedQuery, QueryMethods, ResultSet, SavePointTransaction, SessionMethods, SharedLogger, SingleConnectionContext, Statement, StatementMethods, StringKeyCache, TopLevelTransaction, Transaction, UnpreparedQuery}": {
+     "ok": true
+    },
+    "import db/db/errors::*": {
+     "ok": true
+    },
+    "import db/db/errors::{ArgumentError, ColumnTypeMismatchError, ConnectionRefused, DBError, MappingError, NoResultsError, PoolResourceLost, PoolResourceRefused, PoolRetryAttemptsExceeded, PoolTimeout, Rollback}": {
+     "ok": true
+    },
+    "import db/db/pooling::{Pool, PoolSlot}": {
+     "ok": true
+    },
+    "import db/db/query_params::{fetch_bool, fetch_float, fetch_int}": {
+     "ok": true
+    },
+    "import db/db/serializable::{DBField, db_serializable, db_serializable_non_strict, db_serializable_with, mapping}": {
+     "ok": true
+    },
+    "import db/db/spec::{DriverSpecs, context, describe, expect_error, it, panics?}": {
+     "error": "Error: can't infer block return type, try to cast the block body with `as`: `{ value.as(Int32) }` writes down the type the block returns, which nothing else here says",
+     "ok": false
+    },
+    "import db/db/testing/dummy_driver::*": {
+     "ok": true
+    },
+    "import db/db/testing/dummy_driver::{DummyConnection, DummyConnectionBuilder, DummyDriver, DummyResultSet, DummySavePointTransaction, DummyStatement, DummyTransaction, Made, Witness, with_dummy, with_dummy_connection, with_witness}": {
+     "ok": true
+    },
+    "import db/db/value::{Any, CustomValue, DBValue, ExecResult, args_to_log, collect_args, log_value, to_db_value}": {
+     "ok": true
+    },
+    "import db::{SharedBuilder, connect, driver_class, open, register_driver}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/db v0.5.0 as db"
+   ],
+   "rootFile": true
+  },
+  "db@v0.6.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/db@v0.6.0 --as db",
+    "ok": true,
+    "out": "added github.com/iyilang/db v0.6.0"
+   },
+   "lines": {
+    "import db/db/core::*": {
+     "ok": true
+    },
+    "import db/db/core::{BeginTransaction, Connection, ConnectionBuilder, ConnectionContext, ConnectionLost, Database, Disposable, Driver, PoolPreparedStatement, PoolStatement, PoolUnpreparedStatement, PreparedQuery, QueryMethods, ResultSet, SavePointTransaction, SessionMethods, SharedLogger, SingleConnectionContext, Statement, StatementMethods, StringKeyCache, TopLevelTransaction, Transaction, UnpreparedQuery}": {
+     "ok": true
+    },
+    "import db/db/errors::*": {
+     "ok": true
+    },
+    "import db/db/errors::{ArgumentError, ColumnTypeMismatchError, ConnectionRefused, DBError, MappingError, NoResultsError, PoolResourceLost, PoolResourceRefused, PoolRetryAttemptsExceeded, PoolTimeout, Rollback}": {
+     "ok": true
+    },
+    "import db/db/pooling::{Pool, PoolSlot}": {
+     "ok": true
+    },
+    "import db/db/query_params::{fetch_bool, fetch_float, fetch_int}": {
+     "ok": true
+    },
+    "import db/db/serializable::{DBField, db_serializable, db_serializable_non_strict, db_serializable_with, mapping}": {
+     "ok": true
+    },
+    "import db/db/spec::{DriverSpecs, context, describe, expect_error, it, panics?}": {
+     "error": "Error: can't infer block return type, try to cast the block body with `as`: `{ value.as(Int32) }` writes down the type the block returns, which nothing else here says",
+     "ok": false
+    },
+    "import db/db/testing/dummy_driver::*": {
+     "ok": true
+    },
+    "import db/db/testing/dummy_driver::{DummyConnection, DummyConnectionBuilder, DummyDriver, DummyResultSet, DummySavePointTransaction, DummyStatement, DummyTransaction, Made, Witness, with_dummy, with_dummy_connection, with_witness}": {
+     "ok": true
+    },
+    "import db/db/value::{Any, CustomValue, DBValue, ExecResult, args_to_log, collect_args, log_value, to_db_value}": {
+     "ok": true
+    },
+    "import db::{SharedBuilder, connect, driver_class, open, register_driver}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/db v0.6.0 as db"
+   ],
+   "rootFile": true
+  },
+  "itui@v0.1.0": {
+   "get": {
+    "command": "iyi get github.com/canermastan/iyi-tui@v0.1.0 --as iyi_tui",
+    "ok": true,
+    "out": "added github.com/canermastan/iyi-tui v0.1.0"
+   },
+   "lines": {
+    "import iyi_tui/examples/demo::{DemoApp}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/filter_list::{FilterList}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/help_bar::{HelpBar}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/modal::{Modal}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/progress_bar::{ProgressBar}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/spinner::{Spinner}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/table::{Table, TableColumn}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/tabs::{Tabs}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/text_area::{TextArea}": {
+     "ok": true
+    },
+    "import iyi_tui/src/components/viewport::{Viewport}": {
+     "ok": true
+    },
+    "import iyi_tui/src/core/focus::{FocusManager}": {
+     "ok": true
+    },
+    "import iyi_tui/src/core/key::{KeyBinding, KeyEvent, KeyKind}": {
+     "ok": true
+    },
+    "import iyi_tui/src/core/mouse::{MouseAction, MouseButton, MouseEvent}": {
+     "ok": true
+    },
+    "import iyi_tui/src/core/terminal::{Terminal}": {
+     "ok": true
+    },
+    "import iyi_tui/src/core/window::{WindowSize}": {
+     "ok": true
+    },
+    "import iyi_tui/src/prompt/confirm::{ConfirmPrompt}": {
+     "ok": true
+    },
+    "import iyi_tui/src/prompt/input::{InputPrompt}": {
+     "ok": true
+    },
+    "import iyi_tui/src/prompt/multi_select::{MultiSelectPrompt}": {
+     "ok": true
+    },
+    "import iyi_tui/src/prompt/select::{SelectPrompt}": {
+     "ok": true
+    },
+    "import iyi_tui/src/style/ansi::{Ansi}": {
+     "ok": true
+    },
+    "import iyi_tui/src/style/border::{Border}": {
+     "ok": true
+    },
+    "import iyi_tui/src/style/color::{Color, ColorKind}": {
+     "ok": true
+    },
+    "import iyi_tui/src/style/style::{Edges, Style}": {
+     "ok": true
+    },
+    "import iyi_tui/src/style/theme::{Theme}": {
+     "ok": true
+    },
+    "import iyi_tui/src/tui::*": {
+     "ok": true
+    },
+    "import iyi_tui/src/tui::{Ansi, Border, Color, ColorKind, ConfirmPrompt, Edges, FilterList, FocusManager, HelpBar, InputPrompt, KeyBinding, KeyEvent, KeyKind, Modal, MouseAction, MouseButton, MouseEvent, MultiSelectPrompt, ProgressBar, SelectPrompt, Spinner, Style, TUI, Table, TableColumn, Tabs, Terminal, TextArea, Theme, Viewport, WindowSize}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/canermastan/iyi-tui v0.1.0 as iyi_tui"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.1.0": {
+   "files": [
+    "examples/hello",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/log",
+    "iyi_web/mime",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/request",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/server",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.1.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.1.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.1.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.1.1": {
+   "files": [
+    "examples/hello",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/log",
+    "iyi_web/mime",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/request",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/server",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.1.1 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.1.1"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.1.1 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.2.0": {
+   "files": [
+    "examples/cookies_and_context",
+    "examples/forms_and_uploads",
+    "examples/hello",
+    "examples/json_api",
+    "examples/middleware",
+    "examples/routers",
+    "examples/streaming_and_sse",
+    "examples/templates",
+    "examples/testing",
+    "examples/testing/notes",
+    "examples/websocket_chat",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/file_body",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/intake",
+    "iyi_web/log",
+    "iyi_web/mime",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/request",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/server",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token",
+    "iyi_web/websocket"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.2.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.2.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.2.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.3.0": {
+   "files": [
+    "examples/cookies_and_context",
+    "examples/forms_and_uploads",
+    "examples/hello",
+    "examples/json_api",
+    "examples/middleware",
+    "examples/routers",
+    "examples/streaming_and_sse",
+    "examples/templates",
+    "examples/testing",
+    "examples/testing/notes",
+    "examples/websocket_chat",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/content_coding",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/failure",
+    "iyi_web/file_body",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/intake",
+    "iyi_web/log",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/request",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/server",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token",
+    "iyi_web/websocket"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.3.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.3.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.3.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.4.0": {
+   "files": [
+    "bench/app",
+    "bench/compare",
+    "bench/load",
+    "bench/micro",
+    "bench/server",
+    "examples/cookies_and_context",
+    "examples/forms_and_uploads",
+    "examples/hello",
+    "examples/json_api",
+    "examples/middleware",
+    "examples/routers",
+    "examples/security",
+    "examples/sessions_and_csrf",
+    "examples/streaming_and_sse",
+    "examples/templates",
+    "examples/testing",
+    "examples/testing/notes",
+    "examples/typed_json",
+    "examples/websocket_chat",
+    "iyi_web/basic_auth",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/content_coding",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/csrf",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/failure",
+    "iyi_web/file_body",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/intake",
+    "iyi_web/log",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/rate_limit",
+    "iyi_web/request",
+    "iyi_web/request_id",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/security_headers",
+    "iyi_web/server",
+    "iyi_web/session",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token",
+    "iyi_web/validation",
+    "iyi_web/websocket"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.4.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.4.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.4.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.5.0": {
+   "files": [
+    "bench/app",
+    "bench/compare",
+    "bench/cores",
+    "bench/load",
+    "bench/micro",
+    "bench/server",
+    "examples/cookies_and_context",
+    "examples/forms_and_uploads",
+    "examples/hello",
+    "examples/json_api",
+    "examples/middleware",
+    "examples/routers",
+    "examples/security",
+    "examples/sessions_and_csrf",
+    "examples/streaming_and_sse",
+    "examples/templates",
+    "examples/testing",
+    "examples/testing/notes",
+    "examples/typed_json",
+    "examples/websocket_chat",
+    "iyi_web/app",
+    "iyi_web/basic_auth",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/content_coding",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/csrf",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/failure",
+    "iyi_web/file_body",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/intake",
+    "iyi_web/kept",
+    "iyi_web/log",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/rate_limit",
+    "iyi_web/refused/add_handler",
+    "iyi_web/refused/config_logger",
+    "iyi_web/refused/logger_value",
+    "iyi_web/refused/route_capture",
+    "iyi_web/refused/router_capture",
+    "iyi_web/refused/serial",
+    "iyi_web/refused/use_handler",
+    "iyi_web/request",
+    "iyi_web/request_id",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/security_headers",
+    "iyi_web/server",
+    "iyi_web/session",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token",
+    "iyi_web/validation",
+    "iyi_web/websocket"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.5.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.5.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.5.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.5.1": {
+   "files": [
+    "bench/app",
+    "bench/compare",
+    "bench/cores",
+    "bench/load",
+    "bench/micro",
+    "bench/server",
+    "examples/cookies_and_context",
+    "examples/forms_and_uploads",
+    "examples/hello",
+    "examples/json_api",
+    "examples/middleware",
+    "examples/routers",
+    "examples/security",
+    "examples/sessions_and_csrf",
+    "examples/streaming_and_sse",
+    "examples/templates",
+    "examples/testing",
+    "examples/testing/notes",
+    "examples/typed_json",
+    "examples/websocket_chat",
+    "iyi_web/app",
+    "iyi_web/basic_auth",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/content_coding",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/csrf",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/failure",
+    "iyi_web/file_body",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/intake",
+    "iyi_web/kept",
+    "iyi_web/log",
+    "iyi_web/multipart",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/rate_limit",
+    "iyi_web/refused/add_handler",
+    "iyi_web/refused/config_logger",
+    "iyi_web/refused/logger_value",
+    "iyi_web/refused/route_capture",
+    "iyi_web/refused/router_capture",
+    "iyi_web/refused/serial",
+    "iyi_web/refused/use_handler",
+    "iyi_web/request",
+    "iyi_web/request_id",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/security_headers",
+    "iyi_web/server",
+    "iyi_web/session",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/templates",
+    "iyi_web/token",
+    "iyi_web/validation",
+    "iyi_web/websocket"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.5.1 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.5.1"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.5.1 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.6.0": {
+   "files": [
+    "bench/app",
+    "bench/compare",
+    "bench/compare/iyiweb/app",
+    "bench/compare/run",
+    "bench/cores",
+    "bench/load",
+    "bench/micro",
+    "bench/server",
+    "cmd/dev",
+    "cmd/iyi_web",
+    "cmd/scaffold",
+    "cmd/usage",
+    "cmd/watch",
+    "examples/cookies_and_context",
+    "examples/forms_and_uploads",
+    "examples/hello",
+    "examples/json_api",
+    "examples/middleware",
+    "examples/observability",
+    "examples/openapi_auth",
+    "examples/postgres/app",
+    "examples/postgres/migrations",
+    "examples/postgres/routes",
+    "examples/postgres/todos",
+    "examples/routers",
+    "examples/security",
+    "examples/sessions_and_csrf",
+    "examples/streaming_and_sse",
+    "examples/templates",
+    "examples/testing",
+    "examples/testing/notes",
+    "examples/typed_json",
+    "examples/websocket_chat",
+    "iyi_web/app",
+    "iyi_web/auth",
+    "iyi_web/background",
+    "iyi_web/basic_auth",
+    "iyi_web/body",
+    "iyi_web/cli",
+    "iyi_web/codec",
+    "iyi_web/coerce",
+    "iyi_web/compress",
+    "iyi_web/config",
+    "iyi_web/content_coding",
+    "iyi_web/context",
+    "iyi_web/cookies",
+    "iyi_web/cors",
+    "iyi_web/csrf",
+    "iyi_web/deps",
+    "iyi_web/dsl",
+    "iyi_web/event_stream",
+    "iyi_web/failure",
+    "iyi_web/file_body",
+    "iyi_web/fixtures/refused_templates/unclosed_template",
+    "iyi_web/fixtures/refused_templates/undefined_template",
+    "iyi_web/handler",
+    "iyi_web/harness",
+    "iyi_web/headers",
+    "iyi_web/http_date",
+    "iyi_web/jwt",
+    "iyi_web/kept",
+    "iyi_web/lifecycle",
+    "iyi_web/lifecycle_apps/failing_start",
+    "iyi_web/lifecycle_apps/panicking_start",
+    "iyi_web/log",
+    "iyi_web/metrics",
+    "iyi_web/multipart",
+    "iyi_web/openapi",
+    "iyi_web/override",
+    "iyi_web/params",
+    "iyi_web/path",
+    "iyi_web/radix",
+    "iyi_web/range",
+    "iyi_web/rate_limit",
+    "iyi_web/refused/add_handler",
+    "iyi_web/refused/background_capture",
+    "iyi_web/refused/config_logger",
+    "iyi_web/refused/dep_type",
+    "iyi_web/refused/hook_capture",
+    "iyi_web/refused/logger_value",
+    "iyi_web/refused/route_capture",
+    "iyi_web/refused/router_capture",
+    "iyi_web/refused/serial",
+    "iyi_web/refused/use_handler",
+    "iyi_web/request",
+    "iyi_web/request_id",
+    "iyi_web/response",
+    "iyi_web/router",
+    "iyi_web/security_headers",
+    "iyi_web/server",
+    "iyi_web/session",
+    "iyi_web/spec",
+    "iyi_web/static",
+    "iyi_web/status",
+    "iyi_web/store",
+    "iyi_web/templates",
+    "iyi_web/templates/process",
+    "iyi_web/token",
+    "iyi_web/tracing",
+    "iyi_web/typed",
+    "iyi_web/validation",
+    "iyi_web/websocket"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.6.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.6.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.6.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.7.0": {
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.7.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.7.0"
+   },
+   "lines": {
+    "import iyi_web/bench/app::{fill, route_keys}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/dev::{DevOptions, dev, parse_dev_args}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/scaffold::{Kind, NewOptions, ScaffoldError, ScaffoldFile, parse_new_args, project_name?, scaffold_files, write_project}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/usage::{UsageError}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/watch::{Kind, Snapshot, Stamp, snapshot, watched_kind}": {
+     "ok": true
+    },
+    "import iyi_web/examples/testing/notes::{notes_routes}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/app::{build_server, serial_reason, serial_steps, shared_steps}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/auth::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/auth::{AuthError, OAuthError, PasswordGrant, api_key, api_key_auth, bearer_auth, bearer_token, jwt_auth, oauth2_password_bearer, password_grant, token_response}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/background::{Background, BackgroundJob, background_runner}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/basic_auth::{BasicAuthHandler, basic_credentials}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/body::{IntoBody}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/cli::{CLIParser, cli_parser}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/codec::{decode, decode_form, decode_path, join_paths, matches_path_prefix?, parse_query, parse_query_pairs, pattern_matches?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/coerce::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/coerce::{ParamError, decode_param, decode_params, header_name, param_json, parse_bool, parse_float64, parse_int32, parse_int64}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/compress::{CompressHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/config::{Config, KeptStaticHeaders, KeptStep, Settings, StaticHeadersHook, add_handler, config}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/content_coding::{append_vary, compressible_file?, encode_body, etag_with_coding, select_content_coding}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/context::{Context, Runner, StoreValue, content_disposition}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/cookies::{CookieJar, encode_cookie_value}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/cors::{CORSHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/csrf::{CSRFHandler, csrf_tag, csrf_token}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/deps::{Dep}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/dsl::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/dsl::{after_all, after_delete, after_get, after_options, after_patch, after_post, after_put, after_query, app, background, before_all, before_delete, before_get, before_options, before_patch, before_post, before_put, before_query, delete, error, extra_options, get, gzip, halt, handler_chain, head, headers, host, log, logger, logging, mount, on_start, on_stop, openapi, options, patch, post, powered_by, public_folder, put, query, raw, run, running?, serve_static, sse, static_headers, stop, use, workers, ws, content_for, render, yield_content}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/event_stream::{EventStream}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/failure::{StatusError, render_client_error_page, render_error_type_page, render_failure_page}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/file_body::{respond_file, respond_file_encoded}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/handler::{Chain, ChainHandler, Handler, chain, serial_step, shared_step}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/harness::{dispatch, form_request, http_body, http_frame_size, http_header, http_request, routes, status_line}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/headers::{Headers}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/http_date::{http_date, parse_http_date}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/jwt::{Claims, JWT, JWTError}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/kept::{Kept, kept_serial?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/lifecycle::{Lifecycle, LifecycleHook, hook_outcome, lifecycle, lifecycle_hook}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/log::{LogHandler, Logger, StdoutLogger, request_log_line}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/metrics::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/metrics::{Counter, Family, Gauge, Histogram, MetricsHandler, MetricsRegistry, escape_label, format_number, label_name?, metric_name?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/multipart::{FileUpload, Multipart, MultipartError, multipart_boundary, parse_multipart}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/openapi::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/openapi::{KeyLocation, OpenAPIInfo, ParamDoc, RouteDoc, SecurityScheme, component_name, docs_page, openapi_document, openapi_path, path_captures, schema_json}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/override::{OverrideMethodHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/params::{ParamSource, Params}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/path::{PathHandler, call_under_prefix}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/radix::{FrozenTree, Match, Tree}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/range::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/range::{Unsatisfiable, byteranges_body, byteranges_boundary, byteranges_part_head, byteranges_tail, content_range, parse_ranges, respond_ranged, unsatisfied_range}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/rate_limit::{RateLimitHandler, monotonic_ms}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/request::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/request::{BodyFailure, Incoming, ParseError, Request, RequestBody, parse_head, parse_incoming, split_target, with_body}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/request_id::{RequestIdHandler, acceptable_id?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/response::{Response}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/router::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/router::{FilterEntry, Route, RouteEntry, RouteHandler, Router, Routing, SocketRoute, serial_routing, shared_routing}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/security_headers::{SecurityHeadersHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/server::{ParallelSite, SerialSite, Server, Site}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/session::{Session, SessionHandler, save_session, session}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/spec::{context, describe, it, panics?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/static::{StaticHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/status::{HttpError, phrase}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/store::{ArrayStore, HashStore, Store}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/templates::{ContentBlocks, HTMLBuffer, SafeHTML, Templates, raw, content_for, render, yield_content}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/token::{decode_base64url?, encode_base64url, random_bytes, random_hex}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/tracing::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/tracing::{AttributeValue, BatchSpanProcessor, JsonLinesExporter, OtlpHttpExporter, RequestSpan, SpanData, SpanEvent, SpanExporter, TraceHandler, TraceParent, current_span, otlp_json, parse_traceparent, parse_tracestate, random_trace_hex, unix_nanos}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/typed::{decode_body, decode_headers, decode_path, decode_query, response_value, scalar_capture, scalar_param?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/validation::{BodyError, Validate, Validator, decode_json, enum_name, json_errors, read_json}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/websocket::{Frame, FrameError, WebSocket}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.7.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyi-web@v0.8.0": {
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyi-web@v0.8.0 --as iyi_web",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyi-web v0.8.0"
+   },
+   "lines": {
+    "import iyi_web/bench/app::{fill, route_keys}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/dev::{DevOptions, dev, parse_dev_args}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/scaffold::{Kind, NewOptions, ScaffoldError, ScaffoldFile, parse_new_args, project_name?, scaffold_files, write_project}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/usage::{UsageError}": {
+     "ok": true
+    },
+    "import iyi_web/cmd/watch::{Kind, Snapshot, Stamp, snapshot, watched_kind}": {
+     "ok": true
+    },
+    "import iyi_web/examples/testing/notes::{notes_routes}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/app::{build_server, serial_reason, serial_steps, shared_steps}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/auth::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/auth::{AuthError, OAuthError, PasswordGrant, api_key, api_key_auth, bearer_auth, bearer_token, jwt_auth, oauth2_password_bearer, password_grant, token_response}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/background::{Background, BackgroundJob, background_runner}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/basic_auth::{BasicAuthHandler, basic_credentials}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/body::{IntoBody}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/cli::{CLIParser, cli_parser}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/codec::{decode, decode_form, decode_path, join_paths, matches_path_prefix?, parse_query, parse_query_pairs, pattern_matches?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/coerce::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/coerce::{ParamError, decode_param, decode_params, header_name, param_json, parse_bool, parse_float64, parse_int32, parse_int64}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/compress::{CompressHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/config::{Config, KeptStaticHeaders, KeptStep, Settings, StaticHeadersHook, add_handler, config}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/content_coding::{append_vary, compressible_file?, encode_body, etag_with_coding, select_content_coding}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/context::{Context, Runner, StoreValue, content_disposition}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/cookies::{CookieJar, encode_cookie_value}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/cors::{CORSHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/csrf::{CSRFHandler, csrf_tag, csrf_token}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/deps::{Dep}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/dsl::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/dsl::{after_all, after_delete, after_get, after_options, after_patch, after_post, after_put, after_query, app, background, before_all, before_delete, before_get, before_options, before_patch, before_post, before_put, before_query, delete, error, extra_options, get, gzip, halt, handler_chain, head, headers, host, log, logger, logging, mount, on_start, on_stop, openapi, options, patch, post, powered_by, public_folder, put, query, raw, run, running?, serve_static, sse, static_headers, stop, use, workers, ws, content_for, render, yield_content}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/event_stream::{EventStream}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/failure::{StatusError, render_client_error_page, render_error_type_page, render_failure_page}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/file_body::{respond_file, respond_file_encoded}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/handler::{Chain, ChainHandler, Handler, chain, serial_step, shared_step}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/harness::{dispatch, form_request, http_body, http_frame_size, http_header, http_request, routes, status_line}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/headers::{Headers}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/http_date::{http_date, parse_http_date}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/jwt::{Claims, JWT, JWTError}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/kept::{Kept, kept_serial?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/lifecycle::{Lifecycle, LifecycleHook, hook_outcome, lifecycle, lifecycle_hook}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/log::{LogHandler, Logger, StdoutLogger, request_log_line}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/metrics::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/metrics::{Counter, Family, Gauge, Histogram, MetricsHandler, MetricsRegistry, escape_label, format_number, label_name?, metric_name?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/multipart::{FileUpload, Multipart, MultipartError, multipart_boundary, parse_multipart}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/openapi::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/openapi::{KeyLocation, OpenAPIInfo, ParamDoc, RouteDoc, SecurityScheme, component_name, docs_page, openapi_document, openapi_path, path_captures, schema_json}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/override::{OverrideMethodHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/params::{ParamSource, Params}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/path::{PathHandler, call_under_prefix}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/radix::{FrozenTree, Match, Tree}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/range::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/range::{Unsatisfiable, byteranges_body, byteranges_boundary, byteranges_part_head, byteranges_tail, content_range, parse_ranges, respond_ranged, unsatisfied_range}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/rate_limit::{RateLimitHandler, monotonic_ms, rate_limit_key}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/request::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/request::{BodyFailure, Incoming, ParseError, Request, RequestBody, parse_head, parse_incoming, split_target, with_body}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/request_id::{RequestIdHandler, acceptable_id?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/response::{Response}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/router::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/router::{FilterEntry, Route, RouteEntry, RouteHandler, Router, Routing, SocketRoute, serial_routing, shared_routing}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/security_headers::{SecurityHeadersHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/server::{ParallelSite, SerialSite, Server, Site}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/session::{Session, SessionHandler, save_session, session}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/spec::{context, describe, it, panics?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/static::{StaticHandler}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/status::{HttpError, phrase}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/store::{ArrayStore, HashStore, Store}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/templates::{ContentBlocks, HTMLBuffer, SafeHTML, Templates, raw, content_for, render, yield_content}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/token::{decode_base64url?, encode_base64url, random_bytes, random_hex}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/tracing::*": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/tracing::{AttributeValue, BatchSpanProcessor, JsonLinesExporter, OtlpHttpExporter, RequestSpan, SpanData, SpanEvent, SpanExporter, TraceHandler, TraceParent, current_span, otlp_json, parse_traceparent, parse_tracestate, random_trace_hex, unix_nanos}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/typed::{decode_body, decode_headers, decode_path, decode_query, response_value, scalar_capture, scalar_param?}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/validation::{BodyError, Validate, Validator, decode_json, enum_name, json_errors, read_json}": {
+     "ok": true
+    },
+    "import iyi_web/iyi_web/websocket::{Frame, FrameError, WebSocket}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/sdogruyol/iyi-web v0.8.0 as iyi_web"
+   ],
+   "rootFile": false
+  },
+  "iyl@head": {
+   "files": [
+    "iyl",
+    "iyl/cli",
+    "iyl/duration",
+    "iyl/engine",
+    "iyl/fault",
+    "iyl/histogram",
+    "iyl/plan",
+    "iyl/report",
+    "iyl/tally",
+    "iyl/target",
+    "iyl/verdict",
+    "iyl/wire",
+    "test/support/target_server"
+   ],
+   "get": {
+    "command": "iyi get github.com/sdogruyol/iyl --as iyl",
+    "ok": true,
+    "out": "added github.com/sdogruyol/iyl v0.0.0-20261112150014-747d7f71247d"
+   },
+   "lines": {
+    "import iyl": {
+     "error": "Error: the block spawn(unit: :new) runs in a unit of its own, on another thread (engine.iyi:367) reaches `LOG_TAB : Array(UInt64)` (not Share) through `work` \u2192 `Agent#drive` \u2192 `Agent#perform` \u2192 `Tally#response` \u2192 `Histogram#record` \u2192 `bucket_index` \u2192 `Math.log` \u2192 `LOG_TAB.to_unsafe`: Array(UInt64)'\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/sdogruyol/iyl v0.0.0-20261112150014-747d7f71247d as iyl"
+   ],
+   "rootFile": true
+  },
+  "jwt@v0.1.0": {
+   "files": [
+    "examples/basic",
+    "jwt",
+    "jwt/algorithms",
+    "jwt/base64url",
+    "jwt/errors",
+    "jwt/keys",
+    "jwt/signatures",
+    "jwt/validation"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/jwt@v0.1.0 --as jwt",
+    "ok": true,
+    "out": "added github.com/iyilang/jwt v0.1.0"
+   },
+   "lines": {
+    "import jwt": {
+     "error": "Error: method Jwt::Signatures::Signer.sign must return (Array(UInt8) | Jwt::Errors::InvalidKeyError | Jwt::Errors::UnsupportedAlgorithmError) but it is returning (Array(UInt8) | Jwt::Errors::InvalidKeyError | Jwt::Errors::UnsupportedAlgorithmError | Std::Rsa::RsaError)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/jwt v0.1.0 as jwt"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.1.0": {
+   "files": [
+    "examples/smoke",
+    "examples/todo",
+    "kilim",
+    "kilim/box",
+    "kilim/button",
+    "kilim/canvas",
+    "kilim/checkbox",
+    "kilim/clipboard",
+    "kilim/event",
+    "kilim/geom",
+    "kilim/label",
+    "kilim/scroll",
+    "kilim/sdl",
+    "kilim/sdl_canvas",
+    "kilim/testing",
+    "kilim/text_edit",
+    "kilim/textbox",
+    "kilim/theme",
+    "kilim/ui",
+    "kilim/widget",
+    "kilim/window"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.1.0 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.1.0"
+   },
+   "lines": {
+    "import kilim": {
+     "error": "Error: `lib ::LibSDL3` declares C functions the compiler does not check, and `github.com/tuntii/kilim/kilim/sdl` is not marked unsafe (7 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.1.0 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.1.1": {
+   "files": [
+    "examples/smoke",
+    "examples/todo",
+    "kilim",
+    "kilim/box",
+    "kilim/button",
+    "kilim/canvas",
+    "kilim/checkbox",
+    "kilim/clipboard",
+    "kilim/event",
+    "kilim/geom",
+    "kilim/label",
+    "kilim/scroll",
+    "kilim/sdl",
+    "kilim/sdl_canvas",
+    "kilim/testing",
+    "kilim/text_edit",
+    "kilim/textbox",
+    "kilim/theme",
+    "kilim/ui",
+    "kilim/widget",
+    "kilim/window"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.1.1 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.1.1"
+   },
+   "lines": {
+    "import kilim": {
+     "error": "Error: `lib ::LibSDL3` declares C functions the compiler does not check, and `github.com/tuntii/kilim/kilim/sdl` is not marked unsafe (7 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.1.1 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.1.2": {
+   "files": [
+    "bench/core",
+    "bench/render",
+    "bench/timing",
+    "examples/smoke",
+    "examples/todo",
+    "kilim",
+    "kilim/box",
+    "kilim/button",
+    "kilim/canvas",
+    "kilim/checkbox",
+    "kilim/clipboard",
+    "kilim/event",
+    "kilim/geom",
+    "kilim/label",
+    "kilim/scroll",
+    "kilim/sdl",
+    "kilim/sdl_canvas",
+    "kilim/testing",
+    "kilim/text_edit",
+    "kilim/textbox",
+    "kilim/theme",
+    "kilim/ui",
+    "kilim/widget",
+    "kilim/window"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.1.2 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.1.2"
+   },
+   "lines": {
+    "import kilim": {
+     "error": "Error: `lib ::LibSDL3` declares C functions the compiler does not check, and `github.com/tuntii/kilim/kilim/sdl` is not marked unsafe (7 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.1.2 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.1.3": {
+   "files": [
+    "bench/core",
+    "bench/render",
+    "bench/timing",
+    "examples/smoke",
+    "examples/smoke_win32",
+    "examples/todo",
+    "kilim",
+    "kilim/box",
+    "kilim/button",
+    "kilim/canvas",
+    "kilim/checkbox",
+    "kilim/clipboard",
+    "kilim/d2d_canvas",
+    "kilim/event",
+    "kilim/geom",
+    "kilim/label",
+    "kilim/scroll",
+    "kilim/sdl",
+    "kilim/sdl_canvas",
+    "kilim/sdl_window",
+    "kilim/testing",
+    "kilim/text_edit",
+    "kilim/textbox",
+    "kilim/theme",
+    "kilim/ui",
+    "kilim/widget",
+    "kilim/win32",
+    "kilim/win_window",
+    "kilim/window"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.1.3 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.1.3"
+   },
+   "lines": {
+    "import kilim": {
+     "error": "Error: `lib ::LibSDL3` declares C functions the compiler does not check, and `github.com/tuntii/kilim/kilim/sdl` is not marked unsafe (7 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.1.3 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.1.4": {
+   "files": [
+    "bench/core",
+    "bench/render",
+    "bench/timing",
+    "examples/smoke",
+    "examples/smoke_win32",
+    "examples/todo",
+    "kilim",
+    "kilim/box",
+    "kilim/button",
+    "kilim/canvas",
+    "kilim/checkbox",
+    "kilim/clipboard",
+    "kilim/d2d_canvas",
+    "kilim/event",
+    "kilim/geom",
+    "kilim/label",
+    "kilim/scroll",
+    "kilim/sdl",
+    "kilim/sdl_canvas",
+    "kilim/sdl_window",
+    "kilim/testing",
+    "kilim/text_edit",
+    "kilim/textbox",
+    "kilim/theme",
+    "kilim/ui",
+    "kilim/widget",
+    "kilim/win32",
+    "kilim/win_window",
+    "kilim/window"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.1.4 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.1.4"
+   },
+   "lines": {
+    "import kilim": {
+     "error": "Error: `lib ::LibSDL3` declares C functions the compiler does not check, and `github.com/tuntii/kilim/kilim/sdl` is not marked unsafe (7 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.1.4 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.2.0": {
+   "files": [
+    "bench/core",
+    "bench/render",
+    "bench/timing",
+    "examples/smoke",
+    "examples/smoke_win32",
+    "examples/todo",
+    "kilim",
+    "kilim/box",
+    "kilim/button",
+    "kilim/canvas",
+    "kilim/checkbox",
+    "kilim/clipboard",
+    "kilim/d2d_canvas",
+    "kilim/dialog",
+    "kilim/dropdown",
+    "kilim/event",
+    "kilim/geom",
+    "kilim/inbox",
+    "kilim/label",
+    "kilim/list_view",
+    "kilim/scroll",
+    "kilim/sdl",
+    "kilim/sdl_canvas",
+    "kilim/sdl_window",
+    "kilim/testing",
+    "kilim/text_area",
+    "kilim/text_edit",
+    "kilim/textbox",
+    "kilim/theme",
+    "kilim/timers",
+    "kilim/ui",
+    "kilim/widget",
+    "kilim/win32",
+    "kilim/win_window",
+    "kilim/window",
+    "kilim/wrap"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.2.0 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.2.0"
+   },
+   "lines": {
+    "import kilim": {
+     "error": "Error: `lib ::LibSDL3` declares C functions the compiler does not check, and `github.com/tuntii/kilim/kilim/sdl` is not marked unsafe (7 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.2.0 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.2.1": {
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.2.1 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.2.1"
+   },
+   "lines": {
+    "import kilim/bench/timing::{header, list_tree, measure, set_row_text, todo_tree}": {
+     "ok": true
+    },
+    "import kilim/kilim/box::{Axis, Box}": {
+     "ok": true
+    },
+    "import kilim/kilim/button::{Button}": {
+     "ok": true
+    },
+    "import kilim/kilim/canvas::{Canvas, Color}": {
+     "ok": true
+    },
+    "import kilim/kilim/checkbox::{Checkbox}": {
+     "ok": true
+    },
+    "import kilim/kilim/clipboard::{Clipboard}": {
+     "ok": true
+    },
+    "import kilim/kilim/d2d_canvas::{D2dCanvas, hr_fatal, win_fatal}": {
+     "ok": true
+    },
+    "import kilim/kilim/dialog::{Dialog, confirm}": {
+     "ok": true
+    },
+    "import kilim/kilim/dropdown::{Dropdown}": {
+     "ok": true
+    },
+    "import kilim/kilim/event::*": {
+     "ok": true
+    },
+    "import kilim/kilim/event::{Event, Key, KeyDown, Mods, MouseButton, MouseDown, MouseMove, MouseUp, Resize, TextInput, Wheel, letter_key}": {
+     "ok": true
+    },
+    "import kilim/kilim/geom::{Rect, Size}": {
+     "ok": true
+    },
+    "import kilim/kilim/inbox::{Inbox}": {
+     "ok": true
+    },
+    "import kilim/kilim/label::{Label}": {
+     "ok": true
+    },
+    "import kilim/kilim/list_view::{ListRow, ListView, ellipsize}": {
+     "ok": true
+    },
+    "import kilim/kilim/scroll::{Scroll}": {
+     "ok": true
+    },
+    "import kilim/kilim/sdl::{c_string, sdl_fatal}": {
+     "ok": true
+    },
+    "import kilim/kilim/sdl_canvas::{SdlCanvas, SdlClipboard}": {
+     "ok": true
+    },
+    "import kilim/kilim/sdl_window::{SdlWindow}": {
+     "ok": true
+    },
+    "import kilim/kilim/testing::{MemoryClipboard, RecordCanvas, expect, expect_eq}": {
+     "ok": true
+    },
+    "import kilim/kilim/text_area::{TextArea}": {
+     "ok": true
+    },
+    "import kilim/kilim/text_edit::{TextEdit}": {
+     "ok": true
+    },
+    "import kilim/kilim/textbox::{Textbox}": {
+     "ok": true
+    },
+    "import kilim/kilim/theme": {
+     "ok": true
+    },
+    "import kilim/kilim/timers::{Pacer, Timers}": {
+     "ok": true
+    },
+    "import kilim/kilim/ui::{Ui}": {
+     "ok": true
+    },
+    "import kilim/kilim/widget::{Context, SizeMode, Sizing, Widget}": {
+     "ok": true
+    },
+    "import kilim/kilim/win32::*": {
+     "ok": true
+    },
+    "import kilim/kilim/win32::{com, from_wide, guid, hi16, lo16, null, point, release, save_bmp, slot, wide}": {
+     "ok": true
+    },
+    "import kilim/kilim/win_window::{WinClipboard, WinWindow}": {
+     "ok": true
+    },
+    "import kilim/kilim/wrap::{Line, wrap}": {
+     "ok": true
+    },
+    "import kilim::*": {
+     "ok": true
+    },
+    "import kilim::{button, checkbox, column, confirm, dropdown, fill, fit, fixed, label, list_view, row, scroll, text_area, textbox, window}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.2.1 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kilim@v0.3.0": {
+   "get": {
+    "command": "iyi get github.com/tuntii/kilim@v0.3.0 --as kilim",
+    "ok": true,
+    "out": "added github.com/tuntii/kilim v0.3.0"
+   },
+   "lines": {
+    "import kilim/bench/timing::{header, list_tree, measure, set_row_text, todo_tree}": {
+     "ok": true
+    },
+    "import kilim/kilim/box::{Axis, Box}": {
+     "ok": true
+    },
+    "import kilim/kilim/button::{Button}": {
+     "ok": true
+    },
+    "import kilim/kilim/canvas::{Canvas, Color}": {
+     "ok": true
+    },
+    "import kilim/kilim/checkbox::{Checkbox}": {
+     "ok": true
+    },
+    "import kilim/kilim/clipboard::{Clipboard}": {
+     "ok": true
+    },
+    "import kilim/kilim/d2d_canvas::{D2dCanvas, hr_fatal, win_fatal}": {
+     "ok": true
+    },
+    "import kilim/kilim/dialog::{Dialog, confirm}": {
+     "ok": true
+    },
+    "import kilim/kilim/dropdown::{Dropdown}": {
+     "ok": true
+    },
+    "import kilim/kilim/event::*": {
+     "ok": true
+    },
+    "import kilim/kilim/event::{Event, Key, KeyDown, Mods, MouseButton, MouseDown, MouseMove, MouseUp, Resize, TextInput, Wheel, letter_key}": {
+     "ok": true
+    },
+    "import kilim/kilim/geom::{Rect, Size}": {
+     "ok": true
+    },
+    "import kilim/kilim/inbox::{Inbox}": {
+     "ok": true
+    },
+    "import kilim/kilim/label::{Label}": {
+     "ok": true
+    },
+    "import kilim/kilim/list_view::{ListRow, ListView, ellipsize}": {
+     "ok": true
+    },
+    "import kilim/kilim/scroll::{Scroll}": {
+     "ok": true
+    },
+    "import kilim/kilim/sdl::{c_string, sdl_fatal}": {
+     "ok": true
+    },
+    "import kilim/kilim/sdl_canvas::{SdlCanvas, SdlClipboard}": {
+     "ok": true
+    },
+    "import kilim/kilim/sdl_window::{SdlWindow}": {
+     "ok": true
+    },
+    "import kilim/kilim/testing::{MemoryClipboard, RecordCanvas, expect, expect_eq}": {
+     "ok": true
+    },
+    "import kilim/kilim/text_area::{TextArea}": {
+     "ok": true
+    },
+    "import kilim/kilim/text_edit::{TextEdit}": {
+     "ok": true
+    },
+    "import kilim/kilim/textbox::{Textbox}": {
+     "ok": true
+    },
+    "import kilim/kilim/theme": {
+     "ok": true
+    },
+    "import kilim/kilim/timers::{Pacer, Timers}": {
+     "ok": true
+    },
+    "import kilim/kilim/ui::{Ui}": {
+     "ok": true
+    },
+    "import kilim/kilim/widget::{Context, SizeMode, Sizing, Widget}": {
+     "ok": true
+    },
+    "import kilim/kilim/win32::*": {
+     "ok": true
+    },
+    "import kilim/kilim/win32::{com, from_wide, guid, hi16, lo16, null, point, release, save_bmp, slot, wide}": {
+     "ok": true
+    },
+    "import kilim/kilim/win_window::{WinClipboard, WinWindow}": {
+     "ok": true
+    },
+    "import kilim/kilim/wrap::{Line, wrap}": {
+     "ok": true
+    },
+    "import kilim::*": {
+     "ok": true
+    },
+    "import kilim::{button, checkbox, column, confirm, dropdown, fill, fit, fixed, label, list_view, row, scroll, text_area, textbox, window}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/tuntii/kilim v0.3.0 as kilim"
+   ],
+   "rootFile": true
+  },
+  "kurt@v0.1.0": {
+   "get": {
+    "command": "iyi get github.com/iyikurt/kurt@v0.1.0 --as kurt",
+    "ok": true,
+    "out": "added github.com/iyikurt/kurt v0.1.0"
+   },
+   "lines": {
+    "import kurt/autoload::*": {
+     "ok": true
+    },
+    "import kurt/autoload::{Source, annotate, controller_lines, controllers_imports, controllers_module, conventional_ivars, database_commands, entry_imports, entry_module, fixtures_module, missing_tables, model_lines, model_tables, models_imports, models_module, plain_lines, pragma, routes_imports, routes_module, seeds_module, split_imports, string_literal, test_imports, test_module}": {
+     "ok": true
+    },
+    "import kurt/controllers::*": {
+     "ok": true
+    },
+    "import kurt/controllers::{Controller, Forbidden, Halt, Unauthorized, dispatch, install_error_pages, install_health_check, live_reload?, live_reload_tag, routes_table, sign_in_as, sign_out, test_user_id, action, allow_unauthenticated_access, before_action, delete, get, namespace, patch, post, put, render, resources, root, skip_before_action}": {
+     "ok": true
+    },
+    "import kurt/datasource::{database, placeholders, postgres?}": {
+     "ok": true
+    },
+    "import kurt/environment::{database_url, development?, env, numbered_placeholders, postgres_url?, production?, session_secret, session_secret_problem}": {
+     "ok": true
+    },
+    "import kurt/exporter::{exportable?, get_paths, local_links, output_file}": {
+     "ok": true
+    },
+    "import kurt/fixtures::*": {
+     "ok": true
+    },
+    "import kurt/fixtures::{Fixture, FixtureRow, FixtureSet, fixture_id, fixture_rows, load_fixtures, parse_fixtures, read_fixture_sets, reload_fixtures}": {
+     "ok": true
+    },
+    "import kurt/generators::*": {
+     "ok": true
+    },
+    "import kurt/generators::{Field, Names, add_has_many, agents_md, append_route, application_config, application_controller, auth_application_lines, auth_columns_migration, auth_input, auth_label, auth_nav, auth_routes, auth_sign_in_line, auth_tester, auth_user_lines, auth_user_model, auth_users_migration, claude_md, create_table_migration, edit_view, empty_migration, form_view, gitignore, home_controller, home_view, index_view, layout_view, mod_file, model_file, nav_link, new_view, normalize_kind, parse_fields, plain_controller, plain_view, registrations_controller, registrations_view, routes_file, scaffold_controller, scaffold_test, seeds_file, sessions_controller, sessions_test, sessions_view, show_view, stylesheet, tailwind_css, timestamp}": {
+     "ok": true
+    },
+    "import kurt/helpers::{attributes_html, distance_of_time_in_words, dom_id, number_with_delimiter, pluralize, simple_format, time_ago_in_words, truncate}": {
+     "ok": true
+    },
+    "import kurt/inflector::{camelize, humanize, pluralize, singularize, underscore}": {
+     "ok": true
+    },
+    "import kurt/json_writer::{FastBuilder, generate}": {
+     "ok": true
+    },
+    "import kurt/migrator::*": {
+     "ok": true
+    },
+    "import kurt/migrator::{Migration, MigrationError, applied, from_files, load, migrate, parse_sections, rollback, statements, status}": {
+     "ok": true
+    },
+    "import kurt/model::*": {
+     "ok": true
+    },
+    "import kurt/model::{CastError, Errors, Invalid, NotFound, Query, Table, Transaction, bcrypt_cost, blank?, cast, check_format, check_inclusion, check_length, check_password, check_presence, check_uniqueness, coerce, delete_row, digest_password, dummy_digest, increment_column, insert_row, now, transaction, update_row, verify_password, zero_value, __kurt_callbacks, __kurt_dependent, __kurt_preload_link, after_create, after_destroy, after_save, after_update, before_create, before_destroy, before_save, before_update, before_validation, belongs_to, has_many, has_one, has_secure_password, model, validates}": {
+     "ok": true
+    },
+    "import kurt/release::{run_database_command}": {
+     "ok": true
+    },
+    "import kurt/schema::{Column, Table, find, introspect, iyi_type, parse, to_json}": {
+     "ok": true
+    },
+    "import kurt/strong_parameters::{Parameters}": {
+     "error": "Error: undefined method 'each' for Tuple(Symbol)",
+     "ok": false
+    },
+    "import kurt::{version}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyikurt/kurt v0.1.0 as kurt"
+   ],
+   "rootFile": true
+  },
+  "kurt@v0.2.0": {
+   "get": {
+    "command": "iyi get github.com/iyikurt/kurt@v0.2.0 --as kurt",
+    "ok": true,
+    "out": "added github.com/iyikurt/kurt v0.2.0"
+   },
+   "lines": {
+    "import kurt/authentication::*": {
+     "ok": true
+    },
+    "import kurt/authentication::{AuthFailure, check_email, check_password, now_unix, rate_limited?, reset_rate_limits, sign_token, time_fingerprint, token_id, token_secret, token_valid?, authentication}": {
+     "ok": true
+    },
+    "import kurt/authentication_generators::*": {
+     "ok": true
+    },
+    "import kurt/authentication_generators::{AuthScope, auth_columns_migration, auth_controller, auth_for_line, auth_for_scopes, auth_helpers_line, auth_key_of, auth_mail_names, auth_mail_view, auth_mailer, auth_model, auth_model_line, auth_modules_of, auth_nav, auth_routes_source, auth_test, auth_users_migration, auth_view, auth_view_names, with_auth_classes}": {
+     "ok": true
+    },
+    "import kurt/autoload::*": {
+     "ok": true
+    },
+    "import kurt/autoload::{Source, annotate, controller_lines, controllers_imports, controllers_module, conventional_ivars, database_commands, entry_imports, entry_module, fixtures_module, job_classes, jobs_imports, jobs_module, mailers_imports, mailers_module, missing_tables, model_lines, model_tables, models_imports, models_module, plain_lines, pragma, routes_imports, routes_module, seeds_module, split_imports, string_literal, test_imports, test_module}": {
+     "ok": true
+    },
+    "import kurt/controllers::*": {
+     "ok": true
+    },
+    "import kurt/controllers::{Controller, Forbidden, Halt, TooManyRequests, Unauthorized, dispatch, install_error_pages, install_health_check, live_reload?, live_reload_tag, routes_table, secure_cookies?, sign_in, sign_out, test_user_id, action, authentication_for, authentication_helpers, before_action, delete, form_style, form_with, get, namespace, patch, post, put, render, render_file, resources, root, skip_before_action}": {
+     "ok": true
+    },
+    "import kurt/datasource::{database, placeholders, postgres?}": {
+     "ok": true
+    },
+    "import kurt/environment::{database_url, development?, env, numbered_placeholders, postgres_url?, production?, session_secret, session_secret_problem}": {
+     "ok": true
+    },
+    "import kurt/exporter::{exportable?, get_paths, local_links, output_file}": {
+     "ok": true
+    },
+    "import kurt/fixtures::*": {
+     "ok": true
+    },
+    "import kurt/fixtures::{Fixture, FixtureRow, FixtureSet, fixture_id, fixture_rows, load_fixtures, parse_fixtures, read_fixture_sets, reload_fixtures}": {
+     "ok": true
+    },
+    "import kurt/forms::{FormBuilder, form_values}": {
+     "ok": true
+    },
+    "import kurt/generators::*": {
+     "ok": true
+    },
+    "import kurt/generators::{Field, Names, add_has_many, agents_md, append_route, application_config, application_controller, application_job, application_mailer, attachments_migration, auth_input, claude_md, create_table_migration, edit_view, empty_migration, form_style_line, form_view, gitignore, home_controller, home_view, index_view, job_class, job_file_name, job_test, jobs_migration, jobs_table_sql, layout_view, mailer_class, mailer_file_name, mailer_html_view, mailer_layout_html, mailer_layout_text, mailer_test, mailer_text_view, mod_file, model_file, nav_link, new_view, normalize_kind, parse_fields, plain_controller, plain_view, routes_file, scaffold_controller, scaffold_test, seeds_file, show_view, stylesheet, tailwind_css, timestamp, with_form_classes}": {
+     "ok": true
+    },
+    "import kurt/helpers::{attributes_html, distance_of_time_in_words, dom_id, number_with_delimiter, pluralize, simple_format, time_ago_in_words, truncate}": {
+     "ok": true
+    },
+    "import kurt/inflector::{camelize, humanize, pluralize, singularize, underscore}": {
+     "ok": true
+    },
+    "import kurt/jobs::*": {
+     "ok": true
+    },
+    "import kurt/jobs::{Claimed, DecodeError, Enqueued, Job, backoff, claim, clear_jobs, complete, decode, decode_nilable, encode, enqueue, enqueued_jobs, failed, failed_jobs, in_server?, log, make_jobs_due, outcome, parse_arguments, stop_workers, stopping?, work, worker_name}": {
+     "ok": true
+    },
+    "import kurt/json_writer::{FastBuilder, generate}": {
+     "ok": true
+    },
+    "import kurt/mailers::*": {
+     "ok": true
+    },
+    "import kurt/mailers::{DeliveryError, MailAttachment, Mailer, Message, Sent, SentFile, SmtpSettings, TextBuffer, address, app_url, clear_deliveries, deliver, deliveries, delivery_method, json_list, json_strings, json_text, list, log_entry, perform_delivery, smtp_settings}": {
+     "ok": true
+    },
+    "import kurt/migrator::*": {
+     "ok": true
+    },
+    "import kurt/migrator::{Migration, MigrationError, applied, from_files, load, migrate, parse_sections, rollback, statements, status}": {
+     "ok": true
+    },
+    "import kurt/model::*": {
+     "ok": true
+    },
+    "import kurt/model::{CastError, Errors, Invalid, NotFound, Query, Table, Transaction, bcrypt_cost, blank?, cast, check_format, check_inclusion, check_length, check_presence, check_uniqueness, coerce, delete_row, digest_password, dummy_digest, increment_column, insert_all, insert_row, mark_column, now, number, transaction, update_row, upsert_all, value_as, verify_password, zero_value, __kurt_callbacks, __kurt_dependent, __kurt_join_link, __kurt_preload_link, after_create, after_destroy, after_save, after_update, before_create, before_destroy, before_save, before_update, before_validation, belongs_to, has_many, has_one, model, validates}": {
+     "ok": true
+    },
+    "import kurt/release::{run_database_command}": {
+     "ok": true
+    },
+    "import kurt/schema::{Column, Table, find, introspect, iyi_type, parse, to_json}": {
+     "ok": true
+    },
+    "import kurt/storage::*": {
+     "ok": true
+    },
+    "import kurt/storage::{AttachedMany, AttachedOne, Attachment, attachments_of, check_upload, clean_filename, find_by_key, inline?, install_file_routes, key?, path_for, purge, storage_root, store, type_of, __kurt_attached, has_many_attached, has_one_attached}": {
+     "ok": true
+    },
+    "import kurt/strong_parameters::{Parameters}": {
+     "error": "Error: undefined method 'each' for Tuple(Symbol)",
+     "ok": false
+    },
+    "import kurt::{version}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyikurt/kurt v0.2.0 as kurt"
+   ],
+   "rootFile": true
+  },
+  "kurt@v0.3.0": {
+   "get": {
+    "command": "iyi get github.com/iyikurt/kurt@v0.3.0 --as kurt",
+    "ok": true,
+    "out": "added github.com/iyikurt/kurt v0.3.0"
+   },
+   "lines": {
+    "import kurt/authentication::*": {
+     "ok": true
+    },
+    "import kurt/authentication::{AuthFailure, check_email, check_password, now_unix, rate_limited?, reset_rate_limits, sign_token, time_fingerprint, token_id, token_secret, token_valid?, authentication}": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/authentication_generators::*": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/authentication_generators::{AuthScope, auth_columns_migration, auth_controller, auth_for_line, auth_for_scopes, auth_helpers_line, auth_key_of, auth_mail_names, auth_mail_view, auth_mailer, auth_model, auth_model_line, auth_modules_of, auth_nav, auth_routes_source, auth_test, auth_users_migration, auth_view, auth_view_names, with_auth_classes}": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/autoload::*": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/autoload::{Source, annotate, controller_lines, controllers_imports, controllers_module, conventional_ivars, database_commands, entry_imports, entry_module, fixtures_module, job_classes, jobs_imports, jobs_module, mailers_imports, mailers_module, missing_tables, model_lines, model_tables, models_imports, models_module, plain_lines, pragma, routes_imports, routes_module, seeds_module, split_imports, string_literal, test_imports, test_module}": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/exporter::{exportable?, get_paths, local_links, output_file}": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/generators::*": {
+     "ok": true
+    },
+    "import kurt/cmd/kurt/generators::{Field, Names, add_has_many, agents_md, append_route, application_config, application_controller, application_job, application_mailer, attachments_migration, auth_input, claude_md, create_table_migration, edit_view, empty_migration, form_style_line, form_view, gitignore, home_controller, home_view, index_view, job_class, job_file_name, job_test, jobs_migration, jobs_table_sql, layout_view, mailer_class, mailer_file_name, mailer_html_view, mailer_layout_html, mailer_layout_text, mailer_test, mailer_text_view, mod_file, model_file, nav_link, new_view, normalize_kind, parse_fields, plain_controller, plain_view, routes_file, scaffold_controller, scaffold_test, seeds_file, show_view, stylesheet, tailwind_css, timestamp, with_form_classes}": {
+     "ok": true
+    },
+    "import kurt/controllers::*": {
+     "ok": true
+    },
+    "import kurt/controllers::{Controller, Forbidden, Halt, TooManyRequests, Unauthorized, dispatch, install_error_pages, install_health_check, json_request?, live_reload?, live_reload_tag, routes_table, secure_cookies?, sign_in, sign_out, test_user_id, action, authentication_for, authentication_helpers, before_action, delete, form_style, form_with, get, namespace, patch, post, put, render, render_file, resources, root, skip_before_action}": {
+     "ok": true
+    },
+    "import kurt/datasource::{database, placeholders, postgres?}": {
+     "ok": true
+    },
+    "import kurt/environment::*": {
+     "ok": true
+    },
+    "import kurt/environment::{database_url, development?, env, numbered_placeholders, pool_url, postgres_url?, production?, session_secret, session_secret_problem}": {
+     "ok": true
+    },
+    "import kurt/fixtures::*": {
+     "ok": true
+    },
+    "import kurt/fixtures::{Fixture, FixtureRow, FixtureSet, fixture_id, fixture_rows, load_fixtures, parse_fixtures, read_fixture_sets, reload_fixtures}": {
+     "ok": true
+    },
+    "import kurt/forms::{FormBuilder, form_values}": {
+     "ok": true
+    },
+    "import kurt/helpers::{attributes_html, distance_of_time_in_words, dom_id, number_with_delimiter, pluralize, simple_format, time_ago_in_words, truncate}": {
+     "ok": true
+    },
+    "import kurt/inflector::{camelize, humanize, pluralize, singularize, underscore}": {
+     "ok": true
+    },
+    "import kurt/jobs::*": {
+     "ok": true
+    },
+    "import kurt/jobs::{Claimed, DecodeError, Enqueued, Job, backoff, claim, clear_jobs, complete, decode, decode_nilable, encode, enqueue, enqueued_jobs, failed, failed_jobs, in_server?, log, make_jobs_due, outcome, parse_arguments, stop_workers, stopping?, work, worker_name}": {
+     "ok": true
+    },
+    "import kurt/json_writer::{FastBuilder, generate}": {
+     "ok": true
+    },
+    "import kurt/mailers::*": {
+     "ok": true
+    },
+    "import kurt/mailers::{DeliveryError, MailAttachment, Mailer, Message, Sent, SentFile, SmtpSettings, TextBuffer, address, app_url, clear_deliveries, deliver, deliveries, delivery_method, json_list, json_strings, json_text, list, log_entry, perform_delivery, smtp_settings}": {
+     "ok": true
+    },
+    "import kurt/migrator::*": {
+     "ok": true
+    },
+    "import kurt/migrator::{Migration, MigrationError, applied, from_files, load, migrate, parse_sections, rollback, statements, status}": {
+     "ok": true
+    },
+    "import kurt/model::*": {
+     "ok": true
+    },
+    "import kurt/model::{CastError, Errors, Invalid, NotFound, Query, Table, Transaction, bcrypt_cost, blank?, cast, check_format, check_inclusion, check_length, check_presence, check_uniqueness, coerce, delete_row, digest_password, dummy_digest, increment_column, insert_all, insert_row, mark_column, now, number, session_for, transaction, update_row, upsert_all, value_as, verify_password, zero_value, __kurt_callbacks, __kurt_dependent, __kurt_join_link, __kurt_preload_link, after_create, after_destroy, after_save, after_update, before_create, before_destroy, before_save, before_update, before_validation, belongs_to, has_many, has_one, model, validates}": {
+     "ok": true
+    },
+    "import kurt/release::{run_database_command}": {
+     "ok": true
+    },
+    "import kurt/schema::{Column, Table, find, introspect, iyi_type, parse, to_json}": {
+     "ok": true
+    },
+    "import kurt/storage::*": {
+     "ok": true
+    },
+    "import kurt/storage::{AttachedMany, AttachedOne, Attachment, attachments_of, check_upload, clean_filename, find_by_key, inline?, install_file_routes, key?, path_for, purge, storage_root, store, type_of, __kurt_attached, has_many_attached, has_one_attached}": {
+     "ok": true
+    },
+    "import kurt/strong_parameters::{Parameters}": {
+     "error": "Error: undefined method 'each' for Tuple(Symbol)",
+     "ok": false
+    },
+    "import kurt/version": {
+     "ok": true
+    },
+    "import kurt::{version}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyikurt/kurt v0.3.0 as kurt"
+   ],
+   "rootFile": true
+  },
+  "loser@v0.0.0": {
+   "get": {
+    "command": "iyi get github.com/tuntii/loser@v0.0.0 --as loser",
+    "ok": false,
+    "out": "Error: get: github.com/tuntii/loser v0.0.0 has no iyi.mod at its root; a module says whose it is before anything can require it"
+   }
+  },
+  "loser@v0.1.0": {
+   "files": [
+    "loser/changes",
+    "loser/console",
+    "loser/github",
+    "loser/gui/app",
+    "loser/gui/forms",
+    "loser/gui/worker",
+    "loser/mcp",
+    "loser/paths",
+    "loser/projects",
+    "loser/store",
+    "loser/sync",
+    "loser/task",
+    "loser/testkit",
+    "main"
+   ],
+   "get": {
+    "command": "iyi get github.com/tuntii/loser@v0.1.0 --as loser",
+    "ok": true,
+    "out": "added github.com/tuntii/loser v0.1.0"
+   },
+   "lines": {},
+   "require": [
+    "require github.com/tuntii/loser v0.1.0 as loser"
+   ],
+   "rootFile": false
+  },
+  "loser@v0.1.1": {
+   "get": {
+    "command": "iyi get github.com/tuntii/loser@v0.1.1 --as loser",
+    "ok": true,
+    "out": "added github.com/tuntii/loser v0.1.1"
+   },
+   "lines": {
+    "import loser/loser/changes::{Merge, WriteError, changed_paths, merge, scan, write_conflict}": {
+     "ok": true
+    },
+    "import loser/loser/github::{Issue, apply_issue, gh_issues, parse_issues, parse_lines}": {
+     "ok": true
+    },
+    "import loser/loser/gui/app::{App}": {
+     "ok": true
+    },
+    "import loser/loser/gui/forms::{new_project_form}": {
+     "ok": true
+    },
+    "import loser/loser/gui/worker::{Worker}": {
+     "ok": true
+    },
+    "import loser/loser/mcp::{Server, serve}": {
+     "ok": true
+    },
+    "import loser/loser/paths::{root, write_atomic}": {
+     "ok": true
+    },
+    "import loser/loser/projects::{Project, derive_key, load_projects, save_projects, valid_repo?}": {
+     "ok": true
+    },
+    "import loser/loser/store::{Store, clean_path, file_stamp, ignored_file?, mtime_ns}": {
+     "ok": true
+    },
+    "import loser/loser/sync::{run_sync}": {
+     "ok": true
+    },
+    "import loser/loser/task::{Task, parse_task, render_task, status_title}": {
+     "ok": true
+    },
+    "import loser/loser/testkit::{temp_root}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/tuntii/loser v0.1.1 as loser"
+   ],
+   "rootFile": false
+  },
+  "markd@v0.1.0": {
+   "get": {
+    "command": "iyi get github.com/jwaldrip/markd@v0.1.0 --as markd",
+    "ok": true,
+    "out": "added github.com/jwaldrip/markd v0.1.0"
+   },
+   "lines": {
+    "import markd/markd/block_inline_parser::*": {
+     "ok": true
+    },
+    "import markd/markd/block_inline_parser::{Block, BlockQuote, CodeBlock, ContinueStatus, Document, HTMLBlock, Heading, Item, List, MatchValue, Paragraph, ThematicBreak, parse}": {
+     "ok": true
+    },
+    "import markd/markd/h_t_m_l_entities/encoder::{encode_entities}": {
+     "ok": true
+    },
+    "import markd/markd/h_t_m_l_entities/entities": {
+     "ok": true
+    },
+    "import markd/markd/h_t_m_l_entities::{decode_entities, decode_entity}": {
+     "ok": true
+    },
+    "import markd/markd/html_renderer_renderer::{HTMLRenderer}": {
+     "ok": true
+    },
+    "import markd/markd/inline_parser::{Inline}": {
+     "ok": true
+    },
+    "import markd/markd/node::{Node}": {
+     "ok": true
+    },
+    "import markd/markd/options::{Options}": {
+     "ok": true
+    },
+    "import markd/markd/patterns": {
+     "ok": true
+    },
+    "import markd/markd/renderer::{Renderer}": {
+     "ok": true
+    },
+    "import markd/markd/utils::{decode_entities_string, timer}": {
+     "ok": true
+    },
+    "import markd/markd/version": {
+     "ok": true
+    },
+    "import markd::{to_html}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/jwaldrip/markd v0.1.0 as markd"
+   ],
+   "rootFile": true
+  },
+  "miyrate@v0.1.0": {
+   "files": [
+    "cmd/miyrate/main",
+    "miyrate",
+    "miyrate/cli",
+    "miyrate/core",
+    "miyrate/db",
+    "miyrate/dialect",
+    "miyrate/errors"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/miyrate@v0.1.0 --as miyrate",
+    "ok": true,
+    "out": "added github.com/iyilang/miyrate v0.1.0"
+   },
+   "lines": {
+    "import miyrate": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/miyrate v0.1.0 as miyrate"
+   ],
+   "rootFile": true
+  },
+  "miyrate@v0.2.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/miyrate@v0.2.0 --as miyrate",
+    "ok": true,
+    "out": "added github.com/iyilang/miyrate v0.2.0"
+   },
+   "lines": {
+    "import miyrate/miyrate/cli::*": {
+     "ok": true
+    },
+    "import miyrate/miyrate/cli::{create_database, drop_database, print_help, report_unordered_migrations, run, run_dbversion, run_down, run_redo, run_scaffold, run_status, run_up, set_database_to_schema, setup_log}": {
+     "ok": true
+    },
+    "import miyrate/miyrate/core::{Direction, Migration}": {
+     "ok": true
+    },
+    "import miyrate/miyrate/db::{configured_url, connect, connection_url, create_migrations_table, get_migration_status, get_versions_last_first_order, record_migration}": {
+     "ok": true
+    },
+    "import miyrate/miyrate/dialect::{Dialect, Mysql, Postgres, Sqlite3}": {
+     "ok": true
+    },
+    "import miyrate/miyrate/errors::{MigrationFailed, MiyrateError, UnorderedMigrations}": {
+     "ok": true
+    },
+    "import miyrate::*": {
+     "ok": true
+    },
+    "import miyrate::{create, db_dir, dbversion, down, extract_dbversion, migration_plan, migration_status, migrations_dir, redo, up}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/miyrate v0.2.0 as miyrate"
+   ],
+   "rootFile": true
+  },
+  "modproxy@head": {
+   "files": [
+    "modproxy",
+    "src/config",
+    "src/ed25519key",
+    "src/escape",
+    "src/gcs",
+    "src/gcs_rest",
+    "src/ingest",
+    "src/layout",
+    "src/lines",
+    "src/memory_store",
+    "src/note",
+    "src/proxy",
+    "src/sequence",
+    "src/sum",
+    "src/sum_layout",
+    "src/tlog",
+    "src/zipfmt",
+    "tools/goverify/corruption",
+    "tools/goverify/fixture",
+    "tools/hash",
+    "tools/ingest-check"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/modproxy --as modproxy",
+    "ok": true,
+    "out": "added github.com/iyilang/modproxy v0.0.0-20261201055904-1e2da27bd675"
+   },
+   "lines": {
+    "import modproxy": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/modproxy v0.0.0-20261201055904-1e2da27bd675 as modproxy"
+   ],
+   "rootFile": true
+  },
+  "mysql@v0.2.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/mysql@v0.2.0 --as mysql",
+    "ok": true,
+    "out": "added github.com/iyilang/mysql v0.2.0"
+   },
+   "lines": {
+    "import mysql": {
+     "ok": true
+    },
+    "import mysql/mysql/auth::{caching_sha2_password, native_password, oaep_encrypt, public_key, rsa_encrypt_password, scramble, secure_password}": {
+     "ok": true
+    },
+    "import mysql/mysql/collations::{default_collation, id_for_collation}": {
+     "ok": true
+    },
+    "import mysql/mysql/core::{MySqlBaseResultSet, MySqlConnection, MySqlConnectionBuilder, MySqlDriver, MySqlResultSet, MySqlStatement, MySqlTextResultSet, MySqlUnpreparedStatement}": {
+     "ok": true
+    },
+    "import mysql/mysql/errors::{ConnectionError, PacketError, StreamError}": {
+     "ok": true
+    },
+    "import mysql/mysql/options::{Options, SSLMode, SSLOptions}": {
+     "ok": true
+    },
+    "import mysql/mysql/packet::{ReadPacket, WritePacket}": {
+     "ok": true
+    },
+    "import mysql/mysql/session::{Capabilities, HandshakeV10, OkPacket, PreparedStatementInfo, Session}": {
+     "ok": true
+    },
+    "import mysql/mysql/ssl::{identity, roots, tls_config}": {
+     "ok": true
+    },
+    "import mysql/mysql/stream::{ByteSource, MemorySource, Stream}": {
+     "ok": true
+    },
+    "import mysql/mysql/testing/spec_helper::{database_host, db_url, db_url_as, mysql_version, run_sql, with_db}": {
+     "ok": true
+    },
+    "import mysql/mysql/types::*": {
+     "ok": true
+    },
+    "import mysql/mysql/types::{ColumnSpec, Type, UUIDValue, bytes_string, param_type, parse_text, read_binary, string_bytes, uuid_from, write_param}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/mysql v0.2.0 as mysql"
+   ],
+   "rootFile": true
+  },
+  "mysql@v0.3.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/mysql@v0.3.0 --as mysql",
+    "ok": true,
+    "out": "added github.com/iyilang/mysql v0.3.0"
+   },
+   "lines": {
+    "import mysql": {
+     "ok": true
+    },
+    "import mysql/mysql/auth::{caching_sha2_password, native_password, oaep_encrypt, public_key, rsa_encrypt_password, scramble, secure_password}": {
+     "ok": true
+    },
+    "import mysql/mysql/collations::{default_collation, id_for_collation}": {
+     "ok": true
+    },
+    "import mysql/mysql/core::{MySqlBaseResultSet, MySqlConnection, MySqlConnectionBuilder, MySqlDriver, MySqlResultSet, MySqlStatement, MySqlTextResultSet, MySqlUnpreparedStatement}": {
+     "ok": true
+    },
+    "import mysql/mysql/errors::{ConnectionError, PacketError, StreamError}": {
+     "ok": true
+    },
+    "import mysql/mysql/options::{Options, SSLMode, SSLOptions}": {
+     "ok": true
+    },
+    "import mysql/mysql/packet::{ReadPacket, WritePacket}": {
+     "ok": true
+    },
+    "import mysql/mysql/session::{Capabilities, HandshakeV10, OkPacket, PreparedStatementInfo, Session}": {
+     "ok": true
+    },
+    "import mysql/mysql/ssl::{identity, roots, tls_config}": {
+     "ok": true
+    },
+    "import mysql/mysql/stream::{ByteSource, MemorySource, Stream}": {
+     "ok": true
+    },
+    "import mysql/mysql/testing/spec_helper::{database_host, db_url, db_url_as, mysql_version, run_sql, with_db}": {
+     "ok": true
+    },
+    "import mysql/mysql/types::*": {
+     "ok": true
+    },
+    "import mysql/mysql/types::{ColumnSpec, Type, UUIDValue, bytes_string, param_type, parse_text, read_binary, string_bytes, uuid_from, write_param}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/mysql v0.3.0 as mysql"
+   ],
+   "rootFile": true
+  },
+  "newsletter@head": {
+   "files": [
+    "newsletter",
+    "src/boot",
+    "src/emails",
+    "src/limits",
+    "src/mail",
+    "src/request_log",
+    "src/settings",
+    "src/site",
+    "src/storage",
+    "src/subscribers",
+    "src/tokens"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/newsletter --as newsletter",
+    "ok": true,
+    "out": "added github.com/iyilang/newsletter v0.0.0-20261201053537-f7724627a9a6"
+   },
+   "lines": {
+    "import newsletter": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/newsletter v0.0.0-20261201053537-f7724627a9a6 as newsletter"
+   ],
+   "rootFile": true
+  },
+  "packs@head": {
+   "files": [
+    "migrate",
+    "packs",
+    "src/catalog",
+    "src/github",
+    "src/markdown",
+    "src/modules",
+    "src/seo",
+    "src/site",
+    "src/storage",
+    "update"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/packs --as packs",
+    "ok": true,
+    "out": "added github.com/iyilang/packs v0.0.0-20261123153616-f4ebe391c2ed"
+   },
+   "lines": {
+    "import packs": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/packs v0.0.0-20261123153616-f4ebe391c2ed as packs"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.2.0": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/stream",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.2.0 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.2.0"
+   },
+   "lines": {
+    "import pg": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.2.0 as pg"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.2.1": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/stream",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.2.1 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.2.1"
+   },
+   "lines": {
+    "import pg": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.2.1 as pg"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.3.0": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/inet",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/stream",
+    "pg/range",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper",
+    "pg/time_tz"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.3.0 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.3.0"
+   },
+   "lines": {
+    "import pg": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.3.0 as pg"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.3.1": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/inet",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/stream",
+    "pg/range",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper",
+    "pg/time_tz"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.3.1 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.3.1"
+   },
+   "lines": {
+    "import pg": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.3.1 as pg"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.4.0": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/inet",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/statement_cache",
+    "pg/pq/stream",
+    "pg/range",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper",
+    "pg/time_tz"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.4.0 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.4.0"
+   },
+   "lines": {
+    "import pg": {
+     "error": "Error: @[Share] on `Db::SharedBuilder` is a claim the compiler takes on trust, and `github.com/iyilang/db` is not marked unsafe. Make its fields Share (`Atomic`, `Mutex`, `List`) and `Db::SharedBuilder` is Share without it (SPEC.md III.4.4), or, if this module handles raw memory, say why above its \u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.4.0 as pg"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.5.0": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/inet",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/statement_cache",
+    "pg/pq/stream",
+    "pg/range",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper",
+    "pg/time_tz"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.5.0 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.5.0"
+   },
+   "lines": {
+    "import pg": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.5.0 as pg"
+   ],
+   "rootFile": true
+  },
+  "pg@v0.6.0": {
+   "files": [
+    "examples/command",
+    "examples/listen_notify",
+    "examples/shoddy_psql",
+    "examples/simple_query",
+    "pg",
+    "pg/copy_result",
+    "pg/core",
+    "pg/decoder",
+    "pg/errors",
+    "pg/escape",
+    "pg/geo",
+    "pg/inet",
+    "pg/interval",
+    "pg/numeric",
+    "pg/pq/connection",
+    "pg/pq/conninfo",
+    "pg/pq/errors",
+    "pg/pq/frame",
+    "pg/pq/param",
+    "pg/pq/pgpass",
+    "pg/pq/scram",
+    "pg/pq/ssl",
+    "pg/pq/statement_cache",
+    "pg/pq/stream",
+    "pg/range",
+    "pg/record",
+    "pg/replication",
+    "pg/replication/messages",
+    "pg/testing/spec_helper",
+    "pg/time_tz"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/pg@v0.6.0 --as pg",
+    "ok": true,
+    "out": "added github.com/iyilang/pg v0.6.0"
+   },
+   "lines": {
+    "import pg": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/pg v0.6.0 as pg"
+   ],
+   "rootFile": true
+  },
+  "redis@v0.1.0": {
+   "files": [
+    "examples/basic",
+    "examples/pubsub",
+    "redis",
+    "redis/args",
+    "redis/client",
+    "redis/commands",
+    "redis/connection",
+    "redis/deferred",
+    "redis/errors",
+    "redis/options",
+    "redis/pipeline",
+    "redis/replies",
+    "redis/stream",
+    "redis/subscription",
+    "redis/value",
+    "tools/deferred",
+    "tools/write_deferred"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/redis@v0.1.0 --as redis",
+    "ok": true,
+    "out": "added github.com/iyilang/redis v0.1.0"
+   },
+   "lines": {
+    "import redis": {
+     "error": "Error: `buffer` is a `Pointer(UInt8)`, raw memory the compiler does not check, and `github.com/iyilang/redis/redis/stream` is not marked unsafe (45 more places in this module do the same). If this module handles raw memory, say why above its `module` header: `@[Unsafe(\"...\")]` (SPEC.md III.13)",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/redis v0.1.0 as redis"
+   ],
+   "rootFile": true
+  },
+  "slang@v1.0.0": {
+   "get": {
+    "command": "iyi get github.com/domify/slang@v1.0.0 --as slang",
+    "ok": true,
+    "out": "added github.com/domify/slang v1.0.0"
+   },
+   "lines": {
+    "import slang::{Slang, embed, render}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/domify/slang v1.0.0 as slang"
+   ],
+   "rootFile": true
+  },
+  "solidb_iyi@v0.1.0": {
+   "get": {
+    "command": "iyi get github.com/solisoft/solidb_iyi@v0.1.0 --as solidb_iyi",
+    "ok": true,
+    "out": "added github.com/solisoft/solidb_iyi v0.1.0"
+   },
+   "lines": {
+    "import solidb_iyi/solidb_iyi/msgpack::{MsgpackError, Packer, Unpacker, pack, unpack}": {
+     "ok": true
+    },
+    "import solidb_iyi::{Client, ErrorKind, Fields, SolidbError}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/solisoft/solidb_iyi v0.1.0 as solidb_iyi"
+   ],
+   "rootFile": true
+  },
+  "sqlite@v0.2.0": {
+   "files": [
+    "examples/memory",
+    "sqlite",
+    "sqlite/core",
+    "sqlite/dates",
+    "sqlite/errors",
+    "sqlite/testing/spec_helper"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/sqlite@v0.2.0 --as sqlite",
+    "ok": true,
+    "out": "added github.com/iyilang/sqlite v0.2.0"
+   },
+   "lines": {
+    "import sqlite": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/sqlite v0.2.0 as sqlite"
+   ],
+   "rootFile": true
+  },
+  "sqlite@v0.3.0": {
+   "files": [
+    "examples/memory",
+    "sqlite",
+    "sqlite/core",
+    "sqlite/dates",
+    "sqlite/errors",
+    "sqlite/testing/spec_helper"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/sqlite@v0.3.0 --as sqlite",
+    "ok": true,
+    "out": "added github.com/iyilang/sqlite v0.3.0"
+   },
+   "lines": {
+    "import sqlite": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/sqlite v0.3.0 as sqlite"
+   ],
+   "rootFile": true
+  },
+  "sqlite@v0.3.1": {
+   "files": [
+    "examples/memory",
+    "sqlite",
+    "sqlite/core",
+    "sqlite/dates",
+    "sqlite/errors",
+    "sqlite/testing/spec_helper"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/sqlite@v0.3.1 --as sqlite",
+    "ok": true,
+    "out": "added github.com/iyilang/sqlite v0.3.1"
+   },
+   "lines": {
+    "import sqlite": {
+     "error": "Error: `uninitialized Pool(Connection)` is a value nothing has written, and a reference read from it points anywhere, and `github.com/iyilang/db/db/core` is not marked unsafe. Give it a value, or make it nilable, or, if this module handles raw memory, say why above its `module` header: `@[Unsafe(\".\u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/sqlite v0.3.1 as sqlite"
+   ],
+   "rootFile": true
+  },
+  "sqlite@v0.4.0": {
+   "files": [
+    "examples/memory",
+    "sqlite",
+    "sqlite/core",
+    "sqlite/dates",
+    "sqlite/errors",
+    "sqlite/testing/spec_helper"
+   ],
+   "get": {
+    "command": "iyi get github.com/iyilang/sqlite@v0.4.0 --as sqlite",
+    "ok": true,
+    "out": "added github.com/iyilang/sqlite v0.4.0"
+   },
+   "lines": {
+    "import sqlite": {
+     "error": "Error: @[Share] on `Db::SharedBuilder` is a claim the compiler takes on trust, and `github.com/iyilang/db` is not marked unsafe. Make its fields Share (`Atomic`, `Mutex`, `List`) and `Db::SharedBuilder` is Share without it (SPEC.md III.4.4), or, if this module handles raw memory, say why above its \u2026",
+     "ok": false
+    }
+   },
+   "require": [
+    "require github.com/iyilang/sqlite v0.4.0 as sqlite"
+   ],
+   "rootFile": true
+  },
+  "sqlite@v0.5.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/sqlite@v0.5.0 --as sqlite",
+    "ok": true,
+    "out": "added github.com/iyilang/sqlite v0.5.0"
+   },
+   "lines": {
+    "import sqlite/sqlite/core::{Code, Flag, SQLite3Connection, SQLite3ConnectionBuilder, SQLite3Driver, SQLite3ResultSet, SQLite3Statement, Type}": {
+     "ok": true
+    },
+    "import sqlite/sqlite/dates::{format_time, parse_time}": {
+     "ok": true
+    },
+    "import sqlite/sqlite/errors::{SQLite3Error}": {
+     "ok": true
+    },
+    "import sqlite/sqlite/testing/spec_helper::{delete_if_exists, with_cnn, with_db, with_mem_db}": {
+     "ok": true
+    },
+    "import sqlite::{Any}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/sqlite v0.5.0 as sqlite"
+   ],
+   "rootFile": true
+  },
+  "sqlite@v0.6.0": {
+   "get": {
+    "command": "iyi get github.com/iyilang/sqlite@v0.6.0 --as sqlite",
+    "ok": true,
+    "out": "added github.com/iyilang/sqlite v0.6.0"
+   },
+   "lines": {
+    "import sqlite/sqlite/core::{Code, Flag, SQLite3Connection, SQLite3ConnectionBuilder, SQLite3Driver, SQLite3ResultSet, SQLite3Statement, Type}": {
+     "ok": true
+    },
+    "import sqlite/sqlite/dates::{format_time, parse_time}": {
+     "ok": true
+    },
+    "import sqlite/sqlite/errors::{SQLite3Error}": {
+     "ok": true
+    },
+    "import sqlite/sqlite/testing/spec_helper::{delete_if_exists, with_cnn, with_db, with_mem_db}": {
+     "ok": true
+    },
+    "import sqlite::{Any}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/iyilang/sqlite v0.6.0 as sqlite"
+   ],
+   "rootFile": true
+  },
+  "std": {
+   "lines": {
+    "import std/http::*": {
+     "ok": true
+    },
+    "import std/http::{BodyReader, BodyWriter, CookieStore, HTTP, HTTPClient, HTTPError, HttpsEndpoint, Multipart, MultipartBuilder, Part, Request, Response, Server, TlsStream, Upgraded}": {
+     "ok": true
+    },
+    "import std/json::{Any, Builder, JSON, Parser, PullParser, ToJSON, serializable}": {
+     "ok": true
+    }
+   }
+  },
+  "toml@v0.1.0": {
+   "get": {
+    "command": "iyi get github.com/domify/toml@v0.1.0 --as toml",
+    "ok": true,
+    "out": "added github.com/domify/toml v0.1.0"
+   },
+   "lines": {
+    "import toml::{TOML}": {
+     "ok": true
+    }
+   },
+   "require": [
+    "require github.com/domify/toml v0.1.0 as toml"
+   ],
+   "rootFile": true
+  }
+ }
+}
