@@ -181,7 +181,7 @@ function renderPacks() {
   const p = route.path;
   if (p === '/' || p === '') return packsHome();
   if (p === '/search') return searchPage();
-  if (p === '/about') { page.title = 'About'; return `<section class="detail"><h1>About<span class="accent">.</span></h1><p class="lead">The about page is unchanged from packs today and is not part of this mock.</p></section>`; }
+  if (p === '/about') { page.title = 'About'; return `<section class="detail"><h1>About</h1><p class="lead">The about page is unchanged from packs today and is not part of this mock.</p></section>`; }
   const old = p.match(/^\/packages\/([^/]+)$/);
   if (old) { const m = bySlug[old[1]]; if (m) { location.replace(href('/' + m.module)); return null; } }
   return modulePage(p.slice(1));
@@ -251,7 +251,7 @@ function searchPage() {
   const active = license || minStars || hasDocs || topic || sort !== 'dependents';
   const sel = (name, label, opts, cur) => `<select name="${name}" aria-label="${label}">${opts.map(([v, l]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   return `<section class="detail search-page"><nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="#/?anchor=catalog">Packages</a> / <span aria-current="page">Search</span></nav>
-    <h1>${qRaw ? `Search: ${esc(qRaw)}` : 'Browse modules'}<span class="accent">.</span></h1>
+    <h1>${qRaw ? `Search: ${esc(qRaw)}` : 'Browse modules'}</h1>
     ${qRaw ? `<p class="lead search-results-count">Found ${total} module${total === 1 ? '' : 's'} matching <strong>${esc(qRaw)}</strong></p>` : `<p class="lead search-results-count">${total} module${total === 1 ? '' : 's'}</p>`}
     <form class="filters search-filters" data-action="/search">
       <label class="search"><span aria-hidden="true">⌕</span><input id="search" name="q" value="${esc(qRaw)}" placeholder="Search packages…" aria-label="Search packages"><kbd>/</kbd></label>
@@ -342,7 +342,7 @@ function modulePage(pathRaw) {
   ].join('');
 
   return `<section class="detail module-page"><nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="#/?anchor=catalog">Packages</a> / ${m.topics.length ? `<a class="text-link" href="${href('/', { topic: m.topics[0] })}">${esc(m.topics[0])}</a> / ` : ''}<span aria-current="page">${esc(m.name)}</span></nav>
-    <div class="module-title"><h1>${esc(m.name)}<span class="accent">.</span></h1>${picker}</div>
+    <div class="module-title"><h1>${esc(m.name)}</h1>${picker}</div>
     <p class="module-path">${esc(m.module)}</p>
     <p class="lead">${m.description ? esc(m.description) : 'No description on the GitHub repository.'}</p>
     <div class="stats module-stats"><span><b>${m.stars}</b> stars</span><span><b>${m.dependents}</b> ${m.dependents === 1 ? 'dependent' : 'dependents'}</span><span>License <b>${m.license ? esc(m.license) : 'not declared'}</b></span></div>
@@ -367,7 +367,7 @@ function twinView(title, text, type, back) {
     <p class="mock-note">Served as <code>${esc(type)}</code> at the URL in the bar above. ${type === 'application/json' && /exports/.test(title) ? 'Mock note: private and protected entries and instance-variable fields were removed from this copy to keep the file small; the real endpoint serves the compiler\'s JSON unchanged.' : ''}</p>
     <p><button type="button" class="button" data-copy>Copy</button></p><pre id="twin-text">${esc(text)}</pre></section>`;
 }
-function notFound(msg) { page.title = 'Not found'; return `<section class="detail"><h1>Not found<span class="accent">.</span></h1><p class="lead">${esc(msg)}</p><a class="button" href="${route.site === 'docs' ? '#/docs' : '#/'}">Home</a></section>`; }
+function notFound(msg) { page.title = 'Not found'; return `<section class="detail"><h1>Not found</h1><p class="lead">${esc(msg)}</p><a class="button" href="${route.site === 'docs' ? '#/docs' : '#/'}">Home</a></section>`; }
 
 // ---------------------------------------------------------------- docs site
 // The iyi.dev masthead and colophon (iyilang/website src/layouts/Page.astro,
@@ -553,7 +553,7 @@ function docsHome() {
   page.title = 'Documentation for every iyi module';
   const recent = MODS.filter(m => m.versions.length).sort((a, b) => latest(b).date.localeCompare(latest(a).date));
   const ex = bySlug.db;
-  return `<section class="intro"><div class="intro-copy"><h1 class="intro-title">Documentation for every <span class="accent">iyi module</span></h1>
+  return `<section class="intro"><div class="intro-copy"><h1 class="intro-title">Documentation for every iyi module</h1>
     <p class="intro-lede">API documentation for the standard library and every module on packs.iyi.dev, built by <code>iyi doc --json</code> from the source at each tag.</p></div>
     <dl class="intro-stats"><div><dt>Modules</dt><dd>${MODS.length}</dd></div><div><dt>Built versions</dt><dd>${totalBuilt()} / ${totalVersions()}</dd></div><div><dt>Std modules</dt><dd>${STD.modules.length}</dd></div></dl></section>
     <section><h2 class="visually-hidden">Using iyi docs</h2><div class="recipe-grid">
