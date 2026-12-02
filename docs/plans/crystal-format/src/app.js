@@ -715,8 +715,17 @@ function wire() {
 document.addEventListener('click', e => { const b = e.target.closest('[data-theme-set]'); if (!b) return; const t = b.dataset.themeSet; if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; mockbar(); });
 document.addEventListener('keydown', e => { if (e.key === '/' && !e.ctrlKey && !e.metaKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { const s = document.querySelector('#search') || document.querySelector('.search-input'); if (s) { e.preventDefault(); s.focus(); } } });
 document.addEventListener('click', e => { const d = document.querySelector('details.version-picker[open]'); if (d && !d.contains(e.target)) d.open = false; });
-// Skip link: move focus to main without changing the route hash.
-document.addEventListener('click', e => { if (e.target.closest('[data-skip]')) { e.preventDefault(); document.getElementById('main').focus(); } });
+// The Relic viewer's shim cancels link clicks inside the sandbox, so the
+// mock routes its own #/ links, in the capture phase, before the shim sees
+// them. The skip link moves focus to main without changing the route.
+window.addEventListener('click', e => {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest('a[href^="#"]'); if (!a) return;
+  e.preventDefault();
+  if (a.hasAttribute('data-skip')) { document.getElementById('main').focus(); return; }
+  const h = a.getAttribute('href').slice(1);
+  if (h === location.hash.slice(1)) render(); else location.hash = h;
+}, true);
 // A region that scrolls sideways must take keyboard focus (WCAG 2.1.1), so
 // code and tables that overflow at this width get a tab stop, and lose it
 // again when they fit.
