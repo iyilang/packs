@@ -1278,22 +1278,25 @@ function wireSuggest(form) {
   input.addEventListener('blur', () => setTimeout(close, 150));
   box.addEventListener('mousedown', e => { const li = e.target.closest('li'); if (li) { e.preventDefault(); location.hash = li.dataset.to.slice(1); } });
 }
+// The Relic viewer's sandbox has no allow-forms: a form submission is
+// blocked before its submit event fires. So no route depends on submitting:
+// Enter in a field, the submit button and a select change all call go()
+// directly, and the submit event (a plain browser) calls the same thing.
 function wire() {
   document.querySelectorAll('form[data-action]').forEach(form => {
-    form.addEventListener('submit', e => {
-      e.preventDefault(); const params = {}; new FormData(form).forEach((v, k) => { if (v !== '') params[k] = v; });
+    const go = inPlace => {
+      const params = {}; new FormData(form).forEach((v, k) => { if (v !== '') params[k] = v; });
       // The packs home filters in place, as it does today; a typed search
       // goes to the search results page, crystalshards' listing.
-      const inPlace = form.dataset.inPlace === '1'; delete form.dataset.inPlace;
       if (form.dataset.searchAction && params.q && !inPlace) { location.hash = href(form.dataset.searchAction, { q: params.q, topic: params.topic }).slice(1); return; }
       location.hash = href(form.dataset.action, params).slice(1);
-    });
+    };
+    form.addEventListener('submit', e => { e.preventDefault(); go(false); });
     if (form.dataset.suggest) wireSuggest(form);
+    form.querySelectorAll('button[type=submit]').forEach(b => b.addEventListener('click', e => { e.preventDefault(); go(false); }));
+    form.querySelectorAll('input:not([type=checkbox])').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.defaultPrevented) { e.preventDefault(); go(false); } }));
+    form.querySelectorAll('select').forEach(s => s.addEventListener('change', () => go(form.id === 'filters')));
   });
-  const filters = document.getElementById('filters');
-  if (filters) filters.querySelectorAll('select').forEach(s => s.addEventListener('change', () => { filters.dataset.inPlace = '1'; filters.requestSubmit(); }));
-  const searchFilters = document.querySelector('.search-filters');
-  if (searchFilters) searchFilters.querySelectorAll('select').forEach(s => s.addEventListener('change', () => searchFilters.requestSubmit()));
   document.querySelectorAll('[data-nav-select]').forEach(s => s.addEventListener('change', () => { location.hash = s.value.slice(1); }));
   document.querySelectorAll('[data-jump]').forEach(a => a.addEventListener('click', e => { if (route.path === '/') { e.preventDefault(); document.getElementById(a.dataset.jump).scrollIntoView(); } }));
   // iyi.dev masthead: the scheme switch flips data-theme between dark (its
