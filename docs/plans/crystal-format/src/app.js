@@ -122,8 +122,10 @@ function render() {
   wire();
   markScrollables();
   const anchor = route.query.get('anchor');
-  if (anchor) { const el = document.getElementById(anchor); if (el) { el.scrollIntoView(); el.setAttribute('tabindex', '-1'); el.focus({preventScroll: true}); } }
-  else window.scrollTo(0, 0);
+  // Both sites set scroll-behavior:smooth on html; a new page starts at its
+  // top at once, not after an animation from wherever the last one was.
+  if (anchor) { const el = document.getElementById(anchor); if (el) { el.scrollIntoView({behavior: 'instant'}); el.setAttribute('tabindex', '-1'); el.focus({preventScroll: true}); } }
+  else window.scrollTo({top: 0, left: 0, behavior: 'instant'});
 }
 
 function mockbar() {

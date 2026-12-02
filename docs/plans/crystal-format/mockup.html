@@ -485,6 +485,7 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 .readme-content pre{white-space:pre;overflow-x:auto;background:var(--code);border:var(--hair) solid var(--hairline);border-radius:var(--radius);color:var(--ink);padding:14px 16px;font-size:13px;line-height:1.55}
 .readme-content :not(pre)>code{background:var(--raise);border:var(--hair) solid var(--hairline);border-radius:5px;padding:.05em .35em;color:var(--ink)}
 .readme-content .table-wrap{overflow-x:auto}
+.readme-content .table-wrap table{min-width:34rem}
 .readme-content table{border-collapse:collapse;font-size:14px;margin:0 0 16px}
 .readme-content th,.readme-content td{border:var(--hair) solid var(--hairline);padding:7px 10px;text-align:left}
 .readme-content th{background:var(--raise);color:var(--ink)}
@@ -731,8 +732,10 @@ function render() {
   wire();
   markScrollables();
   const anchor = route.query.get('anchor');
-  if (anchor) { const el = document.getElementById(anchor); if (el) { el.scrollIntoView(); el.setAttribute('tabindex', '-1'); el.focus({preventScroll: true}); } }
-  else window.scrollTo(0, 0);
+  // Both sites set scroll-behavior:smooth on html; a new page starts at its
+  // top at once, not after an animation from wherever the last one was.
+  if (anchor) { const el = document.getElementById(anchor); if (el) { el.scrollIntoView({behavior: 'instant'}); el.setAttribute('tabindex', '-1'); el.focus({preventScroll: true}); } }
+  else window.scrollTo({top: 0, left: 0, behavior: 'instant'});
 }
 
 function mockbar() {
