@@ -31,6 +31,7 @@ BRAND = HERE / "brand/iyi-dev"
 catalog = json.loads((HERE / "data/catalog.json").read_text())
 exports = {p.stem: json.loads(p.read_text()) for p in sorted((HERE / "data/exports").glob("*.json"))}
 sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
 import imports
 derived = imports.derive(catalog, exports)
 derived["check"] = json.loads((HERE / "data/import-check.json").read_text())
