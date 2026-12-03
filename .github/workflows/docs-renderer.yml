@@ -1,0 +1,66 @@
+name: Docs renderer
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/docs-renderer.yml
+      - src/docs_renderer.iyi
+      - src/markdown.iyi
+      - docs_test.iyi
+      - docs_wasm_test.iyi
+      - spec/fixtures/docs/**
+      - public/docs-assets/**
+      - scripts/check-docs-renderer.sh
+      - scripts/run-docs-wasm.cjs
+      - iyi.mod
+      - iyi.sum
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/docs-renderer.yml
+      - src/docs_renderer.iyi
+      - src/markdown.iyi
+      - docs_test.iyi
+      - docs_wasm_test.iyi
+      - spec/fixtures/docs/**
+      - public/docs-assets/**
+      - scripts/check-docs-renderer.sh
+      - scripts/run-docs-wasm.cjs
+      - iyi.mod
+      - iyi.sum
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  renderer:
+    name: Docs renderer native and wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned compiler and WASI SDK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docs-toolchain/iyi" "$RUNNER_TEMP/docs-toolchain/wasi"
+          cd "$RUNNER_TEMP/docs-toolchain/iyi"
+          gh release download v0.22.0 --repo iyilang/iyi --pattern 'iyi-0.22.0-linux-x86_64.tar.gz' --pattern SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar xzf iyi-0.22.0-linux-x86_64.tar.gz
+          cd "$RUNNER_TEMP/docs-toolchain/wasi"
+          gh release download wasi-sdk-24 --repo WebAssembly/wasi-sdk --pattern 'wasi-sdk-24.0-x86_64-linux.tar.gz'
+          echo 'c6c38aab56e5de88adf6c1ebc9c3ae8da72f88ec2b656fb024eda8d4167a0bc5  wasi-sdk-24.0-x86_64-linux.tar.gz' | sha256sum -c -
+          tar xzf wasi-sdk-24.0-x86_64-linux.tar.gz --strip-components=1
+      - uses: jwaldrip/stoop@dfbc8ddd13e31954b16f0477a1146a33fee18963 # v0.5.0
+        with:
+          scope: docs-renderer
+      - name: Check native and wasm renderer
+        env:
+          IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
+          WASI_CLANG: ${{ runner.temp }}/docs-toolchain/wasi/bin/clang
+        run: stoop run -- bash scripts/check-docs-renderer.sh

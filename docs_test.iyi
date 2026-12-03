@@ -1,0 +1,49 @@
+module docs_test
+
+import std/file::{File}
+import std/json::{JSON}
+import src/docs_renderer::{DocsRenderer}
+
+bundle = JSON.parse(File.read("spec/fixtures/docs/bundle.json"))
+renderer = DocsRenderer.new(bundle["catalog"], bundle["exports"])
+
+home = renderer.page("/")
+assert home.status == 200
+assert home.body.includes?("github.com/iyilang/miyrate")
+assert home.body.includes?("std/json")
+
+package = renderer.page("/github.com/iyilang/miyrate@v0.2.0")
+assert package.status == 200
+assert package.body.includes?("miyrate/core")
+assert package.body.includes?("iyi get github.com/iyilang/miyrate@v0.2.0 --as miyrate")
+
+module_page = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core")
+assert module_page.status == 200
+assert module_page.body.includes?("Direction")
+assert module_page.body.includes?("import miyrate/miyrate/core")
+
+type_page = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/Direction")
+assert type_page.status == 200
+assert type_page.body.includes?("Forward")
+assert type_page.body.includes?("Backwards")
+
+markdown = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/Direction/-/index.md")
+assert markdown.content_type.starts_with?("text/markdown")
+assert markdown.body.includes?("# Direction")
+assert markdown.body.includes?("Forward")
+
+json = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/Direction/-/exports.json")
+assert json.content_type.starts_with?("application/json")
+assert JSON.parse(json.body)["package"].as_s == "github.com/iyilang/miyrate"
+
+standard = renderer.page("/std/json/Any")
+assert standard.status == 200
+assert standard.body.includes?("import std/json::{Any}")
+assert standard.body.includes?("as_bool")
+
+failed = renderer.page("/github.com/iyilang/miyrate@v0.1.0")
+assert failed.body.includes?("Documentation could not be built")
+assert failed.body.includes?("uninitialized Pool")
+assert renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/NoSuchType").status == 404
+assert renderer.page("/github.com/iyilang/miyrate@v123.0.0").status == 404
+puts "docs renderer: real export routes, Markdown, JSON, failed builds and missing pages passed"
