@@ -12,6 +12,10 @@
 //   edge       no visible element ends past the viewport's right edge
 //              (an element clipped by a scroll box that itself fits is fine)
 //   search     the search form sits wholly inside the header and the viewport
+//   centre     at 1152px and wider: the header is one row (brand, search and
+//              menu share a centre line, the menu does not wrap) and the
+//              search form's centre is within 2px of the header container's
+//              centre, on rail pages and others alike
 //   rail       on a page with the docs rail: above 64rem the rail's sticky box
 //              scrolls vertically inside itself, is no taller than the
 //              viewport and never scrolls sideways; at 64rem and below the
@@ -71,6 +75,9 @@ async (opts = {}) => {
       // the wait is bounded.
       if (location.hash !== h) await new Promise(r => { const t = setTimeout(r, 400); addEventListener('hashchange', () => { clearTimeout(t); setTimeout(r, 0); }, { once: true }); location.hash = h.slice(1); });
       await settle();
+      // Every branch of the rail open, so every row is laid out and checked.
+      const closed = document.querySelectorAll('.docs-sidebar .docs-nav-toggle[aria-expanded=false]');
+      if (closed.length) { closed.forEach(b => b.click()); await settle(); }
       checked++;
       const fail = (kind, detail) => failures.push({ width: innerWidth, theme, route: h, kind, detail });
       const de = document.documentElement, cw = de.clientWidth, vh = de.clientHeight;
@@ -81,6 +88,16 @@ async (opts = {}) => {
       const form = document.querySelector('.site-header .search-form'), header = document.querySelector('.site-header');
       if (!form || !header) fail('search', 'no search form in the header');
       else { const f = box(form), hb = box(header); if (f.left < hb.left - 0.5 || f.right > hb.right + 0.5 || f.top < hb.top - 0.5 || f.bottom > hb.bottom + 0.5 || f.right > cw + 0.5 || f.left < -0.5) fail('search', `form ${Math.round(f.left)}-${Math.round(f.right)}×${Math.round(f.top)}-${Math.round(f.bottom)} outside header ${Math.round(hb.left)}-${Math.round(hb.right)}×${Math.round(hb.top)}-${Math.round(hb.bottom)}`); }
+      if (form && header && innerWidth >= 1152) {
+        const nav = header.querySelector('.navbar'), ns = getComputedStyle(nav), nb = box(nav);
+        const mid = (nb.left + parseFloat(ns.paddingLeft) + nb.right - parseFloat(ns.paddingRight)) / 2;
+        const f = box(form), fmid = (f.left + f.right) / 2;
+        if (Math.abs(fmid - mid) > 2) fail('centre', `search centre ${fmid.toFixed(1)} is ${(fmid - mid).toFixed(1)}px from the header container's ${mid.toFixed(1)}`);
+        const cy = e => { const b = box(e); return (b.top + b.bottom) / 2; };
+        const parts = [header.querySelector('.navbar-brand'), form, ...header.querySelectorAll('.navbar-menu > *')].filter(Boolean);
+        const ys = parts.map(cy), spread = Math.max(...ys) - Math.min(...ys);
+        if (spread > 4) fail('centre', `header is not one row: centre lines spread ${spread.toFixed(1)}px across ${parts.map(name).join(', ')}`);
+      }
       const rail = document.querySelector('.docs-sidebar');
       if (rail) {
         const inner = rail.querySelector('.docs-sidebar-inner'), tree = rail.querySelector('.docs-nav-tree');

@@ -51,6 +51,6 @@ The rule, read from SPEC.md ("A short name for a requirement", R-2b), `iyi get -
 
 For the real generator, `iyi doc --json` already carries what this needs: `package` (the path) and each module's name, its types with `kind` and `visibility`, its functions and macros. It does not carry whether a module imports cleanly, whether the package has a root file, or what a version that did not build contains, so the builder has to run `iyi check` on each line itself and list the checkout's files for a version with no doc build.
 
-`layout-check.js` holds the docs layout to its rules on every docs route (1,352 of them): no page wider than the viewport, no element past its right edge, search inside the header, the rail scrolling inside itself and its names wrapping inside their rows, and no layout box sized in `vw`. Evaluate it in the mock's frame at each width; its header says how.
+`layout-check.js` holds the docs layout to its rules on every docs route (1,352 of them): no page wider than the viewport, no element past its right edge, search inside the header and, at 1152px and wider, on the header's centre line in a one-row header, the rail scrolling inside itself and its names wrapping inside their rows, and no layout box sized in `vw`. Evaluate it in the mock's frame at each width; its header says how. `node layout-run.mjs` runs it in headless Chromium and WebKit (Playwright) at 1920 down to 320 in both themes.
 
 `python3 build.py` rebuilds `mockup.html` from `../../../public/style.css`, `../../../public/logo.svg`, `src/`, `data/` and `imports.py`.

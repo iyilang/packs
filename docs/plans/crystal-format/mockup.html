@@ -415,18 +415,21 @@ code,kbd{font-family:var(--font-mono);font-size:.92em}
    "Header" and "search"), in iyi.dev's tokens. Static, not sticky, so the
    docs rail can pin to the top of the viewport once it scrolls off. ---- */
 .site-header{position:relative;z-index:40;background:var(--masthead,var(--paper));border-bottom:var(--hair) solid var(--hairline)}
-/* Three tracks, equal outer ones, so the field sits on the bar's real centre
-   line whatever the brand and menu widths are. The outer tracks never go
-   below their content: crystaldocs' menu is three short links, ours carries
-   the scheme switch too, and squeezing it would wrap the switch onto a row of
-   its own. Clamped to the reading width
-   off the docs surface; full bleed beside a docs shell, whose rail starts at
-   the viewport's left edge. */
-.navbar{display:grid;grid-template-columns:minmax(max-content,1fr) minmax(0,32rem) minmax(max-content,1fr);align-items:center;gap:2rem;max-width:calc(var(--page) + 2 * var(--edge));margin:0 auto;padding:0 var(--edge);min-height:4.125rem}
-.navbar-shell{max-width:none;margin:0;gap:1.5rem;padding:0 1.5rem}
+/* Three tracks, the outer two always equal, so the field sits on the bar's
+   centre line on every page (crystaldocs: "1fr auto 1fr ... equal outer
+   tracks put the field on the real centre line"). Both outer tracks start at
+   --masthead-side, which holds the menu: crystaldocs' menu is three short
+   links, ours is three links and the scheme switch, so an outer track sized
+   to its own content would be wider on the menu's side and push the field
+   off centre. The field's track gives way instead: it is up to 32rem wide
+   and takes what is left. Clamped to the reading width off the docs
+   surface; full bleed beside a docs shell, whose rail starts at the
+   viewport's left edge. Same rules on both. */
+.navbar{--masthead-side:24rem;display:grid;grid-template-columns:minmax(var(--masthead-side),1fr) minmax(0,32rem) minmax(var(--masthead-side),1fr);align-items:center;gap:1.5rem;max-width:calc(var(--page) + 2 * var(--edge));margin:0 auto;padding:0 var(--edge);min-height:4.125rem}
+.navbar-shell{max-width:none;margin:0;padding:0 1.5rem}
 .navbar-brand{display:flex;align-items:center;justify-self:start;min-width:0}
 .wordmark-site{font-weight:500;color:var(--mute);letter-spacing:-.01em}
-.navbar-menu{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:.4rem 1.6rem;justify-self:end;min-width:0}
+.navbar-menu{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:.4rem 1.25rem;justify-self:end;min-width:0}
 .nav-link{display:inline-flex;align-items:center;min-height:var(--tap);color:var(--graphite);font-size:.925rem;font-weight:500;border-bottom:2px solid transparent;white-space:nowrap}
 .nav-link:hover,.nav-link[aria-current=page]{color:var(--ink);border-bottom-color:var(--brand)}
 .site-header .scheme-toggle[data-astro-cid-ybatimd6]{display:flex;flex:none}
@@ -635,12 +638,11 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
   .doc-grid,.recipe-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 /* crystaldocs "Responsive", in its order. */
-@media (max-width:60rem){
-  .navbar{gap:1rem}
-  .search-form-compact{width:min(20rem,100%)}
-}
-@media (max-width:48rem){
-  /* Brand and menu share the first row; search takes its own row. */
+/* crystaldocs drops search onto its own row at 48rem. Our menu is wider than
+   theirs, so the field would be squeezed below a usable 16rem long before
+   that; it takes its own row below 70rem instead. Brand and menu share the
+   first row, search the second, on every page alike. */
+@media (max-width:70rem){
   .navbar,.navbar-shell{grid-template-columns:auto minmax(0,1fr);gap:.75rem 1rem;padding-top:.75rem;padding-bottom:.75rem}
   .search-form-compact{grid-column:1/-1;grid-row:2;max-width:none;width:100%;margin-right:0}
   .navbar-menu{justify-self:end;justify-content:flex-end}
