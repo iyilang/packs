@@ -55,6 +55,9 @@ main:focus{outline:none}
 .metadata-lead{box-shadow:inset 3px 0 0 var(--brand-deep)}
 .link-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:7px;font-size:13px}
 .module-main code,.module-side code{font-family:var(--font-mono);font-size:.92em}
+/* A README code block scrolls inside itself (crystaldocs: code scrolls in its
+   own box); pre-wrap alone left a line's hanging spaces past a phone's edge. */
+.readme pre{overflow-x:auto}
 
 /* version picker: crystalshards VersionSelector (a details of links) */
 .version-picker{position:relative}
@@ -101,6 +104,10 @@ a.version-picker-option:hover{background:var(--raise);color:var(--brand-deep)}
 .cmd-flag{white-space:nowrap}
 .use-check code,.use-note code{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:720px){
-  .module-title{gap:12px}
+  .module-title{gap:12px;position:relative}
+  /* The list hangs from the title row, not from the picker: from the picker
+     its 290px ran past a phone's right edge (measured 437 of 375 at 390). */
+  .version-picker{position:static}
+  .version-picker-list{left:0;right:0;min-width:0;max-width:none}
   .pagination{gap:16px}
 }

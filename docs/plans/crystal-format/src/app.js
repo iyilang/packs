@@ -114,8 +114,12 @@ function render() {
   document.getElementById('css-docs').media = route.site === 'docs' ? 'all' : 'not all';
   document.documentElement.dataset.site = route.site;
   const site = document.getElementById('site');
+  // crystaldocs MainLayout: header, then main.container. Every page is clamped
+  // to the reading width except a docs shell, which runs edge to edge with its
+  // rail at the viewport's left (crystaldocs main.container:has(.docs-shell)).
+  const shell = route.site === 'docs' && html.startsWith('<div class="docs-shell"');
   site.innerHTML = route.site === 'docs'
-    ? `<a class="skip" href="#main" data-astro-cid-ybatimd6 data-skip>Skip to content</a>${docsHeader()}<main id="main" tabindex="-1" data-astro-cid-ybatimd6>${docsBar()}<div class="wrap">${html}</div></main>${docsFooter()}`
+    ? `<a class="skip" href="#main" data-astro-cid-ybatimd6 data-skip>Skip to content</a>${docsHeader(shell)}<main id="main" tabindex="-1" class="docs-container${shell ? ' has-shell' : ''}" data-astro-cid-ybatimd6>${shell ? html : `<div class="wrap">${html}</div>`}</main>${docsFooter()}`
     : `<a class="skip-link" href="#main" data-skip>Skip to content</a><div class="shell"><header>${packsHeader()}</header><main id="main" tabindex="-1">${html}</main>${packsFooter()}</div>`;
   document.title = (page.title ? page.title + ' · ' : '') + (route.site === 'docs' ? 'iyi docs' : 'iyipacks');
   mockbar();
@@ -371,26 +375,23 @@ function twinView(title, text, type, back) {
 function notFound(msg) { page.title = 'Not found'; return `<section class="detail"><h1>Not found</h1><p class="lead">${esc(msg)}</p><a class="button" href="${route.site === 'docs' ? '#/docs' : '#/'}">Home</a></section>`; }
 
 // ---------------------------------------------------------------- docs site
-// The iyi.dev masthead and colophon (iyilang/website src/layouts/Page.astro,
-// as iyi.dev serves it), with the same scoped attribute so iyi.dev's own
-// Page.css styles them. Docs joins the nav after Reference.
+// crystaldocs Components::Header in iyi.dev's colours and faces: one bar, a
+// three-track grid of brand, search and menu, with search on the bar's centre
+// line rather than on a bar of its own. The wordmark and scheme switch keep
+// iyi.dev's scoped attribute so its Page.css draws them; the iyi.dev section
+// links (Why iyi, Learn, Reference …) are in the colophon, as they always were;
+// the menu has crystaldocs' three: the docs index, the library, the registry.
 const CID = 'data-astro-cid-ybatimd6';
 const IYI = 'https://iyi.dev';
-function docsHeader() {
+function docsHeader(shell) {
   const B = window.BRAND;
-  const nav = [['Why iyi', IYI + '/why/'], ['Learn', IYI + '/learn/'], ['Reference', IYI + '/reference/'], ['Docs', '#/docs', true], ['Agents', IYI + '/agents/'], ['Playground', IYI + '/playground/'], ['Blog', IYI + '/blog/'], ['Install', IYI + '/install/'], ['Packages', '#/'], ['Forum', 'https://forum.iyi.dev/'], ['GitHub', 'https://github.com/iyilang/iyi']];
-  return `<header class="masthead" ${CID} data-js="true" data-open="false"><div class="masthead-inner" ${CID}>
-<a class="wordmark" href="#/docs" aria-label="iyi docs, home" ${CID}><img src="${B.mascot28}" srcset="${B.mascot28} 1x, ${B.mascot28x2} 2x" alt="" width="28" height="26" ${CID}="true"><span ${CID}>iyi</span><span class="wordmark-site">docs</span></a>
-<nav id="site-nav" aria-label="Sections" ${CID}><ul ${CID}>${nav.map(([l, h, cur]) => `<li ${CID}><a href="${h}" ${CID}${cur ? ' aria-current="page"' : ''}>${l}</a></li>`).join('')}</ul></nav>
-<div class="masthead-controls" ${CID}>
-<button type="button" class="icon-button scheme-toggle" ${CID}><svg class="to-dark" viewBox="0 0 16 16" aria-hidden="true" focusable="false" ${CID}><path d="M14 8.53A6 6 0 1 1 7.47 2a4.67 4.67 0 0 0 6.53 6.53z" ${CID}></path></svg><svg class="to-light" viewBox="0 0 16 16" aria-hidden="true" focusable="false" ${CID}><circle cx="8" cy="8" r="3" ${CID}></circle><path d="M8 1.1V3.4M8 12.6V14.9M1.1 8H3.4M12.6 8H14.9M3.12 3.12l1.63 1.63M11.25 11.25l1.63 1.63M3.12 12.88l1.63-1.63M11.25 4.75l1.63-1.63" ${CID}></path></svg><span class="visually-hidden" ${CID}>Switch the color scheme</span></button>
-<button type="button" class="icon-button menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Menu" ${CID}><span class="bars" aria-hidden="true" ${CID}><i ${CID}></i><i ${CID}></i><i ${CID}></i></span></button>
-</div></div></header>`;
-}
-// Crystal Docs puts search in its masthead; iyi.dev's masthead is full, so
-// the docs site carries it on a bar of its own under the masthead.
-function docsBar() {
-  return `<div class="docs-bar"><div class="wrap docs-bar-inner"><a class="docs-bar-title" href="#/docs">API documentation</a><a class="docs-bar-link" href="#/docs/std">Standard library</a><a class="docs-bar-link" href="#/docs/browse">Browse docs</a><div class="docs-bar-search">${searchForm({ id: 'docs-search', action: '/docs/search', placeholder: 'Search documentation…', noun: 'docs', value: route.path === '/docs/search' ? route.query.get('q') || '' : '' })}</div></div></div>`;
+  const browsing = route.path === '/docs/browse' || (route.path.startsWith('/docs/') && !route.path.startsWith('/docs/std') && route.path !== '/docs/search');
+  const cur = on => on ? ' aria-current="page"' : '';
+  return `<header class="site-header"><nav class="navbar${shell ? ' navbar-shell' : ''}" aria-label="Primary">
+<div class="navbar-brand"><a class="wordmark" href="#/docs" aria-label="iyi docs, home" ${CID}><img src="${B.mascot28}" srcset="${B.mascot28} 1x, ${B.mascot28x2} 2x" alt="" width="28" height="26" ${CID}="true"><span ${CID}>iyi</span><span class="wordmark-site">docs</span></a></div>
+${searchForm({ id: 'docs-search', action: '/docs/search', placeholder: 'Search documentation…', noun: 'docs', value: route.path === '/docs/search' ? route.query.get('q') || '' : '' }).replace('class="search-form"', 'class="search-form search-form-compact"')}
+<div class="navbar-menu"><a class="nav-link" href="#/docs/browse"${cur(browsing)}>Browse docs</a><a class="nav-link" href="#/docs/std"${cur(route.path.startsWith('/docs/std'))}>Standard library</a><a class="nav-link" href="#/">Packages</a><button type="button" class="icon-button scheme-toggle" ${CID}><svg class="to-dark" viewBox="0 0 16 16" aria-hidden="true" focusable="false" ${CID}><path d="M14 8.53A6 6 0 1 1 7.47 2a4.67 4.67 0 0 0 6.53 6.53z" ${CID}></path></svg><svg class="to-light" viewBox="0 0 16 16" aria-hidden="true" focusable="false" ${CID}><circle cx="8" cy="8" r="3" ${CID}></circle><path d="M8 1.1V3.4M8 12.6V14.9M1.1 8H3.4M12.6 8H14.9M3.12 3.12l1.63 1.63M11.25 11.25l1.63 1.63M3.12 12.88l1.63-1.63M11.25 4.75l1.63-1.63" ${CID}></path></svg><span class="visually-hidden" ${CID}>Switch the color scheme</span></button></div>
+</nav></header>`;
 }
 function docsFooter() {
   const B = window.BRAND;
@@ -462,9 +463,9 @@ function docsSidebar(ctx, r) {
   // summary: a focusable element inside another fails WCAG 4.1.2.
   let seq = 0;
   const branch = (name, link, open, kids, dataName) => { const id = `nav-${seq++}`; return `<li class="docs-nav-item" data-name="${esc(dataName)}"><div class="docs-nav-row">${kids ? `<button type="button" class="docs-nav-toggle" aria-expanded="${open}" aria-controls="${id}"><span class="visually-hidden">Contents of ${esc(name)}</span></button>` : '<span class="docs-nav-spacer"></span>'}${link}</div>${kids ? `<ul class="docs-nav-list docs-nav-sublist" id="${id}"${open ? '' : ' hidden'}>${kids}</ul>` : ''}</li>`; };
-  const node = (mod, t, path) => { const kids = Array.isArray(t.types) ? t.types : []; const p = path + '/' + t.name; const link = `<a class="docs-nav-link${p === cur ? ' is-current' : ''}" href="${href(ctx.base + '/' + p)}"${p === cur ? ' aria-current="page"' : ''}>${esc(t.name)}<span class="docs-nav-kind">${esc(t.kind)}</span></a>`;
+  const node = (mod, t, path) => { const kids = Array.isArray(t.types) ? t.types : []; const p = path + '/' + t.name; const link = `<a class="docs-nav-link${p === cur ? ' is-current' : ''}" href="${href(ctx.base + '/' + p)}" title="${esc(t.kind)} ${esc(p.split('/').slice(mod.module.split('/').length).join('::'))}"${p === cur ? ' aria-current="page"' : ''}><span class="docs-nav-name">${esc(t.name)}</span></a>`;
     return branch(t.name, link, cur === p || cur.startsWith(p + '/'), kids.length ? kids.map(k => node(mod, k, p)).join('') : '', (mod.module + ' ' + p.replace(/\//g, '::')).toLowerCase()); };
-  const tree = ctx.exp.modules.map(mod => { const open = cur === mod.module || cur.startsWith(mod.module + '/'); const ml = `<a class="docs-nav-link${cur === mod.module ? ' is-current' : ''}" href="${href(ctx.base + '/' + mod.module)}"${cur === mod.module ? ' aria-current="page"' : ''}>${esc(mod.module)}</a>`;
+  const tree = ctx.exp.modules.map(mod => { const open = cur === mod.module || cur.startsWith(mod.module + '/'); const ml = `<a class="docs-nav-link${cur === mod.module ? ' is-current' : ''}" href="${href(ctx.base + '/' + mod.module)}"${cur === mod.module ? ' aria-current="page"' : ''}><span class="docs-nav-name">${esc(mod.module)}</span></a>`;
     return branch(mod.module, ml, open, mod.types.map(t => node(mod, t, mod.module)).join(''), mod.module.toLowerCase()); }).join('');
   let switcher = '';
   if (ctx.pkg) { const built = builtVersions(ctx.pkg), unbuilt = ctx.pkg.versions.filter(v => v.docs.status !== 'built'); const opt = v => `<option value="${docsHref(ctx.pkg, v.tag)}"${v.tag === ctx.v.tag ? ' selected' : ''}>${esc(v.tag)}</option>`;

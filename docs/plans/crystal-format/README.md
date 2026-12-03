@@ -3,7 +3,7 @@
 `mockup.html` is one self-contained file: open it in a browser. It makes no network requests. The yellow bar at the top is mock-only: it switches between the two sites, shows the URL each page would have, links each page's Markdown and JSON twins, and sets light, dark or automatic theme.
 
 - packs.iyi.dev is drawn with the live packs `public/style.css`, unmodified, and the live packs header, home and footer (`src/views/layout.eiy`, `listing.eiy`). The module page, search results and version picker follow crystalshards.org, built from packs' own components (`.detail`, `.stats`, `.metadata`, `.filters`, `.package`); `src/packs.css` adds only what those need.
-- docs.iyi.dev is an iyi.dev-family site: iyi.dev's own `Page.css` (`brand/iyi-dev/page.css`, as iyi.dev serves it from iyilang/website `45d9fb7`), its Mona Sans and JetBrains Mono faces, its masthead, colophon and heart mascot, dark by default with its light scheme. The layout follows crystaldocs.org; `src/docs.css` uses only iyi.dev tokens.
+- docs.iyi.dev is an iyi.dev-family site: iyi.dev's own `Page.css` (`brand/iyi-dev/page.css`, as iyi.dev serves it from iyilang/website `45d9fb7`), its Mona Sans and JetBrains Mono faces, its wordmark, scheme switch, colophon and heart mascot, dark by default with its light scheme. The header, the rail and the breakpoints are crystaldocs.org's (crystalshards/monorepo `f5c7a1de`, `apps/crystaldocs`), measured against the live site; `src/docs.css` uses only iyi.dev tokens.
 - Only the active site's stylesheet applies, so neither site borrows the other's rules.
 - The standard library is not a pack, so it is not on packs.iyi.dev at all.
 
@@ -50,5 +50,7 @@ The rule, read from SPEC.md ("A short name for a requirement", R-2b), `iyi get -
 - std is `import std/<module>::{…}` with nothing to get.
 
 For the real generator, `iyi doc --json` already carries what this needs: `package` (the path) and each module's name, its types with `kind` and `visibility`, its functions and macros. It does not carry whether a module imports cleanly, whether the package has a root file, or what a version that did not build contains, so the builder has to run `iyi check` on each line itself and list the checkout's files for a version with no doc build.
+
+`layout-check.js` holds the docs layout to its rules on every docs route (1,352 of them): no page wider than the viewport, no element past its right edge, search inside the header, the rail scrolling inside itself and its names wrapping inside their rows, and no layout box sized in `vw`. Evaluate it in the mock's frame at each width; its header says how.
 
 `python3 build.py` rebuilds `mockup.html` from `../../../public/style.css`, `../../../public/logo.svg`, `src/`, `data/` and `imports.py`.
