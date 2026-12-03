@@ -40,28 +40,50 @@ standard = renderer.page("/std/json/Any")
 assert standard.status == 200
 assert standard.body.includes?("import std/json::{Any}")
 assert standard.body.includes?("as_bool")
+assert standard.body.includes?("https://github.com/iyilang/iyi/blob/v0.22.0/src/std/json.iyi")
 search = renderer.page("/search", "Direction")
 assert search.body.includes?("/github.com/iyilang/miyrate/miyrate/core/Direction")
 assert search.body.includes?("Direction")
+assert search.body.includes?("/search/-/index.md?q=Direction")
+assert renderer.page("/search/-/index.md", "Direction").body.includes?("miyrate/core/Direction")
 
 
 failed = renderer.page("/github.com/iyilang/miyrate@v0.1.0")
 assert failed.body.includes?("Documentation could not be built")
 assert failed.body.includes?("uninitialized Pool")
+failed_json = renderer.page("/github.com/iyilang/miyrate@v0.1.0/-/exports.json")
+assert failed_json.status == 404
+assert JSON.parse(failed_json.body)["error"].as_s == "Documentation could not be built"
 assert renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/NoSuchType").status == 404
 assert renderer.page("/github.com/iyilang/miyrate@v123.0.0").status == 404
-renamed_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},{"module":"github.com/example/no-release","versions":[]}],"std":{"modules":[],"exports":{}}}))
+renamed_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},{"module":"github.com/example/no-release","versions":[]},{"module":"github.com/example/queued","versions":[{"tag":"v1.0.0","docs":{"status":"queued"}}]}],"std":{"modules":[],"exports":{}}}))
 renamed_exports = JSON.parse(%({"x":{"package":"github.com/example/old.name","modules":[{"module":"old.name","types":[],"functions":[]}]}}))
 renamed = DocsRenderer.new(renamed_catalog, renamed_exports)
 assert renamed.page("/github.com/example/current").body.includes?("iyi get github.com/example/old.name@v1.0.0 --as old_name")
 assert renamed.page("/github.com/example/no-release").status == 200
+assert renamed.page("/github.com/example/no-release@v1.0.0").status == 404
+assert renamed.page("/github.com/example/queued").status == 503
 
 hostile_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/x"},{"module":"std/missing"}],"exports":{"std/x":"x"}}}))
-hostile_exports = JSON.parse(%({"x":{"package":"std","modules":[{"module":"std/x","types":[{"name":"X","kind":"class","visibility":"pub","doc":"[click](javascript:alert(1)) <script>alert(1)</script>"}],"functions":[]}]}}))
+hostile_exports = JSON.parse(%({"x":{"package":"std","modules":[{"module":"std/x","types":[{"name":"X","kind":"class","visibility":"pub","doc":"[click](javascript:alert(1)) <script>alert(1)</script>"},{"name":"Secret","kind":"struct","visibility":"private"}],"functions":[]}]}}))
 hostile = DocsRenderer.new(hostile_catalog, hostile_exports)
 html = hostile.page("/std/x/X").body
 assert !html.includes?("javascript:")
 assert !html.includes?("<script>alert")
 assert hostile.page("/std/missing").status == 503
 assert hostile.page("/std/unknown").status == 404
+assert hostile.page("/std/x/Secret").status == 404
+assert !hostile.page("/std/x").body.includes?(">Secret<")
+assert !hostile.page("/search", "Secret").body.includes?(">Secret<")
+raw_export = File.read("spec/fixtures/docs/std-json.raw.json")
+raw_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/json"}],"exports":{"std/json":"raw"}}}))
+raw_exports = JSON.parse("{\"raw\":" + raw_export + "}")
+raw_renderer = DocsRenderer.new(raw_catalog, raw_exports)
+raw_page = raw_renderer.page("/std/json/Any")
+assert raw_page.status == 200
+assert raw_page.body.includes?("import std/json::{Any}")
+assert raw_page.body.includes?("def as_bool")
+assert raw_renderer.page("/std/json/Lexer").status == 404
+raw_json = raw_renderer.page("/std/json/Any/-/exports.json")
+assert JSON.parse(raw_json.body)["modules"][0]["api"]["types"][0]["name"].as_s == "Any"
 puts "docs renderer: real exports, twins, failed builds, missing pages and unsafe content passed"

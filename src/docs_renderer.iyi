@@ -3,6 +3,7 @@ module src/docs_renderer
 import std/html::{HTML}
 import std/json::{JSON, Any}
 import std/text
+import std/uri::{URI}
 import src/markdown::{render_markdown}
 
 # The caller supplies the catalog and exports. No filesystem, network or
@@ -31,12 +32,57 @@ def items(value : Any?, name : String) : Array(Any)
   item ? (item.as_a? || [] of Any) : ([] of Any)
 end
 
+def public_items(value : Any?, name : String) : Array(Any)
+  items(value, name).select do |entry|
+    visibility = string(entry, "visibility")
+    visibility.empty? || visibility == "pub"
+  end
+end
+
+def module_api(mod : Any) : Any
+  field(mod, "api") || mod
+end
+
+def doc_module_name(mod : Any, standard : Bool) : String
+  name = string(mod, "module")
+  standard && !name.starts_with?("std/") ? "std/" + name : name
+end
+
 def escaped(value : String) : String
   HTML.escape(value)
 end
 
 def link(path : String, label : String) : String
   "<a href=\"#{escaped(path)}\">#{escaped(label)}</a>"
+end
+
+def source_file(package : String, tag : String, mod : String, compiler : String) : String
+  file = mod.split('/').map { |part| URI.encode_path_segment(part) }.join("/") + ".iyi"
+  if package == "std"
+    return "" if compiler.empty?
+    return "https://github.com/iyilang/iyi/blob/" + URI.encode_path_segment("v" + compiler) + "/src/" + file
+  end
+  parts = package.split('/')
+  return "" unless parts.size >= 3 && parts[0] == "github.com" && !tag.empty?
+  "https://github.com/" + URI.encode_path_segment(parts[1]) + "/" + URI.encode_path_segment(parts[2]) + "/blob/" + URI.encode_path_segment(tag) + "/" + file
+end
+
+def breadcrumbs(package : String, base : String, mod : Any?, names : Array(String)) : String
+  String.build do |html|
+    html << "<nav aria-label=\"Breadcrumb\"><ol class=\"breadcrumb-list\"><li class=\"breadcrumb-item\">" << link("/", "Home") << "</li>"
+    package_path = package == "std" ? "/std" : base
+    html << "<li class=\"breadcrumb-item\"><span class=\"breadcrumb-separator\" aria-hidden=\"true\">/</span>" << link(package_path, package) << "</li>"
+    if mod
+      name = doc_module_name(mod, package == "std")
+      mod_path = base + "/" + name
+      html << "<li class=\"breadcrumb-item\"><span class=\"breadcrumb-separator\" aria-hidden=\"true\">/</span>" << link(mod_path, name) << "</li>"
+      names.each do |part|
+        mod_path += "/" + part
+        html << "<li class=\"breadcrumb-item\"><span class=\"breadcrumb-separator\" aria-hidden=\"true\">/</span>" << link(mod_path, part) << "</li>"
+      end
+    end
+    html << "</ol></nav>"
+  end
 end
 
 def root_name(path : String) : String
@@ -65,12 +111,12 @@ end
 
 def selectable(mod : Any) : Array(String)
   names = [] of String
-  items(mod, "types").each do |entry|
+  items(module_api(mod), "types").each do |entry|
     name = string(entry, "name")
     names << name if string(entry, "visibility") == "pub" && !name.empty? && !names.includes?(name)
   end
   ["functions", "macros"].each do |kind|
-    items(mod, kind).each do |entry|
+    public_items(module_api(mod), kind).each do |entry|
       name = string(entry, "name")
       names << name if !name.empty? && !name.ends_with?("=") && !names.includes?(name)
     end
@@ -79,7 +125,7 @@ def selectable(mod : Any) : Array(String)
 end
 
 def import_line(package : String, mod : Any, type_name : String = "") : String
-  path = import_path(package, string(mod, "module"))
+  path = import_path(package, doc_module_name(mod, package == "std"))
   names = selectable(mod)
   unless type_name.empty?
     return names.includes?(type_name) ? "import #{path}::{#{type_name}}" : "import #{path}"
@@ -137,10 +183,10 @@ def title_block(kind : String, title : String, description : String = "") : Stri
   "<header class=\"docs-type-header\"><span class=\"docs-kind\">#{escaped(kind)}</span><h1 class=\"docs-type-name\">#{escaped(title)}</h1>#{description.empty? ? "" : "<p class=\"docs-summary\">#{escaped(description)}</p>"}</header>"
 end
 
-def module_tree(mod : Any, base : String, selected : String) : String
-  name = string(mod, "module")
+def module_tree(mod : Any, base : String, selected : String, standard : Bool) : String
+  name = doc_module_name(mod, standard)
   path = base + "/" + name
-  children = items(mod, "types")
+  children = public_items(module_api(mod), "types")
   String.build do |html|
     html << "<li class=\"docs-nav-item\"><div class=\"docs-nav-row\">"
     disclosure(path, name, children, html)
@@ -157,7 +203,7 @@ end
 def type_tree(entry : Any, parent : String, selected : String, html : String::Builder) : Nil
   name = string(entry, "name")
   path = parent + "/" + name
-  children = items(entry, "types")
+  children = public_items(entry, "types")
   html << "<li class=\"docs-nav-item\"><div class=\"docs-nav-row\">"
   disclosure(path, name, children, html)
   html << "<a class=\"docs-nav-link#{selected == path ? " is-current" : ""}\" href=\"" << escaped(path) << "\"><span class=\"docs-nav-name\">" << escaped(name) << "</span></a></div>"
@@ -180,17 +226,22 @@ end
 def sidebar(label : String, base : String, exp : Any, versions : Array(Any), selected : String) : String
   String.build do |html|
     html << "<aside class=\"docs-sidebar\"><div class=\"docs-sidebar-inner\"><nav class=\"docs-nav\" aria-label=\"Package contents\"><div class=\"docs-nav-group\"><h2 class=\"docs-nav-heading\">" << link(base.empty? ? "/std" : base, label) << "</h2>"
-    unless versions.empty?
+    if !versions.empty?
       html << "<label class=\"docs-nav-version-label\" for=\"version-select\">Version:</label><select id=\"version-select\" class=\"docs-nav-version-select\" data-nav-select>"
       versions.each do |version|
         tag = string(version, "tag")
         package = label
-        html << "<option value=\"" << escaped("/#{package}@#{tag}") << "\"#{base.ends_with?("@" + tag) ? " selected" : ""}>" << escaped(tag) << "</option>"
+        state = string(field(version, "docs"), "status")
+        state_label = state.empty? ? "unavailable" : state
+        visible_tag = state == "built" ? tag : "#{tag} (#{state_label})"
+        html << "<option value=\"" << escaped("/#{package}@#{tag}") << "\"#{base.ends_with?("@" + tag) ? " selected" : ""}>" << escaped(visible_tag) << "</option>"
       end
       html << "</select>"
+    elsif label == "std"
+      html << "<p class=\"docs-nav-version-label\">Compiler: iyi " << escaped(string(exp, "compiler")) << "</p>"
     end
     html << "</div><div class=\"docs-nav-group\"><label class=\"visually-hidden\" for=\"docs-type-filter\">Filter modules and types</label><input class=\"docs-nav-filter\" id=\"docs-type-filter\" type=\"search\" placeholder=\"Filter modules and types\" data-docs-filter></div><div class=\"docs-nav-group\"><h3 class=\"docs-nav-heading\">Modules and types</h3><ul class=\"docs-nav-list docs-nav-tree\" data-docs-nav-tree>"
-    items(exp, "modules").each { |mod| html << module_tree(mod, base, selected) }
+    items(exp, "modules").each { |mod| html << module_tree(mod, base, selected, label == "std") }
     html << "</ul></div></nav></div></aside>"
   end
 end
@@ -213,12 +264,14 @@ def members(entries : Array(Any), label : String) : String
   end
 end
 
-def module_content(package : String, tag : String, mod : Any, base : String) : String
-  name = string(mod, "module")
+def module_content(package : String, tag : String, mod : Any, base : String, compiler : String) : String
+  name = doc_module_name(mod, package == "std")
   String.build do |html|
     html << title_block("module", name)
+    source = source_file(package, tag, name, compiler)
+    html << "<p class=\"docs-ancestry\">" << link(source, "Source file") << "</p>" unless source.empty?
     html << use_block(package, tag, mod)
-    types = items(mod, "types")
+    types = public_items(module_api(mod), "types")
     unless types.empty?
       html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Types</h2><ul class=\"docs-toc\">"
       types.each do |entry|
@@ -227,14 +280,22 @@ def module_content(package : String, tag : String, mod : Any, base : String) : S
       end
       html << "</ul></section>"
     end
-    html << members(items(mod, "functions"), "Functions")
-    html << members(items(mod, "macros"), "Macros")
+    html << members(public_items(module_api(mod), "functions"), "Functions")
+    html << members(public_items(module_api(mod), "macros"), "Macros")
   end
 end
 
-def type_content(package : String, tag : String, mod : Any, entry : Any, names : Array(String), base : String) : String
+def type_content(package : String, tag : String, mod : Any, entry : Any, names : Array(String), base : String, compiler : String) : String
   String.build do |html|
-    html << title_block(string(entry, "kind"), names.join("::"))
+    params = items(entry, "type_parameters").map { |value| value.as_s? || "" }
+    full_name = names.join("::") + (params.empty? ? "" : "(" + params.join(", ") + ")")
+    html << title_block(string(entry, "kind"), full_name)
+    html << "<p class=\"docs-ancestry\">in " << link(base + "/" + doc_module_name(mod, package == "std"), doc_module_name(mod, package == "std"))
+    alias_of = string(entry, "alias_of")
+    html << " / alias of " << escaped(alias_of) unless alias_of.empty?
+    source = source_file(package, tag, doc_module_name(mod, package == "std"), compiler)
+    html << " / " << link(source, "Source file") unless source.empty?
+    html << "</p>"
     html << use_block(package, tag, mod, names.first? || "")
     doc = string(entry, "doc")
     html << "<div class=\"docs-doc docs-section\">" << render_markdown(doc, "") << "</div>" unless doc.empty?
@@ -246,17 +307,17 @@ def type_content(package : String, tag : String, mod : Any, entry : Any, names :
       end
       html << "</section>"
     end
-    methods = items(entry, "methods")
+    methods = public_items(entry, "methods")
     html << members(methods.select { |m| string(m, "name") == "initialize" || (string(m, "receiver") == "self" && string(m, "name") == "new") }, "Constructors")
     html << members(methods.select { |m| string(m, "receiver") == "self" && string(m, "name") != "new" }, "Class methods")
     html << members(methods.select { |m| string(m, "receiver") != "self" && string(m, "name") != "initialize" }, "Instance methods")
-    html << members(items(entry, "macros"), "Macros")
-    children = items(entry, "types")
+    html << members(public_items(entry, "macros"), "Macros")
+    children = public_items(entry, "types")
     unless children.empty?
       html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Nested types</h2><ul class=\"docs-toc\">"
       children.each do |child|
         name = string(child, "name")
-        html << "<li>" << link(base + "/" + string(mod, "module") + "/" + (names + [name]).join("/"), name) << "</li>"
+        html << "<li>" << link(base + "/" + doc_module_name(mod, package == "std") + "/" + (names + [name]).join("/"), name) << "</li>"
       end
       html << "</ul></section>"
     end
@@ -265,7 +326,7 @@ end
 
 def markdown_for(package : String, tag : String, exp : Any, mod : Any?, entry : Any?, names : Array(String), pack : Any?) : String
   String.build do |buffer|
-    title = entry ? names.join("::") : (mod ? string(mod, "module") : package)
+    title = entry ? names.join("::") : (mod ? doc_module_name(mod, package == "std") : package)
     buffer << "# " << title << "\n\n"
     buffer << "Version: " << tag << "\n\n" unless tag.empty?
     if !mod
@@ -291,16 +352,16 @@ def markdown_for(package : String, tag : String, exp : Any, mod : Any?, entry : 
       buffer << doc << "\n\n" unless doc.empty?
       items(entry, "members").each { |member| buffer << "- " << string(member, "name") << " = " << string(member, "value") << "\n" }
       ["methods", "macros"].each do |kind|
-        items(entry, kind).each { |member| markdown_member(member, buffer) }
+        public_items(entry, kind).each { |member| markdown_member(member, buffer) }
       end
     elsif mod
-      types = items(mod, "types")
+      types = public_items(module_api(mod), "types")
       unless types.empty?
         buffer << "## Types\n\n"
         types.each { |type| buffer << "- " << string(type, "name") << " (" << string(type, "kind") << ")\n" }
       end
       ["functions", "macros"].each do |kind|
-        entries = items(mod, kind)
+        entries = public_items(module_api(mod), kind)
         unless entries.empty?
           buffer << "\n## " << kind.capitalize << "\n"
           entries.each { |member| markdown_member(member, buffer) }
@@ -340,11 +401,12 @@ pub class DocsRenderer
     package_page(path, format)
   end
 
-  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200) : DocsPage
+  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "") : DocsPage
     return DocsPage.new(status, "text/markdown; charset=utf-8", markdown) if format == "markdown"
     return DocsPage.new(status, "application/json; charset=utf-8", json.to_json) if format == "json"
     prefix = path == "/" ? "" : path
-    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md", prefix + "/-/exports.json"))
+    suffix = path == "/search" && !query.empty? ? "?q=" + URI.encode_www_form(query) : ""
+    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix))
   end
 
   private def index_page(path : String, query : String, format : String) : DocsPage
@@ -406,7 +468,7 @@ pub class DocsRenderer
       end
       html << "</section>"
     end
-    respond(title, path, format, content, text, @catalog)
+    respond(title, path, format, content, text, @catalog, false, 200, query)
   end
 
   private def search_symbols(query : String) : Array(Tuple(String, String, String))
@@ -434,10 +496,10 @@ pub class DocsRenderer
 
   private def collect_symbols(exp : Any, base : String, needle : String, hits : Array(Tuple(String, String, String))) : Nil
     items(exp, "modules").each do |mod|
-      mod_name = string(mod, "module")
+      mod_name = doc_module_name(mod, base.empty?)
       prefix = base + "/" + mod_name
-      items(mod, "types").each { |entry| collect_type(entry, prefix, needle, hits) }
-      items(mod, "functions").each_with_index do |function, index|
+      public_items(module_api(mod), "types").each { |entry| collect_type(entry, prefix, needle, hits) }
+      public_items(module_api(mod), "functions").each_with_index do |function, index|
         name = string(function, "name")
         hits << {mod_name + "." + name, prefix + "#functions-#{index}", "function"} if name.downcase.includes?(needle)
       end
@@ -448,7 +510,7 @@ pub class DocsRenderer
     name = string(entry, "name")
     path = parent + "/" + name
     hits << {name, path, string(entry, "kind")} if name.downcase.includes?(needle)
-    items(entry, "types").each { |child| collect_type(child, path, needle, hits) }
+    public_items(entry, "types").each { |child| collect_type(child, path, needle, hits) }
   end
 
   private def standard_page(path : String, format : String) : DocsPage
@@ -500,14 +562,18 @@ pub class DocsRenderer
       rest = parts.size > 1 ? "/" + parts[1] : ""
     end
     if versions.empty?
+      return error_page(path, format, "Version not found", "This module has no version #{tag}.", 404) unless tag.empty?
       return error_page(path, format, "No documentation yet", "This module has no releases.", 200)
     end
     version = tag.empty? ? versions[0]? : versions.find { |v| string(v, "tag") == tag }
     return error_page(path, format, "Version not found", "This module has no version #{tag}.", 404) unless version
     docs = field(version, "docs")
     key = string(docs, "exports")
-    if string(docs, "status") != "built"
+    state = string(docs, "status")
+    if state == "failed"
       return error_page(path, format, "Documentation could not be built", string(docs, "reason"), 200)
+    elsif state != "built"
+      return error_page(path, format, "Documentation is unavailable", "No completed documentation build is available for this version.", 503)
     end
     exp = field(@exports, key)
     return error_page(path, format, "Documentation is unavailable", "The compiler export is missing.", 503) unless exp
@@ -534,6 +600,15 @@ pub class DocsRenderer
   end
 
   private def error_page(path : String, format : String, title : String, detail : String, status : Int32) : DocsPage
+    if format == "json"
+      body = JSON.build do |json|
+        json.object do
+          json.field("error", title)
+          json.field("detail", detail)
+        end
+      end
+      return DocsPage.new(status == 200 ? 404 : status, "application/json; charset=utf-8", body)
+    end
     heading = title_block("documentation", title)
     html = "<section class=\"docs-page build-state\">#{heading}<p class=\"build-state-copy\">#{escaped(detail)}</p></section>"
     respond(title, path, format, html, "# #{title}\n\n#{detail}\n", @catalog, false, status)
@@ -544,7 +619,7 @@ pub class DocsRenderer
     module_name = ""
     unless inner.empty?
       items(exp, "modules").each do |candidate|
-        name = string(candidate, "module")
+        name = doc_module_name(candidate, package == "std")
         if name.size > module_name.size && (inner == name || inner.starts_with?(name + "/"))
           mod = candidate
           module_name = name
@@ -556,26 +631,26 @@ pub class DocsRenderer
     entry : Any? = nil
     if mod && inner.size > module_name.size
       names = inner[module_name.size + 1, inner.size - module_name.size - 1].split('/')
-      choices = items(mod, "types")
+      choices = public_items(module_api(mod), "types")
       names.each do |name|
         entry = choices.find { |choice| string(choice, "name") == name }
         return error_page(path, format, "Page not found", "No export named #{inner}.", 404) unless entry
-        choices = items(entry, "types")
+        choices = public_items(entry, "types")
       end
     end
-    import_package = string(exp, "package")
+    import_package = package == "std" ? "std" : string(exp, "package")
     return error_page(path, format, "Documentation is unavailable", "The compiler export has no package path.", 503) if import_package.empty?
     title = entry ? names.join("::") : (mod ? module_name : package)
     markdown = markdown_for(import_package, tag, exp, mod, entry, names, pack)
     main = if entry && mod
-             type_content(import_package, tag, mod, entry, names, base)
+             type_content(import_package, tag, mod, entry, names, base, string(exp, "compiler"))
            elsif mod
-             module_content(import_package, tag, mod, base)
+             module_content(import_package, tag, mod, base, string(exp, "compiler"))
            else
              package_content(package, import_package, tag, exp, base, pack)
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
-    html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected)}<div class=\"docs-main\">#{main}</div></div>"
+    html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected)}<div class=\"docs-main\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div>"
     respond(title, path, format, html, markdown, exp, true)
   end
 
