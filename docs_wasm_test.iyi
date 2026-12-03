@@ -1,0 +1,16 @@
+module docs_wasm_test
+
+import std/json::{JSON}
+import src/docs_renderer::{DocsRenderer}
+
+catalog = JSON.parse(%({"modules":[],"std":{"modules":[],"exports":{}}}))
+exports = JSON.parse(%({}))
+page = DocsRenderer.new(catalog, exports).page("/")
+assert page.status == 200
+assert page.body.includes?("Documentation for every iyi module")
+catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/json"}],"exports":{"std/json":"json"}}}))
+exports = JSON.parse(%({"json":{"package":"json","compiler":"0.22.0","modules":[{"module":"json","api":{"types":[{"name":"Any","kind":"struct","visibility":"pub","doc":"One JSON value.","methods":[{"name":"as_bool","rendered":"def as_bool : Bool"}]}],"functions":[]}}]}}))
+page = DocsRenderer.new(catalog, exports).page("/std/json/Any")
+assert page.status == 200
+assert page.body.includes?("def as_bool : Bool")
+assert page.body.includes?("import std/json::{Any}")
