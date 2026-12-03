@@ -450,6 +450,13 @@ code,kbd{font-family:var(--font-mono);font-size:.92em}
    shell" / "left rail" rules, measured against crystaldocs.org: an 18rem
    rail at the viewport's left edge, the reading column taking the rest. ---- */
 main.has-shell{max-width:none;width:100%;margin:0;padding:0}
+/* crystaldocs: "nothing below is allowed to introduce a horizontal scrollbar:
+   every long token wraps, and code scrolls inside its own box". A module path
+   or a compiler message has no break opportunities of its own, so prose and
+   preformatted messages break inside a token when they must; code listings
+   (readme pre, member docs) keep their lines and scroll in their own box. */
+.docs-container :is(p,li,dd,dt,td,th,h1,h2,h3,h4,figcaption,summary){overflow-wrap:anywhere}
+.build-state-reason,.build-state-error pre{overflow-wrap:anywhere}
 .docs-shell{display:grid;grid-template-columns:18rem minmax(0,1fr);align-items:stretch;width:100%}
 .docs-shell>*{min-width:0}
 /* The grid item stretches to the row, so its background and border run as
