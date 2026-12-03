@@ -50,7 +50,11 @@ def root_name(path : String) : String
 end
 
 def package_alias(path : String) : String
-  root_name(path).downcase.gsub('-', '_')
+  String.build do |buffer|
+    root_name(path).downcase.chars.each do |ch|
+      buffer << ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' ? ch : '_')
+    end
+  end
 end
 
 def import_path(package : String, name : String) : String
@@ -104,7 +108,7 @@ def header(shell : Bool) : String
     "<div class=\"navbar-brand\"><a class=\"wordmark\" href=\"/\" aria-label=\"iyi docs, home\" data-astro-cid-ybatimd6>" +
     "<img src=\"/docs-assets/mascot-28.webp\" srcset=\"/docs-assets/mascot-28.webp 1x, /docs-assets/mascot-28@2x.webp 2x\" alt=\"\" width=\"28\" height=\"26\" data-astro-cid-ybatimd6><span data-astro-cid-ybatimd6>iyi</span><span class=\"wordmark-site\">docs</span></a></div>" +
     "<form class=\"search-form search-form-compact\" action=\"/search\" method=\"get\"><label class=\"visually-hidden\" for=\"docs-search\">Search documentation</label><input class=\"search-input\" id=\"docs-search\" name=\"q\" type=\"search\" placeholder=\"Search documentation\"><button class=\"search-button\" type=\"submit\" aria-label=\"Search\">Search</button></form>" +
-    "<div class=\"navbar-menu\"><a class=\"nav-link\" href=\"/browse\">Browse docs</a><a class=\"nav-link\" href=\"/std\">Standard library</a><a class=\"nav-link\" href=\"https://packs.iyi.dev/\">Packages</a><button class=\"nav-link theme-toggle\" type=\"button\" aria-label=\"Switch color scheme\" data-theme-toggle>Theme</button></div></nav></header>"
+    "<div class=\"navbar-menu\"><a class=\"nav-link\" href=\"/browse\">Browse docs</a><a class=\"nav-link\" href=\"/std\">Standard library</a><a class=\"nav-link\" href=\"https://packs.iyi.dev/\">Packages</a><button class=\"nav-link theme-toggle\" type=\"button\" aria-label=\"Switch color scheme\" data-theme-toggle><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"3\"></circle><path d=\"M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.5 1.5M11.5 11.5L13 13M3 13l1.5-1.5M11.5 4.5L13 3\"></path></svg></button></div></nav></header>"
 end
 
 def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "") : String
@@ -116,7 +120,17 @@ def frame(title : String, body : String, shell : Bool, markdown : String = "", j
       html << " <a href=\"" << escaped(json) << "\">JSON</a>"
     end
   end
-  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title><link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\">#{header(shell)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\">#{body}</main><footer class=\"docs-footer\">#{twins} <a href=\"https://iyi.dev/\">iyi.dev</a></footer></div></body></html>"
+  content = shell ? body : "<div class=\"docs-wrap\">#{body}</div>"
+  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title><link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\"><a class=\"skip\" href=\"#main\" data-astro-cid-ybatimd6>Skip to content</a>#{header(shell)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{footer(twins)}</div></body></html>"
+end
+
+def footer(twins : String) : String
+  "<footer class=\"colophon\" data-astro-cid-ybatimd6><div class=\"colophon-inner\" data-astro-cid-ybatimd6><div class=\"colophon-top\" data-astro-cid-ybatimd6>" +
+    "<div class=\"colophon-brand\" data-astro-cid-ybatimd6><a class=\"wordmark wordmark--large\" href=\"/\" data-astro-cid-ybatimd6><img src=\"/docs-assets/mascot-40.webp\" srcset=\"/docs-assets/mascot-40.webp 1x, /docs-assets/mascot-40@2x.webp 2x\" alt=\"The iyi mascot, a waving heart\" width=\"40\" height=\"37\" data-astro-cid-ybatimd6><span data-astro-cid-ybatimd6>iyi</span></a>" +
+    "<p data-astro-cid-ybatimd6><strong data-astro-cid-ybatimd6>iyi is Turkish for good.</strong> The API reference for the iyi standard library and community modules.</p></div>" +
+    "<nav class=\"colophon-links\" aria-label=\"Footer\" data-astro-cid-ybatimd6><ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/why/\" data-astro-cid-ybatimd6>Why iyi</a></li><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/learn/\" data-astro-cid-ybatimd6>Learn</a></li><li data-astro-cid-ybatimd6><a href=\"/\" data-astro-cid-ybatimd6>Docs</a></li></ul>" +
+    "<ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"https://packs.iyi.dev/\" data-astro-cid-ybatimd6>Packages</a></li><li data-astro-cid-ybatimd6><a href=\"https://github.com/iyilang/iyi\" data-astro-cid-ybatimd6>Source on GitHub</a></li><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/install/\" data-astro-cid-ybatimd6>Install iyi</a></li></ul></nav></div>" +
+    "<div class=\"docs-footer\">#{twins}</div></div></footer>"
 end
 
 def title_block(kind : String, title : String, description : String = "") : String
@@ -125,24 +139,42 @@ end
 
 def module_tree(mod : Any, base : String, selected : String) : String
   name = string(mod, "module")
+  path = base + "/" + name
+  children = items(mod, "types")
   String.build do |html|
-    html << "<li class=\"docs-nav-item\"><div class=\"docs-nav-row\"><span class=\"docs-nav-spacer\"></span><a class=\"docs-nav-link#{selected == name ? " is-current" : ""}\" href=\"" << escaped(base + "/" + name) << "\"><span class=\"docs-nav-name\">" << escaped(name) << "</span></a></div><ul class=\"docs-nav-list docs-nav-sublist\">"
-    items(mod, "types").each { |entry| type_tree(entry, base + "/" + name, selected, html) }
-    html << "</ul></li>"
+    html << "<li class=\"docs-nav-item\"><div class=\"docs-nav-row\">"
+    disclosure(path, name, children, html)
+    html << "<a class=\"docs-nav-link#{selected == path ? " is-current" : ""}\" href=\"" << escaped(path) << "\"><span class=\"docs-nav-name\">" << escaped(name) << "</span></a></div>"
+    unless children.empty?
+      html << "<ul class=\"docs-nav-list docs-nav-sublist\" id=\"" << escaped("nav-" + path) << "\">"
+      children.each { |entry| type_tree(entry, path, selected, html) }
+      html << "</ul>"
+    end
+    html << "</li>"
   end
 end
 
 def type_tree(entry : Any, parent : String, selected : String, html : String::Builder) : Nil
   name = string(entry, "name")
   path = parent + "/" + name
-  html << "<li class=\"docs-nav-item\"><div class=\"docs-nav-row\"><span class=\"docs-nav-spacer\"></span><a class=\"docs-nav-link#{selected == path ? " is-current" : ""}\" href=\"" << escaped(path) << "\"><span class=\"docs-nav-name\">" << escaped(name) << "</span></a></div>"
   children = items(entry, "types")
+  html << "<li class=\"docs-nav-item\"><div class=\"docs-nav-row\">"
+  disclosure(path, name, children, html)
+  html << "<a class=\"docs-nav-link#{selected == path ? " is-current" : ""}\" href=\"" << escaped(path) << "\"><span class=\"docs-nav-name\">" << escaped(name) << "</span></a></div>"
   unless children.empty?
-    html << "<ul class=\"docs-nav-list docs-nav-sublist\">"
+    html << "<ul class=\"docs-nav-list docs-nav-sublist\" id=\"" << escaped("nav-" + path) << "\">"
     children.each { |child| type_tree(child, path, selected, html) }
     html << "</ul>"
   end
   html << "</li>"
+end
+
+def disclosure(path : String, name : String, children : Array(Any), html : String::Builder) : Nil
+  if children.empty?
+    html << "<span class=\"docs-nav-spacer\"></span>"
+  else
+    html << "<button type=\"button\" class=\"docs-nav-toggle\" aria-expanded=\"true\" aria-controls=\"" << escaped("nav-" + path) << "\" aria-label=\"" << escaped("Contents of " + name) << "\" data-nav-toggle></button>"
+  end
 end
 
 def sidebar(label : String, base : String, exp : Any, versions : Array(Any), selected : String) : String
@@ -171,7 +203,8 @@ def members(entries : Array(Any), label : String) : String
       name = string(entry, "name")
       signature = string(entry, "rendered")
       signature = name if signature.empty?
-      html << "<div class=\"docs-member\" id=\"member-#{index}\"><p class=\"docs-member-signature\">" << escaped(signature) << "</p>"
+      anchor = label.downcase.gsub(' ', '-')
+      html << "<div class=\"docs-member\" id=\"#{escaped(anchor)}-#{index}\"><p class=\"docs-member-signature\">" << escaped(signature) << "</p>"
       doc = string(entry, "doc")
       html << "<div class=\"docs-member-doc\">" << render_markdown(doc, "") << "</div>" unless doc.empty?
       html << "</div>"
@@ -230,14 +263,25 @@ def type_content(package : String, tag : String, mod : Any, entry : Any, names :
   end
 end
 
-def markdown_for(package : String, tag : String, exp : Any, mod : Any?, entry : Any?, names : Array(String)) : String
+def markdown_for(package : String, tag : String, exp : Any, mod : Any?, entry : Any?, names : Array(String), pack : Any?) : String
   String.build do |buffer|
     title = entry ? names.join("::") : (mod ? string(mod, "module") : package)
     buffer << "# " << title << "\n\n"
     buffer << "Version: " << tag << "\n\n" unless tag.empty?
-    if mod
-      buffer << "## Import\n\n```iyi\n" << import_line(package, mod, entry ? (names.first? || "") : "") << "\n```\n\n"
-    else
+    if !mod
+      description = string(pack, "description")
+      buffer << description << "\n\n" unless description.empty?
+    end
+    unless package == "std"
+      buffer << "## Get\n\n```sh\niyi get " << package << (tag.empty? ? "" : "@" + tag) << " --as " << package_alias(package) << "\n```\n\n"
+    end
+    import_mod = mod || items(exp, "modules").first?
+    if import_mod
+      buffer << "## Import\n\n```iyi\n" << import_line(package, import_mod, entry ? (names.first? || "") : "") << "\n```\n\n"
+    end
+    unless mod
+      readme = string(pack, "readme_markdown")
+      buffer << readme << "\n\n" unless readme.empty?
       buffer << "## Modules\n\n"
       items(exp, "modules").each { |m| buffer << "- " << string(m, "module") << "\n" }
       buffer << "\n"
@@ -307,6 +351,7 @@ pub class DocsRenderer
     packages = items(@catalog, "modules")
     std = field(@catalog, "std")
     std_modules = items(std, "modules")
+    symbols = path == "/search" && !query.empty? ? search_symbols(query) : ([] of Tuple(String, String, String))
     title = path == "/std" ? "Standard library" : (path == "/search" ? "Search documentation" : (path == "/browse" ? "Browse documentation" : "Documentation for every iyi module"))
     text = String.build do |md|
       md << "# " << title << "\n\n"
@@ -325,6 +370,10 @@ pub class DocsRenderer
           next if path == "/search" && !query.empty? && !name.downcase.includes?(query.downcase) && !string(mod, "summary").downcase.includes?(query.downcase)
           md << "- [" << name << "](/" << name << ")\n"
         end
+      end
+      unless symbols.empty?
+        md << "\n## Types and functions\n\n"
+        symbols.each { |hit| md << "- [" << hit[0] << "](" << hit[1] << ") (" << hit[2] << ")\n" }
       end
     end
     content = String.build do |html|
@@ -350,9 +399,56 @@ pub class DocsRenderer
         end
         html << "</ul></section>"
       end
+      if path == "/search" && !query.empty?
+        html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Types and functions</h2><ul class=\"docs-toc\">"
+        symbols.each { |hit| html << "<li>" << link(hit[1], hit[0]) << "<span class=\"docs-toc-meta\">" << escaped(hit[2]) << "</span></li>" }
+        html << "</ul></section>"
+      end
       html << "</section>"
     end
     respond(title, path, format, content, text, @catalog)
+  end
+
+  private def search_symbols(query : String) : Array(Tuple(String, String, String))
+    hits = [] of Tuple(String, String, String)
+    needle = query.downcase
+    items(@catalog, "modules").each do |pack|
+      version = items(pack, "versions").first?
+      next unless version
+      docs = field(version, "docs")
+      next unless string(docs, "status") == "built"
+      exp = field(@exports, string(docs, "exports"))
+      collect_symbols(exp, "/" + string(pack, "module"), needle, hits) if exp
+    end
+    mapping = field(field(@catalog, "std"), "exports")
+    if mapping
+      if values = mapping.as_h?
+        values.each do |_, key|
+          exp = field(@exports, key.as_s? || "")
+          collect_symbols(exp, "", needle, hits) if exp
+        end
+      end
+    end
+    hits.size > 80 ? hits[0, 80] : hits
+  end
+
+  private def collect_symbols(exp : Any, base : String, needle : String, hits : Array(Tuple(String, String, String))) : Nil
+    items(exp, "modules").each do |mod|
+      mod_name = string(mod, "module")
+      prefix = base + "/" + mod_name
+      items(mod, "types").each { |entry| collect_type(entry, prefix, needle, hits) }
+      items(mod, "functions").each_with_index do |function, index|
+        name = string(function, "name")
+        hits << {mod_name + "." + name, prefix + "#functions-#{index}", "function"} if name.downcase.includes?(needle)
+      end
+    end
+  end
+
+  private def collect_type(entry : Any, parent : String, needle : String, hits : Array(Tuple(String, String, String))) : Nil
+    name = string(entry, "name")
+    path = parent + "/" + name
+    hits << {name, path, string(entry, "kind")} if name.downcase.includes?(needle)
+    items(entry, "types").each { |child| collect_type(child, path, needle, hits) }
   end
 
   private def standard_page(path : String, format : String) : DocsPage
@@ -370,10 +466,13 @@ pub class DocsRenderer
         end
       end
     end
-    return error_page(path, format, "Documentation is unavailable", "No compiler export is available for this standard library module.", 404) if key.empty?
+    if key.empty?
+      known = items(std, "modules").any? { |entry| name = string(entry, "module"); path == "/" + name || path.starts_with?("/" + name + "/") }
+      return error_page(path, format, "Documentation is unavailable", "No compiler export is available for this standard library module.", known ? 503 : 404)
+    end
     exp = field(@exports, key)
     return error_page(path, format, "Documentation is unavailable", "The compiler export is missing.", 503) unless exp
-    content_page(path, format, "std", "", "", exp, [] of Any, path[1, path.size - 1])
+    content_page(path, format, "std", "", "", exp, [] of Any, path[1, path.size - 1], nil)
   end
 
   private def package_page(path : String, format : String) : DocsPage
@@ -401,7 +500,7 @@ pub class DocsRenderer
       rest = parts.size > 1 ? "/" + parts[1] : ""
     end
     if versions.empty?
-      return error_page(path, format, "No documentation yet", "This module has no releases.", 404)
+      return error_page(path, format, "No documentation yet", "This module has no releases.", 200)
     end
     version = tag.empty? ? versions[0]? : versions.find { |v| string(v, "tag") == tag }
     return error_page(path, format, "Version not found", "This module has no version #{tag}.", 404) unless version
@@ -414,7 +513,7 @@ pub class DocsRenderer
     return error_page(path, format, "Documentation is unavailable", "The compiler export is missing.", 503) unless exp
     base = "/" + package + (tag.empty? ? "" : "@" + tag)
     inner = rest.starts_with?("/") ? rest[1, rest.size - 1] : rest
-    content_page(path, format, package, string(version, "tag"), base, exp, versions, inner)
+    content_page(path, format, package, string(version, "tag"), base, exp, versions, inner, found)
   end
 
   private def versions_page(path : String, format : String, pack : Any, versions : Array(Any)) : DocsPage
@@ -440,7 +539,7 @@ pub class DocsRenderer
     respond(title, path, format, html, "# #{title}\n\n#{detail}\n", @catalog, false, status)
   end
 
-  private def content_page(path : String, format : String, package : String, tag : String, base : String, exp : Any, versions : Array(Any), inner : String) : DocsPage
+  private def content_page(path : String, format : String, package : String, tag : String, base : String, exp : Any, versions : Array(Any), inner : String, pack : Any?) : DocsPage
     mod : Any? = nil
     module_name = ""
     unless inner.empty?
@@ -464,25 +563,32 @@ pub class DocsRenderer
         choices = items(entry, "types")
       end
     end
+    import_package = string(exp, "package")
+    return error_page(path, format, "Documentation is unavailable", "The compiler export has no package path.", 503) if import_package.empty?
     title = entry ? names.join("::") : (mod ? module_name : package)
-    markdown = markdown_for(package, tag, exp, mod, entry, names)
+    markdown = markdown_for(import_package, tag, exp, mod, entry, names, pack)
     main = if entry && mod
-             type_content(package, tag, mod, entry, names, base)
+             type_content(import_package, tag, mod, entry, names, base)
            elsif mod
-             module_content(package, tag, mod, base)
+             module_content(import_package, tag, mod, base)
            else
-             package_content(package, tag, exp, base)
+             package_content(package, import_package, tag, exp, base, pack)
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
     html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected)}<div class=\"docs-main\">#{main}</div></div>"
     respond(title, path, format, html, markdown, exp, true)
   end
 
-  private def package_content(package : String, tag : String, exp : Any, base : String) : String
+  private def package_content(package : String, import_package : String, tag : String, exp : Any, base : String, pack : Any?) : String
     modules = items(exp, "modules")
     String.build do |html|
-      html << title_block("package", package, tag)
-      html << use_block(package, tag, modules.first?)
+      html << title_block("package", package, string(pack, "description"))
+      html << "<p class=\"docs-ancestry\">" << escaped(tag) << " / built with iyi " << escaped(string(exp, "compiler")) << "</p>"
+      html << use_block(import_package, tag, modules.first?)
+      readme = string(pack, "readme_markdown")
+      unless readme.empty?
+        html << "<section class=\"docs-section\"><div class=\"readme-content\">" << render_markdown(readme, "") << "</div></section>"
+      end
       html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">API</h2><ul class=\"docs-toc\">"
       modules.each do |mod|
         name = string(mod, "module")

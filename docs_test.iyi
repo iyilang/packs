@@ -40,10 +40,28 @@ standard = renderer.page("/std/json/Any")
 assert standard.status == 200
 assert standard.body.includes?("import std/json::{Any}")
 assert standard.body.includes?("as_bool")
+search = renderer.page("/search", "Direction")
+assert search.body.includes?("/github.com/iyilang/miyrate/miyrate/core/Direction")
+assert search.body.includes?("Direction")
+
 
 failed = renderer.page("/github.com/iyilang/miyrate@v0.1.0")
 assert failed.body.includes?("Documentation could not be built")
 assert failed.body.includes?("uninitialized Pool")
 assert renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/NoSuchType").status == 404
 assert renderer.page("/github.com/iyilang/miyrate@v123.0.0").status == 404
-puts "docs renderer: real export routes, Markdown, JSON, failed builds and missing pages passed"
+renamed_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},{"module":"github.com/example/no-release","versions":[]}],"std":{"modules":[],"exports":{}}}))
+renamed_exports = JSON.parse(%({"x":{"package":"github.com/example/old.name","modules":[{"module":"old.name","types":[],"functions":[]}]}}))
+renamed = DocsRenderer.new(renamed_catalog, renamed_exports)
+assert renamed.page("/github.com/example/current").body.includes?("iyi get github.com/example/old.name@v1.0.0 --as old_name")
+assert renamed.page("/github.com/example/no-release").status == 200
+
+hostile_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/x"},{"module":"std/missing"}],"exports":{"std/x":"x"}}}))
+hostile_exports = JSON.parse(%({"x":{"package":"std","modules":[{"module":"std/x","types":[{"name":"X","kind":"class","visibility":"pub","doc":"[click](javascript:alert(1)) <script>alert(1)</script>"}],"functions":[]}]}}))
+hostile = DocsRenderer.new(hostile_catalog, hostile_exports)
+html = hostile.page("/std/x/X").body
+assert !html.includes?("javascript:")
+assert !html.includes?("<script>alert")
+assert hostile.page("/std/missing").status == 503
+assert hostile.page("/std/unknown").status == 404
+puts "docs renderer: real exports, twins, failed builds, missing pages and unsafe content passed"

@@ -283,3 +283,8 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 .cmd-flag{white-space:nowrap}
 .use-check code,.use-note code{white-space:normal}
 .docs-member-doc,.docs-doc{overflow-wrap:break-word}
+.docs-wrap{max-width:calc(var(--page) + 2 * var(--edge));margin:0 auto;padding:0 var(--edge)}
+.docs-footer{display:flex;gap:1rem;padding:2rem var(--edge);border-top:var(--hair) solid var(--hairline);color:var(--graphite)}
+.theme-toggle{border:0;background:transparent;padding:0;width:24px;height:24px;display:grid;place-items:center;cursor:pointer}
+.theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5}
+@media (max-width:48rem){.navbar-menu{column-gap:.4rem}}
