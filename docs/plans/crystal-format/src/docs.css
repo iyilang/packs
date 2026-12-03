@@ -46,6 +46,9 @@ code,kbd{font-family:var(--font-mono);font-size:.92em}
 /* In the masthead the button is icon-only and the field takes the track. */
 .search-form-compact{width:100%;margin-right:0}
 .search-form-compact .search-button{padding:0 .85rem}
+/* At its narrowest (72rem, beside the rail) the field is 18rem; the
+   placeholder needs most of it. */
+.search-form-compact .search-input{padding-inline:.75rem}
 .search-suggestions{position:absolute;z-index:40;top:calc(100% + 4px);left:0;right:0;margin:0;padding:4px;list-style:none;background:var(--card);border:var(--hair) solid var(--hairline);border-radius:var(--radius);box-shadow:var(--panel-shadow);max-height:22rem;overflow-y:auto}
 .search-suggestions li{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;cursor:pointer;font-size:14px;color:var(--ink);overflow-wrap:anywhere}
 .search-suggestions li small{font:12px var(--font-mono);color:var(--mute);overflow-wrap:anywhere}
@@ -241,10 +244,11 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 }
 /* crystaldocs "Responsive", in its order. */
 /* crystaldocs drops search onto its own row at 48rem. Our menu is wider than
-   theirs, so the field would be squeezed below a usable 16rem long before
-   that; it takes its own row below 70rem instead. Brand and menu share the
+   theirs, so the field would be squeezed past its placeholder long before
+   that; it takes its own row below 72rem instead, where it is 18rem wide
+   beside the rail and its placeholder still fits. Brand and menu share the
    first row, search the second, on every page alike. */
-@media (max-width:70rem){
+@media (width < 72rem){
   .navbar,.navbar-shell{grid-template-columns:auto minmax(0,1fr);gap:.75rem 1rem;padding-top:.75rem;padding-bottom:.75rem}
   .search-form-compact{grid-column:1/-1;grid-row:2;max-width:none;width:100%;margin-right:0}
   .navbar-menu{justify-self:end;justify-content:flex-end}
