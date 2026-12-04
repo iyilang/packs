@@ -1,0 +1,587 @@
+@[Unsafe("the local artifact store uses directory-relative system calls so paths and symlinks cannot escape its root")]
+module src/docs_store
+
+import std/digest::{SHA256}
+import std/file::{FileIO}
+import std/json::{Any, JSON}
+import std/text
+
+# Files are bounded before parsing. Compiler exports are kept as their exact
+# bytes; the parsed values are only used to validate and serve a snapshot.
+MAX_INDEX_BYTES = 67108864
+MAX_OBJECT_BYTES = 67108864
+MAX_CURRENT_BYTES = 1024
+
+pub struct DocsStoreError
+  getter message : String
+
+  def initialize(@message : String)
+  end
+end
+
+pub struct DocsSnapshot
+  getter index : Any
+  getter exports : Any
+
+  def initialize(@index : Any, @exports : Any)
+  end
+end
+
+{% if flag?(:darwin) %}
+  lib StorePosix
+    fun openat(dir : Int32, path : UInt8*, flags : Int32, ...) : Int32
+    fun mkdirat(dir : Int32, path : UInt8*, mode : Int32) : Int32
+    fun renameat(old_dir : Int32, old_path : UInt8*, new_dir : Int32, new_path : UInt8*) : Int32
+    fun linkat(old_dir : Int32, old_path : UInt8*, new_dir : Int32, new_path : UInt8*, flags : Int32) : Int32
+    fun unlinkat(dir : Int32, path : UInt8*, flags : Int32) : Int32
+    fun __error : Int32*
+  end
+{% elsif flag?(:linux) %}
+  struct StoreLinux
+    {% if flag?(:x86_64) %}
+      OPENAT = 257_i64
+      MKDIRAT = 258_i64
+      RENAMEAT = 264_i64
+      LINKAT = 265_i64
+      UNLINKAT = 263_i64
+    {% else %}
+      OPENAT = 56_i64
+      MKDIRAT = 34_i64
+      RENAMEAT = 38_i64
+      LINKAT = 37_i64
+      UNLINKAT = 35_i64
+    {% end %}
+
+    def self.call(number : Int64, a : Int64, b : Int64, c : Int64, d : Int64 = 0_i64, e : Int64 = 0_i64) : Int64
+      result = uninitialized Int64
+      {% if flag?(:x86_64) %}
+        asm("syscall" : "={rax}"(result) : "{rax}"(number), "{rdi}"(a), "{rsi}"(b), "{rdx}"(c), "{r10}"(d), "{r8}"(e) : "rcx", "r11", "memory" : "volatile")
+      {% else %}
+        asm("svc #0" : "={x0}"(result) : "{x8}"(number), "{x0}"(a), "{x1}"(b), "{x2}"(c), "{x3}"(d), "{x4}"(e) : "memory" : "volatile")
+      {% end %}
+      result
+    end
+  end
+{% end %}
+
+# All file operations after opening root are relative to an open directory.
+# O_NOFOLLOW applies to every component, not just the final file. A writer
+# cannot redirect a reader or another writer by replacing a directory with a
+# symlink between checks.
+private def store_openat(dir : Int64, name : String, flags : Int32, mode : Int32 = 0) : Int64
+  c_name = name + "\u0000"
+  {% if flag?(:darwin) %}
+    fd = StorePosix.openat(dir.to_i32, c_name.to_unsafe, flags, mode)
+    fd < 0 ? -StorePosix.__error.value.to_i64 : fd.to_i64
+  {% elsif flag?(:linux) %}
+    StoreLinux.call(StoreLinux::OPENAT, dir, c_name.to_unsafe.address.to_i64, flags.to_i64, mode.to_i64)
+  {% else %}
+    -1_i64
+  {% end %}
+end
+
+private def store_mkdirat(dir : Int64, name : String) : Bool
+  c_name = name + "\u0000"
+  {% if flag?(:darwin) %}
+    StorePosix.mkdirat(dir.to_i32, c_name.to_unsafe, 0o755) == 0
+  {% elsif flag?(:linux) %}
+    StoreLinux.call(StoreLinux::MKDIRAT, dir, c_name.to_unsafe.address.to_i64, 0o755_i64) == 0_i64
+  {% else %}
+    false
+  {% end %}
+end
+
+private def store_renameat(dir : Int64, from : String, to : String) : Bool
+  old_name = from + "\u0000"
+  new_name = to + "\u0000"
+  {% if flag?(:darwin) %}
+    StorePosix.renameat(dir.to_i32, old_name.to_unsafe, dir.to_i32, new_name.to_unsafe) == 0
+  {% elsif flag?(:linux) %}
+    StoreLinux.call(StoreLinux::RENAMEAT, dir, old_name.to_unsafe.address.to_i64, dir, new_name.to_unsafe.address.to_i64) == 0_i64
+  {% else %}
+    false
+  {% end %}
+end
+
+private def store_linkat(dir : Int64, from : String, to : String) : Bool
+  old_name = from + "\u0000"
+  new_name = to + "\u0000"
+  {% if flag?(:darwin) %}
+    StorePosix.linkat(dir.to_i32, old_name.to_unsafe, dir.to_i32, new_name.to_unsafe, 0) == 0
+  {% elsif flag?(:linux) %}
+    StoreLinux.call(StoreLinux::LINKAT, dir, old_name.to_unsafe.address.to_i64, dir, new_name.to_unsafe.address.to_i64, 0_i64) == 0_i64
+  {% else %}
+    false
+  {% end %}
+end
+
+private def store_unlinkat(dir : Int64, name : String) : Nil
+  c_name = name + "\u0000"
+  {% if flag?(:darwin) %}
+    StorePosix.unlinkat(dir.to_i32, c_name.to_unsafe, 0)
+  {% elsif flag?(:linux) %}
+    StoreLinux.call(StoreLinux::UNLINKAT, dir, c_name.to_unsafe.address.to_i64, 0_i64)
+  {% end %}
+  nil
+end
+
+{% if flag?(:darwin) %}
+  AT_CWD = -2_i64
+  DIR_FLAGS = 0x100000 | 0x100 | 0x1000000
+  READ_FLAGS = 0x100 | 0x1000000 | 0x4
+  LOCK_FLAGS = 2 | 0x200 | 0x100 | 0x1000000
+  TEMP_FLAGS = 1 | 0x200 | 0x800 | 0x100 | 0x1000000
+{% elsif flag?(:linux) %}
+  AT_CWD = -100_i64
+  DIR_FLAGS = 0x10000 | 0x20000 | 0x80000
+  READ_FLAGS = 0x20000 | 0x80000 | 0x800
+  LOCK_FLAGS = 2 | 0x40 | 0x20000 | 0x80000
+  TEMP_FLAGS = 1 | 0x40 | 0x80 | 0x20000 | 0x80000
+{% else %}
+  AT_CWD = -100_i64
+  DIR_FLAGS = 0
+  READ_FLAGS = 0
+  LOCK_FLAGS = 0
+  TEMP_FLAGS = 0
+{% end %}
+
+private def safe_segment?(part : String) : Bool
+  return false if part.empty? || part == "." || part == ".."
+  part.each_byte do |b|
+    next if (b >= 48_u8 && b <= 57_u8) || (b >= 65_u8 && b <= 90_u8) || (b >= 97_u8 && b <= 122_u8)
+    next if b == 45_u8 || b == 46_u8 || b == 95_u8 || b == 64_u8 || b == 43_u8
+    return false
+  end
+  true
+end
+
+private def safe_path?(path : String) : Bool
+  return false if path.empty? || path.starts_with?("/") || path.ends_with?("/")
+  path.split('/').each { |part| return false unless safe_segment?(part) }
+  true
+end
+
+private def hex_digest?(text : String) : Bool
+  return false unless text.bytesize == 64
+  text.each_byte do |b|
+    return false unless (b >= 48_u8 && b <= 57_u8) || (b >= 97_u8 && b <= 102_u8)
+  end
+  true
+end
+
+private def text_field(value : Any, name : String) : String?
+  entry = value[name]?
+  entry ? entry.as_s? : nil
+end
+
+private def array_field(value : Any, name : String) : Array(Any)?
+  entry = value[name]?
+  entry ? entry.as_a? : nil
+end
+
+private def object_field(value : Any, name : String) : Any?
+  entry = value[name]?
+  entry && entry.as_h? ? entry : nil
+end
+
+private def nonempty_field?(value : Any, name : String) : Bool
+  text = text_field(value, name)
+  !text.nil? && !text.empty?
+end
+
+private def valid_export?(doc : Any) : Bool
+  return false unless doc.as_h?
+  return false unless nonempty_field?(doc, "package") && nonempty_field?(doc, "compiler")
+  modules = array_field(doc, "modules")
+  return false unless modules && !modules.empty?
+  modules.each do |entry|
+    return false unless entry.as_h? && nonempty_field?(entry, "module")
+  end
+  true
+end
+
+private def valid_imports?(entries : Array(Any)) : Bool
+  entries.each do |entry|
+    return false unless entry.as_h? && nonempty_field?(entry, "kind") && nonempty_field?(entry, "module") && nonempty_field?(entry, "line")
+    ok = entry["ok"]?
+    return false if ok.nil? || ok.as_bool?.nil?
+    error = entry["error"]?
+    return false if error && error.as_s?.nil?
+  end
+  true
+end
+
+pub class DocsStore
+  def initialize(@root : String)
+  end
+
+  # Returns the content-addressed path, or an error. The raw string is the
+  # compiler's stdout, not a JSON serialization of the parsed document.
+  def put_export(raw : String) : String | DocsStoreError
+    return DocsStoreError.new("export exceeds the size limit") if raw.bytesize > MAX_OBJECT_BYTES
+    document = JSON.parse?(raw)
+    return DocsStoreError.new("invalid compiler export") unless document && valid_export?(document)
+    path = "exports/sha256/" + SHA256.hexdigest(raw) + ".json"
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    lock = take_lock(root)
+    return lock if lock.is_a?(DocsStoreError)
+    defer lock.close
+    result = write_once(root, path, raw)
+    return result if result
+    path
+  end
+
+  # The path is the full builds/... relative path. Records are immutable JSON
+  # objects. Repeating the same write succeeds; changing its bytes fails.
+  def put_record(path : String, json : String) : Nil | DocsStoreError
+    return DocsStoreError.new("unsafe build record path") unless build_path?(path)
+    return DocsStoreError.new("record exceeds the size limit") if json.bytesize > MAX_OBJECT_BYTES
+    document = JSON.parse?(json)
+    return DocsStoreError.new("invalid build record") unless document && document.as_h?
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    lock = take_lock(root)
+    return lock if lock.is_a?(DocsStoreError)
+    defer lock.close
+    write_once(root, path, json)
+  end
+
+  # Validates the entire proposed snapshot, publishes the immutable index,
+  # then swaps current. An error leaves current naming its previous index.
+  def publish(index_json : String) : Nil | DocsStoreError
+    return DocsStoreError.new("index exceeds the size limit") if index_json.bytesize > MAX_INDEX_BYTES
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    lock = take_lock(root)
+    return lock if lock.is_a?(DocsStoreError)
+    defer lock.close
+    checked = validate_index(root, index_json)
+    return checked if checked.is_a?(DocsStoreError)
+    generation = text_field(checked.index, "generation") || ""
+    index_path = "index/" + generation + ".json"
+    written = write_once(root, index_path, index_json)
+    return written if written
+    replace_current(root, index_path + "\n")
+  end
+
+  # Errors represent unavailable data, including a missing or bad current;
+  # they are never converted to an empty catalog.
+  def read_current : DocsSnapshot | DocsStoreError
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    pointer = read_relative(root, "current", MAX_CURRENT_BYTES)
+    return pointer if pointer.is_a?(DocsStoreError)
+    return DocsStoreError.new("malformed current pointer") unless pointer.ends_with?("\n")
+    path = pointer[0, pointer.bytesize - 1]
+    return DocsStoreError.new("malformed current pointer") unless index_path?(path)
+    json = read_relative(root, path, MAX_INDEX_BYTES)
+    return json if json.is_a?(DocsStoreError)
+    snapshot = validate_index(root, json)
+    return snapshot if snapshot.is_a?(DocsStoreError)
+    generation = text_field(snapshot.index, "generation") || ""
+    return DocsStoreError.new("index generation does not match current") unless path == "index/" + generation + ".json"
+    snapshot
+  end
+
+  private def open_root : Int64
+    return -1_i64 if @root.empty? || @root.byte_index("\u0000")
+    store_openat(AT_CWD, @root, DIR_FLAGS)
+  end
+
+  private def take_lock(root : Int64) : FileIO | DocsStoreError
+    fd = store_openat(root, ".lock", LOCK_FLAGS, 0o600)
+    return DocsStoreError.new("cannot open store lock") if fd < 0
+    lock = FileIO.new(fd, 4096, ".lock")
+    unless lock.try_flock_exclusive
+      lock.close
+      return DocsStoreError.new("store lock is held")
+    end
+    lock
+  end
+
+  private def parent_directory(root : Int64, path : String, create : Bool) : Int64
+    return -1_i64 unless safe_path?(path)
+    parts = path.split('/')
+    dir = store_openat(root, ".", DIR_FLAGS)
+    return dir if dir < 0
+    i = 0
+    while i < parts.size - 1
+      child = store_openat(dir, parts[i], DIR_FLAGS)
+      if child < 0 && create
+        store_mkdirat(dir, parts[i])
+        child = store_openat(dir, parts[i], DIR_FLAGS)
+      end
+      __iyi_close(dir)
+      return child if child < 0
+      dir = child
+      i = i + 1
+    end
+    dir
+  end
+
+  private def read_at(dir : Int64, name : String, limit : Int32) : String | DocsStoreError
+    fd = store_openat(dir, name, READ_FLAGS)
+    return DocsStoreError.new("cannot open #{name}") if fd < 0
+    io = FileIO.new(fd, 4096, name)
+    defer io.close
+    bytes = io.read_bytes(limit + 1)
+    return DocsStoreError.new("cannot read #{name}") if io.read_error
+    return DocsStoreError.new("#{name} exceeds the size limit") if bytes.bytesize > limit
+    bytes
+  end
+
+  private def read_relative(root : Int64, path : String, limit : Int32) : String | DocsStoreError
+    return DocsStoreError.new("unsafe path") unless safe_path?(path)
+    dir = parent_directory(root, path, false)
+    return DocsStoreError.new("cannot open parent of #{path}") if dir < 0
+    defer __iyi_close(dir)
+    read_at(dir, path.split('/').last, limit)
+  end
+
+  private def stage(dir : Int64, bytes : String) : String | DocsStoreError
+    attempt = 0
+    while attempt < 2147483647
+      name = ".docs-tmp-#{attempt}"
+      fd = store_openat(dir, name, TEMP_FLAGS, 0o600)
+      if fd >= 0
+        io = FileIO.new(fd, 4096, name)
+        failure = io.write?(bytes)
+        closing = io.close?
+        if failure || closing
+          store_unlinkat(dir, name)
+          return DocsStoreError.new("cannot write staged file")
+        end
+        return name
+      end
+      return DocsStoreError.new("cannot create staged file") unless fd == -17_i64
+      attempt = attempt + 1
+    end
+    DocsStoreError.new("cannot create staged file")
+  end
+
+  private def write_once(root : Int64, path : String, bytes : String) : Nil | DocsStoreError
+    dir = parent_directory(root, path, true)
+    return DocsStoreError.new("cannot open parent of #{path}") if dir < 0
+    defer __iyi_close(dir)
+    name = path.split('/').last
+    previous = read_at(dir, name, MAX_OBJECT_BYTES)
+    if previous.is_a?(String)
+      return nil if previous == bytes
+      return DocsStoreError.new("immutable path already has different bytes: #{path}")
+    end
+    staged = stage(dir, bytes)
+    return staged if staged.is_a?(DocsStoreError)
+    defer store_unlinkat(dir, staged)
+    return nil if store_linkat(dir, staged, name)
+    # A concurrently created destination may be identical. Never replace it.
+    previous = read_at(dir, name, MAX_OBJECT_BYTES)
+    return nil if previous.is_a?(String) && previous == bytes
+    DocsStoreError.new("cannot install immutable path: #{path}")
+  end
+
+  private def replace_current(root : Int64, contents : String) : Nil | DocsStoreError
+    staged = stage(root, contents)
+    return staged if staged.is_a?(DocsStoreError)
+    defer store_unlinkat(root, staged)
+    return DocsStoreError.new("cannot replace current") unless store_renameat(root, staged, "current")
+    nil
+  end
+
+  private def index_path?(path : String) : Bool
+    return false unless safe_path?(path)
+    parts = path.split('/')
+    return false unless parts.size == 2 && parts[0] == "index" && parts[1].ends_with?(".json")
+    generation = parts[1][0, parts[1].bytesize - 5]
+    safe_segment?(generation)
+  end
+
+  private def build_path?(path : String) : Bool
+    return false unless safe_path?(path) && path.starts_with?("builds/") && path.ends_with?(".json")
+    parts = path.split('/')
+    return false if parts.size < 5
+    marker = -1
+    i = 0
+    parts.each do |part|
+      if part == "@v"
+        return false if marker >= 0
+        marker = i
+      end
+      i = i + 1
+    end
+    return false if parts[parts.size - 1] == ".json"
+    return marker == 2 && parts.size >= 5 if parts[1] == "std"
+    marker >= 2 && parts.size == marker + 4
+  end
+ 
+  private def export_has_module?(export : Any, name : String, raw_name : String) : Bool
+    modules = array_field(export, "modules")
+    return false unless modules
+    modules.each do |entry|
+      module_name = text_field(entry, "module")
+      return true if module_name == name || module_name == raw_name
+    end
+    false
+  end
+
+  private def export_path?(path : String, digest : String) : Bool
+    path == "exports/sha256/" + digest + ".json"
+  end
+
+  private def validate_index(root : Int64, json : String) : DocsSnapshot | DocsStoreError
+    document = JSON.parse?(json)
+    return DocsStoreError.new("invalid index JSON") unless document && document.as_h?
+    schema = document["schema"]?
+    return DocsStoreError.new("unsupported index schema") unless schema && schema.as_i64? == 1_i64
+    generation = text_field(document, "generation")
+    return DocsStoreError.new("invalid index generation") unless generation && safe_segment?(generation)
+    return DocsStoreError.new("invalid generated_at") unless nonempty_field?(document, "generated_at")
+    compiler = object_field(document, "compiler")
+    catalog = object_field(document, "catalog")
+    modules = array_field(document, "modules")
+    standard = object_field(document, "std")
+    objects = array_field(document, "objects")
+    return DocsStoreError.new("invalid index fields") unless compiler && catalog && modules && standard && objects
+    version = text_field(compiler, "version")
+    compiler_hash = text_field(compiler, "sha256")
+    return DocsStoreError.new("invalid compiler metadata") unless version && safe_segment?(version) && compiler_hash && hex_digest?(compiler_hash) && nonempty_field?(compiler, "target")
+    return DocsStoreError.new("invalid catalog source") unless nonempty_field?(catalog, "source")
+    return DocsStoreError.new("standard compiler mismatch") unless text_field(standard, "compiler") == version
+    std_modules = array_field(standard, "modules")
+    std_exports = object_field(standard, "exports")
+    return DocsStoreError.new("invalid standard library index") unless std_modules && std_exports
+
+    paths = {} of String => Bool
+    sizes = {} of String => Int64
+    exports = {} of String => Any
+    records = {} of String => Any
+    objects.each do |object|
+      path = text_field(object, "path")
+      digest = text_field(object, "sha256")
+      byte_value = object["bytes"]?
+      size = byte_value ? byte_value.as_i64? : nil
+      return DocsStoreError.new("invalid object metadata") unless path && digest && size && size >= 0_i64 && size <= MAX_OBJECT_BYTES && hex_digest?(digest)
+      return DocsStoreError.new("unsafe object path") unless safe_path?(path) && (export_path?(path, digest) || build_path?(path))
+      return DocsStoreError.new("duplicate object path") if paths.has_key?(path)
+      raw = read_relative(root, path, MAX_OBJECT_BYTES)
+      return raw if raw.is_a?(DocsStoreError)
+      return DocsStoreError.new("object size mismatch: #{path}") unless raw.bytesize.to_i64 == size
+      return DocsStoreError.new("object digest mismatch: #{path}") unless SHA256.hexdigest(raw) == digest
+      content = JSON.parse?(raw)
+      return DocsStoreError.new("invalid object JSON: #{path}") unless content && content.as_h?
+      if export_path?(path, digest)
+        return DocsStoreError.new("invalid compiler export: #{path}") unless valid_export?(content)
+        exports[path] = content
+      else
+        records[path] = content
+      end
+      paths[path] = true
+      sizes[path] = size
+    end
+
+    seen_packages = {} of String => Bool
+    modules.each do |package|
+      name = text_field(package, "module")
+      versions = array_field(package, "versions")
+      return DocsStoreError.new("invalid package") unless name && safe_path?(name) && versions && nonempty_field?(package, "repo") && nonempty_field?(package, "name")
+      return DocsStoreError.new("duplicate package") if seen_packages.has_key?(name)
+      seen_packages[name] = true
+      return DocsStoreError.new("invalid description") if text_field(package, "description").nil?
+      latest = package["latest"]?
+      return DocsStoreError.new("invalid latest version") unless latest && (latest.raw.nil? || latest.as_s?)
+      latest_tag = latest.as_s?
+      found_latest = latest_tag.nil?
+      tags = {} of String => Bool
+      versions.each do |release|
+        tag = text_field(release, "tag")
+        commit = text_field(release, "commit")
+        docs = object_field(release, "docs")
+        install = object_field(release, "install")
+        imports = array_field(release, "imports")
+        record = text_field(release, "record")
+        return DocsStoreError.new("invalid version") unless tag && safe_segment?(tag) && commit && safe_segment?(commit) && nonempty_field?(release, "date") && docs && install && imports && record
+        return DocsStoreError.new("duplicate version") if tags.has_key?(tag)
+        tags[tag] = true
+        found_latest = true if latest_tag == tag
+        mod = release["mod"]?
+        return DocsStoreError.new("missing module metadata") unless mod
+        manifest_name = text_field(mod, "module")
+        unless mod.raw.nil?
+          return DocsStoreError.new("invalid module metadata") unless mod.as_h? && manifest_name && safe_path?(manifest_name) && array_field(mod, "require")
+        end
+        expected_record = "builds/" + name + "/@v/" + tag + "/" + version + "/" + commit + ".json"
+        return DocsStoreError.new("missing or invalid build record") unless record == expected_record && paths.has_key?(record)
+        return DocsStoreError.new("invalid imports") unless valid_imports?(imports)
+        get = object_field(install, "get")
+        return DocsStoreError.new("invalid install result") unless get && nonempty_field?(get, "command") && !text_field(install, "alias").nil?
+        ok = get["ok"]?
+        return DocsStoreError.new("invalid install result") if ok.nil? || ok.as_bool?.nil?
+        output = get["out"]?
+        return DocsStoreError.new("invalid install output") if output && output.as_s?.nil?
+        state = text_field(docs, "status")
+        return DocsStoreError.new("invalid documentation state") unless state == "built" || state == "failed" || state == "empty" || state == "pending"
+        kind = docs["kind"]?
+        reason = docs["reason"]?
+        return DocsStoreError.new("invalid documentation kind") if kind && kind.as_s?.nil?
+        return DocsStoreError.new("invalid documentation reason") if reason && reason.as_s?.nil?
+        key = text_field(docs, "exports")
+        if state == "built"
+          return DocsStoreError.new("missing compiler export") unless key && exports.has_key?(key)
+          export = exports[key]
+          return DocsStoreError.new("built version has no manifest module") unless manifest_name
+          return DocsStoreError.new("compiler export package or version mismatch") unless text_field(export, "compiler") == version && text_field(export, "package") == manifest_name
+          declared = docs["bytes"]?
+          if declared
+            count = declared.as_i64?
+            return DocsStoreError.new("export size does not match version") unless count && count == sizes[key]
+          end
+        elsif docs["exports"]?
+          return DocsStoreError.new("non-built version references an export")
+        end
+        stored = records[record]?
+        return DocsStoreError.new("build record does not match index: #{record}") unless stored && stored == release
+      end
+      return DocsStoreError.new("latest version is missing") unless found_latest
+    end
+
+    standard_paths = std_exports.as_h || ({} of String => Any)
+    seen_std = {} of String => Bool
+    std_modules.each do |entry|
+      name = text_field(entry, "module")
+      state = text_field(entry, "status")
+      imports = array_field(entry, "imports")
+      return DocsStoreError.new("invalid standard module") unless name && safe_path?(name) && name.starts_with?("std/") && imports && valid_imports?(imports) && !text_field(entry, "summary").nil?
+      return DocsStoreError.new("duplicate standard module") if seen_std.has_key?(name)
+      seen_std[name] = true
+      std_record = "builds/std/@v/" + version + "/" + name + ".json"
+      return DocsStoreError.new("missing standard build record") unless paths.has_key?(std_record)
+      return DocsStoreError.new("invalid standard documentation state") unless state == "built" || state == "failed" || state == "empty" || state == "pending"
+      reference = standard_paths[name]?
+      key = reference ? reference.as_s? : nil
+      declared = text_field(entry, "exports")
+      return DocsStoreError.new("invalid standard export reference") if entry["exports"]? && declared.nil?
+      if state == "built"
+        return DocsStoreError.new("missing standard export") unless key && exports.has_key?(key)
+        return DocsStoreError.new("standard export reference mismatch") if declared && declared != key
+        export = exports[key]
+        raw_name = name[4, name.bytesize - 4]
+        package = text_field(export, "package")
+        root_package = raw_name.split('/')[0]
+        return DocsStoreError.new("standard export package or version mismatch") unless (package == raw_name || package == root_package || package == "std") && text_field(export, "compiler") == version
+        return DocsStoreError.new("standard export module mismatch") unless export_has_module?(export, name, raw_name)
+      elsif reference || declared
+        return DocsStoreError.new("non-built standard module references an export")
+      end
+      stored = records[std_record]?
+      return DocsStoreError.new("standard build record does not match index: #{std_record}") unless stored && stored == entry
+    end
+    standard_paths.each do |name, _|
+      return DocsStoreError.new("unknown standard export") unless seen_std.has_key?(name)
+    end
+    DocsSnapshot.new(document, Any.new(exports))
+  end
+end
