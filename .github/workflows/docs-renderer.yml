@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/docs-renderer.yml
       - src/docs_renderer.iyi
+      - src/imports.iyi
       - src/markdown.iyi
       - docs_test.iyi
       - docs_wasm_test.iyi
@@ -19,6 +20,7 @@ on:
     paths:
       - .github/workflows/docs-renderer.yml
       - src/docs_renderer.iyi
+      - src/imports.iyi
       - src/markdown.iyi
       - docs_test.iyi
       - docs_wasm_test.iyi

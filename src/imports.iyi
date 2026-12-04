@@ -1,0 +1,103 @@
+module src/imports
+
+import std/json::{Any}
+import std/text
+
+# These helpers describe candidate lines only. A caller must separately record
+# whether the exact line was checked and whether the check succeeded.
+
+def value_string(value : Any?, name : String) : String
+  return "" unless value
+  item = value[name]?
+  item ? (item.as_s? || "") : ""
+end
+
+def value_items(value : Any?, name : String) : Array(Any)
+  return [] of Any unless value
+  item = value[name]?
+  item ? (item.as_a? || [] of Any) : ([] of Any)
+end
+
+pub def root_name(path : String) : String
+  parts = path.split('/')
+  last = parts.last? || ""
+  if parts.size > 3 && last.starts_with?("v") && last.size > 1 && last[1, last.size - 1].chars.all? { |ch| ch >= '0' && ch <= '9' }
+    parts[parts.size - 2]
+  else
+    last
+  end
+end
+
+pub def package_alias(path : String) : String
+  String.build do |buffer|
+    started = false
+    separator = false
+    root_name(path).downcase.chars.each do |ch|
+      if ch >= 'a' && ch <= 'z'
+        buffer << '_' if separator && started
+        buffer << ch
+        started = true
+        separator = false
+      elsif ch >= '0' && ch <= '9'
+        unless started
+          buffer << "pkg"
+          started = true
+        end
+        buffer << ch
+        separator = false
+      else
+        separator = true
+      end
+    end
+    buffer << "pkg" unless started
+  end
+end
+
+pub def get_line(package : String, version : String, alias_name : String = "") : String
+  name = alias_name.empty? ? package_alias(package) : alias_name
+  "iyi get #{package}#{version.empty? ? "" : "@#{version}"} --as #{name}"
+end
+
+pub def import_path(package : String, name : String, alias_name : String = "") : String
+  return name if package == "std"
+  prefix = alias_name.empty? ? package_alias(package) : alias_name
+  name == root_name(package) ? prefix : "#{prefix}/#{name}"
+end
+
+pub def selectable(mod : Any) : Array(String)
+  api = mod["api"]? || mod
+  names = [] of String
+  value_items(api, "types").each do |entry|
+    name = value_string(entry, "name")
+    names << name if value_string(entry, "visibility") == "pub" && !name.empty? && !names.includes?(name)
+  end
+  ["functions", "macros"].each do |kind|
+    value_items(api, kind).each do |entry|
+      visibility = value_string(entry, "visibility")
+      name = value_string(entry, "name")
+      names << name if (visibility.empty? || visibility == "pub") && !name.empty? && !name.ends_with?("=") && !names.includes?(name)
+    end
+  end
+  names
+end
+
+pub def import_line(package : String, mod : Any, type_name : String = "", alias_name : String = "") : String
+  name = value_string(mod, "module")
+  name = "std/" + name if package == "std" && !name.starts_with?("std/")
+  path = import_path(package, name, alias_name)
+  names = selectable(mod)
+  unless type_name.empty?
+    return names.includes?(type_name) ? "import #{path}::{#{type_name}}" : "import #{path}"
+  end
+  return "import #{path}" if names.empty?
+  return "import #{path}::*" if names.size > 8
+  "import #{path}::{#{names.join(", ")}}"
+end
+
+# Prefer a real root; a package can export only submodules, in which case an
+# actual exported submodule is a useful example rather than an assumed root.
+pub def example_module(package : String, exp : Any) : Any?
+  modules = value_items(exp, "modules")
+  root = root_name(package)
+  modules.find { |mod| name = value_string(mod, "module"); name == root || name == package } || modules.first?
+end

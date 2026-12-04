@@ -3,6 +3,7 @@ module docs_test
 import std/file::{File}
 import std/json::{JSON}
 import src/docs_renderer::{DocsRenderer}
+import src/imports::{package_alias, get_line, import_path}
 
 bundle = JSON.parse(File.read("spec/fixtures/docs/bundle.json"))
 renderer = DocsRenderer.new(bundle["catalog"], bundle["exports"])
@@ -86,4 +87,159 @@ assert raw_page.body.includes?("def as_bool")
 assert raw_renderer.page("/std/json/Lexer").status == 404
 raw_json = raw_renderer.page("/std/json/Any/-/exports.json")
 assert JSON.parse(raw_json.body)["modules"][0]["api"]["types"][0]["name"].as_s == "Any"
-puts "docs renderer: real exports, twins, failed builds, missing pages and unsafe content passed"
+checked_catalog = JSON.parse(%({
+  "modules":[
+    {"module":"github.com/example/demo","latest":"v1.0.0","versions":[
+      {"tag":"v2.0.0-rc.1","docs":{"status":"built","exports":"pre"},"install":{"alias":"demo","get":{"ok":true}},"imports":[{"kind":"module","module":"demo","line":"import demo::{Wrong}","ok":true}]},
+      {"tag":"v1.0.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"demo","get":{"command":"iyi get github.com/example/demo@v1.0.0 --as demo","ok":true}},"imports":[
+        {"kind":"module","module":"demo","line":"import demo::{Thing}","ok":true},
+        {"kind":"module","module":"demo/extra","line":"import demo/demo/extra::{Extra}","ok":true},
+        {"kind":"module","module":"demo/extra","line":"import demo/demo/extra::{Extra}","ok":false,"error":"compiler refused <Extra>"}
+      ]},
+      {"tag":"v0.9.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"demo","get":{"command":"iyi get github.com/example/demo@v0.9.0 --as demo","ok":false,"out":"fetch refused"}}},
+      {"tag":"v0.8.0","docs":{"status":"empty"}},
+      {"tag":"v0.7.0","docs":{"status":"pending"}},
+      {"tag":"v0.6.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"d","get":{"command":"iyi get github.com/example/demo@v0.6.0 --as d","ok":true}},"imports":[{"kind":"module","module":"demo","line":"import d::{Thing}","ok":true}]},
+      {"tag":"v0.5.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"demo","get":{"command":"iyi get github.com/example/demo@v0.5.0 --as demo"}},"imports":[{"kind":"module","module":"demo","line":"import demo::{Thing}"}]}
+    ]},
+    {"module":"github.com/example/explicit","latest":"v0.1.0","versions":[
+      {"tag":"v1.0.0","docs":{"status":"built","exports":"newer"}},
+      {"tag":"v0.1.0","docs":{"status":"built","exports":"older"}}
+    ]},
+    {"module":"github.com/example/fallback","versions":[
+      {"tag":"v3.0.0-rc.1","docs":{"status":"built","exports":"fallback-pre"}},
+      {"tag":"v1.1.0","docs":{"status":"built","exports":"fallback-old"}},
+      {"tag":"v1.2.0","docs":{"status":"built","exports":"fallback-stable"}}
+    ]},
+    {"module":"github.com/example/candidate","versions":[
+      {"tag":"v2.0.0-alpha.2","docs":{"status":"built","exports":"candidate-alpha"}},
+      {"tag":"v2.0.0-rc.1","docs":{"status":"built","exports":"candidate-rc"}}
+    ]},
+    {"module":"github.com/example/utility","latest":"v1.0.0","versions":[
+      {"tag":"v1.0.0","docs":{"status":"built","exports":"noroot"}}
+    ]}
+  ],
+  "std":{"modules":[
+    {"module":"std/json","status":"built","exports":"json","imports":[{"kind":"type","module":"std/json","line":"import std/json::{Any}","ok":true}]},
+    {"module":"std/empty","status":"empty","exports":"stale"},
+    {"module":"std/pending","status":"pending"},
+    {"module":"std/failed","status":"failed","reason":"compiler refused module"}
+  ],"exports":{"std/json":"json","std/empty":"stale"}}
+}))
+checked_exports = JSON.parse(%({
+  "stable":{"package":"github.com/example/demo","compiler":"0.22.0","modules":[
+    {"module":"demo/extra","api":{"types":[{"name":"Extra","visibility":"pub"}]}},
+    {"module":"demo","api":{"types":[{"name":"Thing","visibility":"pub"}]}}
+  ]},
+  "pre":{"package":"github.com/example/demo","compiler":"0.22.0","modules":[{"module":"demo","types":[{"name":"Pre","visibility":"pub"}]}]},
+  "newer":{"package":"github.com/example/explicit","modules":[{"module":"explicit","types":[{"name":"Newer","visibility":"pub"}]}]},
+  "older":{"package":"github.com/example/explicit","modules":[{"module":"explicit","types":[{"name":"Older","visibility":"pub"}]}]},
+  "fallback-pre":{"package":"github.com/example/fallback","modules":[{"module":"fallback","types":[{"name":"Newer","visibility":"pub"}]}]},
+  "fallback-old":{"package":"github.com/example/fallback","modules":[{"module":"fallback","types":[{"name":"Older","visibility":"pub"}]}]},
+  "fallback-stable":{"package":"github.com/example/fallback","modules":[{"module":"fallback","types":[{"name":"Thing","visibility":"pub"}]}]},
+  "candidate-alpha":{"package":"github.com/example/candidate","modules":[{"module":"candidate","types":[{"name":"Alpha","visibility":"pub"}]}]},
+  "candidate-rc":{"package":"github.com/example/candidate","modules":[{"module":"candidate","types":[{"name":"Candidate","visibility":"pub"}]}]},
+  "noroot":{"package":"github.com/example/utility","modules":[{"module":"utility/tree","types":[{"name":"Tree","visibility":"pub"}]}]},
+  "json":{"package":"std","compiler":"0.22.0","modules":[{"module":"json","api":{"types":[{"name":"Any","visibility":"pub"}]}},{"module":"empty","types":[{"name":"Stale","visibility":"pub"}]}]},
+  "stale":{"package":"std","modules":[{"module":"empty","types":[{"name":"Stale","visibility":"pub"}]}]}
+}))
+checked = DocsRenderer.new(checked_catalog, checked_exports)
+latest = checked.page("/github.com/example/demo")
+assert latest.body.includes?("github.com/example/demo@v1.0.0")
+assert latest.body.includes?("Add it to iyi.mod: Check passed")
+assert latest.body.includes?("Import: Check passed")
+assert latest.body.includes?("import demo::{Thing}")
+assert !latest.body.includes?("import demo/demo/extra::{Extra}")
+assert checked.page("/github.com/example/demo/demo/Thing").body.includes?("Import: Check passed")
+failed_import = checked.page("/github.com/example/demo/demo/extra")
+assert failed_import.body.includes?("Import: Check failed")
+assert failed_import.body.includes?("compiler refused &lt;Extra&gt;")
+assert checked.page("/github.com/example/demo/demo/extra/-/index.md").body.includes?("Import (Check failed)")
+failed_get = checked.page("/github.com/example/demo@v0.9.0")
+assert failed_get.body.includes?("Add it to iyi.mod: Check failed")
+assert failed_get.body.includes?("fetch refused")
+unchecked = checked.page("/github.com/example/demo@v2.0.0-rc.1")
+assert unchecked.body.includes?("Add it to iyi.mod: Not checked")
+assert unchecked.body.includes?("Import: Not checked")
+assert !unchecked.body.includes?("Check passed")
+assert checked.page("/github.com/example/demo@v2.0.0-rc.1/-/index.md").body.includes?("Import (Not checked)")
+alias_page = checked.page("/github.com/example/demo@v0.6.0")
+assert alias_page.body.includes?("iyi get github.com/example/demo@v0.6.0 --as d")
+assert alias_page.body.includes?("import d::{Thing}")
+assert alias_page.body.includes?("Import: Check passed")
+missing_result = checked.page("/github.com/example/demo@v0.5.0")
+assert missing_result.body.includes?("Add it to iyi.mod: Not checked")
+assert missing_result.body.includes?("Import: Not checked")
+assert checked.page("/github.com/example/explicit").body.includes?("Older")
+assert !checked.page("/github.com/example/explicit").body.includes?("Newer")
+assert checked.page("/github.com/example/fallback").body.includes?("Thing")
+assert !checked.page("/github.com/example/fallback").body.includes?("Newer")
+assert checked.page("/github.com/example/candidate").body.includes?("Candidate")
+assert !checked.page("/github.com/example/candidate").body.includes?("Alpha")
+assert checked.page("/search", "Thing").body.includes?("/github.com/example/demo/demo/Thing")
+assert !checked.page("/search", "Pre").body.includes?("/github.com/example/demo/demo/Pre")
+assert checked.page("/github.com/example/demo@v0.8.0").body.includes?("No documentation in this version")
+assert !checked.page("/github.com/example/demo@v0.8.0").body.includes?("import ")
+assert checked.page("/github.com/example/demo@v0.7.0").status == 503
+assert checked.page("/github.com/example/demo@v0.7.0").body.includes?("Documentation is pending")
+assert checked.page("/std/json/Any").body.includes?("Import: Check passed")
+empty_std = checked.page("/std/empty")
+assert empty_std.status == 200
+assert empty_std.body.includes?("No documentation in this module")
+assert !empty_std.body.includes?("import ")
+assert !checked.page("/search", "Stale").body.includes?("std/empty/Stale")
+assert checked.page("/std/pending").status == 503
+assert checked.page("/std/failed").body.includes?("compiler refused module")
+no_root = checked.page("/github.com/example/utility")
+assert no_root.body.includes?("Example import: Not checked")
+assert no_root.body.includes?("import utility/utility/tree::{Tree}")
+assert !no_root.body.includes?("import utility::{Tree}")
+assert checked.page("/github.com/example/utility/-/index.md").body.includes?("Example import (Not checked)")
+numbered_package = "github.com/example/3d"
+assert package_alias(numbered_package) == "pkg3d"
+assert package_alias(numbered_package + "/v2") == "pkg3d"
+assert package_alias("github.com/example/foo--bar") == "foo_bar"
+assert package_alias("github.com/example/_3d_") == "pkg3d"
+assert package_alias("github.com/example/foo-2") == "foo2"
+assert package_alias("github.com/example/---") == "pkg"
+assert get_line(numbered_package, "v1.0.0") == "iyi get github.com/example/3d@v1.0.0 --as pkg3d"
+assert import_path(numbered_package, "scene") == "pkg3d/scene"
+numbered_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/3d","latest":"v1.0.0","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]}],"std":{"modules":[],"exports":{}}}))
+numbered_exports = JSON.parse(%({"x":{"package":"github.com/example/3d","modules":[{"module":"scene","types":[{"name":"Scene","visibility":"pub"}]}]}}))
+numbered_page = DocsRenderer.new(numbered_catalog, numbered_exports).page("/github.com/example/3d")
+assert numbered_page.body.includes?("iyi get github.com/example/3d@v1.0.0 --as pkg3d")
+assert numbered_page.body.includes?("import pkg3d/scene::{Scene}")
+assert numbered_page.body.includes?("Example import: Not checked")
+shared_std_catalog = JSON.parse(%({
+  "modules":[],
+  "std":{"modules":[
+    {"module":"std/json","status":"built","exports":"shared"},
+    {"module":"std/math","status":"built","exports":"shared"},
+    {"module":"std/empty","status":"empty","exports":"shared"}
+  ],"exports":{"std/json":"shared","std/math":"shared","std/empty":"shared"}}
+}))
+shared_std_exports = JSON.parse(%({"shared":{"package":"std","compiler":"0.22.0","modules":[
+  {"module":"json","types":[{"name":"JsonMarker","visibility":"pub"}]},
+  {"module":"math","types":[{"name":"MathMarker","visibility":"pub"}]},
+  {"module":"empty","types":[{"name":"EmptyMarker","visibility":"pub"}]},
+  {"module":"json/rogue","types":[{"name":"RogueMarker","visibility":"pub"}]}
+]}}))
+shared_std = DocsRenderer.new(shared_std_catalog, shared_std_exports)
+json_std_page = shared_std.page("/std/json")
+assert json_std_page.body.includes?("JsonMarker")
+assert !json_std_page.body.includes?("std/math")
+assert !json_std_page.body.includes?("MathMarker")
+assert !json_std_page.body.includes?("RogueMarker")
+math_std_page = shared_std.page("/std/math")
+assert math_std_page.body.includes?("MathMarker")
+assert !math_std_page.body.includes?("std/json")
+assert !math_std_page.body.includes?("JsonMarker")
+shared_search = shared_std.page("/search", "Marker").body
+assert shared_search.split("/std/json/JsonMarker").size == 2
+assert shared_search.split("/std/math/MathMarker").size == 2
+assert !shared_search.includes?("EmptyMarker")
+assert !shared_search.includes?("RogueMarker")
+assert shared_std.page("/std/json/rogue/RogueMarker").status == 404
+shared_json = shared_std.page("/std/json/-/exports.json")
+assert JSON.parse(shared_json.body)["modules"].as_a.size == 4
+puts "docs renderer: exports, recorded checks, release selection and build states passed"
