@@ -1,0 +1,58 @@
+import importlib.util
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location("docs_discover", Path(__file__).with_name("docs_discover.py"))
+discover = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(discover)
+
+
+def row(char, tag):
+    return char * 40 + "\trefs/tags/" + tag + "\n"
+
+
+class DiscoveryTest(unittest.TestCase):
+    def test_stable_precedes_newer_prerelease_and_major_versions_are_scoped(self):
+        refs = (row("a", "v1.10.0-rc.1") + row("b", "v1.9.0") + row("c", "v0.9.0") +
+                row("d", "v2.1.0") + row("e", "v1.09.0") + row("f", "unrelated"))
+        entries = discover.refs_from_output(refs, "github.com/owner/package")
+        self.assertEqual([entry["tag"] for entry in entries], ["v1.9.0", "v0.9.0", "v1.10.0-rc.1"])
+        self.assertTrue(all(entry["docs"]["status"] == "pending" for entry in entries))
+        entries = discover.refs_from_output(refs, "github.com/owner/package/v2")
+        self.assertEqual([entry["tag"] for entry in entries], ["v2.1.0"])
+
+    def test_annotated_tag_uses_peeled_object(self):
+        refs = row("a", "v1.0.0") + row("b", "v1.0.0^{}")
+        self.assertEqual(discover.refs_from_output(refs, "github.com/o/p")[0]["object"], "b" * 40)
+        with self.assertRaisesRegex(ValueError, "without its tag"):
+            discover.refs_from_output(row("b", "v1.0.0^{}"), "github.com/o/p")
+
+    def test_versions_reject_invalid_numeric_prereleases(self):
+        self.assertIsNone(discover.parse_version("v1.0.0-rc.01"))
+        self.assertIsNotNone(discover.parse_version("v1.0.0-rc.1+build.2"))
+        self.assertIsNone(discover.parse_version("v2147483648.0.0"))
+
+    def test_invalid_path_and_malformed_refs_are_failures(self):
+        for path in ("github.com/Owner/pkg", "github.com/o/../x", "github.com/o/p/--help", "other/o/p"):
+            with self.assertRaises(ValueError):
+                discover.parse_module(path)
+        with self.assertRaises(ValueError):
+            discover.refs_from_output("invalid\trefs/tags/v1.0.0\n", "github.com/o/p")
+
+    def test_failed_lookup_is_recorded_not_empty_success(self):
+        catalog = {"packages": [{"distribution": "GitHub", "module": "github.com/o/good"},
+                                {"distribution": "GitHub", "module": "github.com/o/bad"},
+                                {"distribution": "Standard library", "module": "std/json"}]}
+        def fetch(module):
+            if module.endswith("bad"):
+                raise RuntimeError("unreachable")
+            return discover.refs_from_output(row("a", "v1.0.0"), module)
+        plan, failed = discover.make_plan(catalog, fetch)
+        self.assertTrue(failed)
+        self.assertEqual(len(plan["modules"]), 2)
+        self.assertEqual(plan["modules"][0]["latest"], "v1.0.0")
+        self.assertEqual(plan["modules"][1]["discovery"], {"status": "failed", "reason": "unreachable"})
+
+
+if __name__ == "__main__":
+    unittest.main()
