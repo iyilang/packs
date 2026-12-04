@@ -10,15 +10,6 @@ import std/time::{Time}
 # github.com/OWNER/REPO/vN for major version N, as `iyi get` requires; its
 # versions are its vMAJOR.MINOR.PATCH tags of that major version.
 
-# GitHub topics that put a module in a category, in the order the categories
-# are tried. A module without any of them is in "other".
-CATEGORY_TOPICS = [
-  {"web", ["http", "https", "web", "websocket", "websockets", "server", "client", "network", "networking", "socket", "api", "rest", "router", "framework", "web-framework"]},
-  {"data", ["json", "yaml", "toml", "csv", "xml", "serialization", "database", "db", "sql", "sqlite", "postgres", "postgresql", "mysql", "redis", "orm", "msgpack", "protobuf"]},
-  {"text", ["template", "templates", "templating", "template-engine", "template-language", "html", "markdown", "text", "string", "strings", "i18n", "formatting", "slim", "parser"]},
-  {"system", ["cli", "command-line", "terminal", "shell", "process", "filesystem", "file", "files", "logging", "log", "testing", "test", "build", "tool", "tooling", "devtools"]},
-  {"utilities", ["time", "date", "uuid", "random", "crypto", "cryptography", "hash", "math", "utility", "utilities", "util", "collections"]},
-]
 
 # The `module` path an iyi.mod declares, or nil.
 pub def module_path(text : String) : String?
@@ -52,13 +43,23 @@ pub def major_version(path : String) : Int32?
   major && major >= 2 ? major : nil
 end
 
-# Whether *text* names the module at github.com/*repo*, as `iyi get` requires:
-# the repository's path, or that path with a `/vN` suffix for major version N.
-pub def gettable?(text : String, repo : String) : Bool
+# The exact path from iyi.mod when it names this repository. GitHub ignores
+# case when resolving the repository, but iyi module paths preserve it.
+pub def gettable_path(text : String, repo : String) : String?
   path = module_path(text)
-  return false unless path
-  path = path[0, path.rindex('/') || path.size] if major_version(path)
-  path.downcase == "github.com/#{repo}".downcase
+  return nil unless path
+  base = major_version(path) ? path[0, path.rindex('/') || path.size] : path
+  base.downcase == "github.com/#{repo}".downcase ? path : nil
+end
+
+pub def gettable?(text : String, repo : String) : Bool
+  !gettable_path(text, repo).nil?
+end
+
+pub def module_install(text : String, repo : String) : {String, String}?
+  path = gettable_path(text, repo)
+  return nil unless path
+  {path, "iyi get #{path}"}
 end
 
 # The highest vMAJOR.MINOR.PATCH among *tags* that belongs to a module of
@@ -80,13 +81,6 @@ pub def latest_version(tags : Array(String), major : Int32?) : String?
   best
 end
 
-pub def category_for(topics : Array(String)) : String
-  CATEGORY_TOPICS.each do |entry|
-    return entry[0] if topics.any? { |topic| entry[1].includes?(topic.downcase) }
-  end
-  "other"
-end
-
 # How many of *records* require each module path.
 pub def dependents(records : Array(Hash(String, String))) : Hash(String, Int32)
   counts = {} of String => Int32
@@ -98,15 +92,20 @@ pub def dependents(records : Array(Hash(String, String))) : Hash(String, Int32)
   counts
 end
 
-# A module's slug: its repository's name, or OWNER-NAME when another
-# module shares the name or a standard module has it; anything but letters,
-# digits, `_` and `-` becomes `-`.
-pub def module_slug(record : Hash(String, String), names : Array(String), std_slugs : Array(String)) : String
-  slug = record["name"].downcase
-  if std_slugs.includes?(slug) || names.count { |other| other == slug } > 1
-    slug = record["repo"].downcase.sub("/", "-")
+# Use the repository name unless it is already taken; preserve every existing
+# address even when the owner-prefixed fallback is taken too.
+pub def module_slug(record : Hash(String, String), names : Array(String), reserved : Array(String)) : String
+  name = record["name"].downcase.chars.map { |c| c.ascii_alphanumeric? || c == '_' || c == '-' ? c.to_s : "-" }.join("")
+  if reserved.includes?(name) || names.count { |other| other == record["name"].downcase } > 1
+    name = record["repo"].downcase.sub("/", "-").chars.map { |c| c.ascii_alphanumeric? || c == '_' || c == '-' ? c.to_s : "-" }.join("")
   end
-  slug.chars.map { |c| c.ascii_alphanumeric? || c == '_' || c == '-' ? c.to_s : "-" }.join("")
+  base = name
+  suffix = 2
+  while reserved.includes?(name)
+    name = "#{base}-#{suffix}"
+    suffix += 1
+  end
+  name
 end
 
 # *records* with one record per repository, the first: a renamed repository

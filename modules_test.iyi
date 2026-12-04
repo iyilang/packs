@@ -10,6 +10,12 @@ assert module_path(manifest) == "github.com/Owner/Lib"
 assert module_path("# none\n").nil?
 assert requirements(manifest) == ["github.com/a/b", "github.com/c/d"]
 assert gettable?(manifest, "owner/lib")
+assert gettable_path(manifest, "oWneR/lIB") == "github.com/Owner/Lib"
+assert gettable_path("module github.com/oWnEr/Lib/v2\n", "OWNER/lib") == "github.com/oWnEr/Lib/v2"
+assert gettable_path(manifest, "fork/lib").nil?
+assert module_install(manifest, "owner/lib") == {"github.com/Owner/Lib", "iyi get github.com/Owner/Lib"}
+assert module_install("module github.com/oWnEr/Lib/v2\n", "OWNER/lib") == {"github.com/oWnEr/Lib/v2", "iyi get github.com/oWnEr/Lib/v2"}
+assert module_install(manifest, "owner/other").nil?
 assert !gettable?(manifest, "fork/lib")
 assert !gettable?("module iyipacks\n", "x/iyipacks")
 
@@ -38,10 +44,6 @@ assert latest_version(["v0.2.2", "v0.10.0"], nil) == "v0.10.0"
 assert latest_version(["v1.0.0", "v1.0.0-beta"], nil) == "v1.0.0"
 assert latest_version(["main"], nil).nil?
 
-assert category_for(["iyi", "JSON"]) == "data"
-assert category_for(["cli", "http"]) == "web"
-assert category_for(["iyi"]) == "other"
-
 uses = dependents([{"requires" => "github.com/a/b github.com/c/d"}, {"requires" => "github.com/A/B"}, {"requires" => ""}])
 assert uses["github.com/a/b"] == 2
 assert uses["github.com/c/d"] == 1
@@ -51,6 +53,7 @@ assert uses.size == 2
 records = [{"name" => "Lib.cr", "repo" => "Owner/Lib.cr"}, {"name" => "json", "repo" => "a/json"}, {"name" => "x", "repo" => "a/x"}, {"name" => "X", "repo" => "b/X"}]
 names = records.map { |record| record["name"].downcase }
 assert records.map { |record| module_slug(record, names, ["json"]) } == ["lib-cr", "a-json", "a-x", "b-x"]
+assert module_slug({"name" => "Lib.cr", "repo" => "Owner/Lib.cr"}, ["lib.cr"], ["lib-cr", "owner-lib-cr", "owner-lib-cr-2"]) == "owner-lib-cr-3"
 
 # A renamed repository found under its old name and its new one is one
 # module, not two rows that the catalog's unique repo refuses.

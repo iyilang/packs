@@ -1,41 +1,93 @@
-# The site, served in-process from a scratch catalog: the migrations, two
-# imported modules, one override that corrects a module and one that hides
-# another. Run from the project directory with `iyi test`.
+# The site, served in-process from a scratch catalog and its migrations.
 module site_test
 
 import std/dir::{Dir}
 import std/file::{File}
 import std/json::{JSON}
+import db/db/core::{Database}
 import db/db/errors::{DBError}
 import web/iyi_web/router::{RouteHandler}
 import web/iyi_web/harness::*
 import src/storage::{open_database}
 import src/site::{site_routes}
 
+# Apply this migration's statements individually, as the SQLite driver executes
+# one statement at a time.
+def apply_sql(db : Database, sql : String) : Nil | DBError
+  statement = ""
+  sql.each_line do |line|
+    next if line.strip.starts_with?("--")
+    statement += line + "\n"
+    if line.strip.ends_with?(";")
+      result = db.exec(statement)
+      return result if result.is_a?(DBError)
+      statement = ""
+    end
+  end
+  nil
+end
+
 Dir.mkdir_p(".cache")
+insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, dependents, pushed, version, requires, topics) " +
+         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GitHub', ?, ?, ?, ?, ?, ?)"
+
+# Upgrade a catalog with existing community records, then reverse the
+# migration. Neither direction deletes the records or alters their old data.
+UPGRADE_PATH = ".cache/site_upgrade_test.db"
+File.delete(UPGRADE_PATH) if File.exists?(UPGRADE_PATH)
+old = open_database("sqlite3:./" + UPGRADE_PATH + "?foreign_keys=on").or_panic
+migration = File.read("db/migrations/20261203090000_community_topics.sql").split("-- +miyrate Down", 2)
+assert apply_sql(old, migration[1]).nil?
+old.exec(insert, "legacy", "Legacy", "github.com/OWNER/Legacy", "owner/legacy", "web", "kept", "https://github.com/owner/legacy",
+  "iyi get github.com/OWNER/Legacy", 1_i64, 0_i64, "", "", "", "iyi json zebra").or_panic
+old.exec(insert, "generic", "Generic", "github.com/owner/generic", "owner/generic", "data", "generic", "https://github.com/owner/generic",
+  "iyi get github.com/owner/generic", 0_i64, 0_i64, "", "", "", "iyi").or_panic
+old.exec("INSERT INTO overrides (repo, category, description) VALUES ('owner/legacy', 'web', 'kept override')").or_panic
+assert apply_sql(old, migration[0]).nil?
+assert old.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
+assert old.query_one("SELECT count(*) FROM packages WHERE slug = 'legacy' AND description = 'kept'", as: Int64).or_panic == 1
+assert old.query_one("SELECT count(*) FROM listed WHERE distribution = 'Standard library'", as: Int64).or_panic == 0
+assert old.query_one("SELECT category FROM listed WHERE slug = 'legacy'", as: String).or_panic == "json"
+assert old.query_one("SELECT description FROM listed WHERE slug = 'legacy'", as: String).or_panic == "kept override"
+assert old.query_one("SELECT usage FROM listed WHERE slug = 'legacy'", as: String).or_panic == ""
+assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
+assert old.query_one("SELECT module_status FROM listed WHERE slug = 'legacy'", as: String).or_panic == "unverified"
+assert old.query_one("SELECT count(*) FROM package_topics WHERE slug = 'legacy'", as: Int64).or_panic == 2
+assert old.query_one("SELECT category FROM listed WHERE slug = 'generic'", as: String).or_panic == "~uncategorized"
+old.exec("UPDATE packages SET manifest_module = 'github.com/Owner/Legacy/v2' WHERE slug = 'legacy'").or_panic
+assert old.query_one("SELECT usage FROM listed WHERE slug = 'legacy'", as: String).or_panic == "iyi get github.com/Owner/Legacy/v2"
+assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/Owner/Legacy/v2"
+assert old.query_one("SELECT module_status FROM listed WHERE slug = 'legacy'", as: String).or_panic == "manifest"
+old.exec("INSERT INTO packages (slug, name, module, repo, category, source, usage, distribution, topics, manifest_module) " +
+         "VALUES ('legacy', 'replaced', 'github.com/OWNER/Legacy', 'OWNER/LEGACY', 'other', 'https://example.invalid', 'changed', 'GitHub', 'iyi newly-tagged', 'github.com/Owner/Legacy/v2') " +
+         "ON CONFLICT(repo) DO UPDATE SET manifest_module=excluded.manifest_module, topics=excluded.topics").or_panic
+assert old.query_one("SELECT description FROM packages WHERE slug = 'legacy'", as: String).or_panic == "kept"
+assert old.query_one("SELECT category FROM listed WHERE slug = 'legacy'", as: String).or_panic == "newly-tagged"
+assert apply_sql(old, migration[1]).nil?
+assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
+assert old.query_one("SELECT count(*) FROM listed WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
+old.close
+File.delete(UPGRADE_PATH)
+
 PATH = ".cache/site_test.db"
 File.delete(PATH) if File.exists?(PATH)
 db = open_database("sqlite3:./" + PATH + "?foreign_keys=on").or_panic
-std_count = db.query_one("SELECT count(*) FROM packages", as: Int64).or_panic
-assert std_count == 43
-
-insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, dependents, pushed, version, requires, topics) " +
-         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GitHub', ?, ?, ?, ?, ?, ?)"
-db.exec(insert, "alpha", "alpha", "github.com/owner/alpha", "owner/alpha", "other", "first <b>bold</b>", "https://github.com/owner/alpha",
-  "iyi get github.com/owner/alpha", 5_i64, 2_i64, "2026-10-01T00:00:00Z", "v1.0.0", "", "zebra").or_panic
+assert db.query_one("SELECT count(*) FROM packages", as: Int64).or_panic == 43
+assert db.query_one("SELECT count(*) FROM listed", as: Int64).or_panic == 0
+db.exec(insert, "alpha", "alpha", "github.com/Owner/Alpha", "owner/alpha", "other", "first <b>bold</b>", "https://github.com/owner/alpha",
+  "iyi get github.com/Owner/Alpha", 5_i64, 2_i64, "2026-10-01T00:00:00Z", "v1.0.0", "", "iyi zebra http json uncategorized").or_panic
 db.exec(insert, "beta", "Beta", "github.com/owner/beta", "owner/beta", "data", "second", "https://github.com/owner/beta",
-  "iyi get github.com/owner/beta", 9_i64, 0_i64, "2026-11-01T00:00:00Z", "", "github.com/owner/alpha", "").or_panic
+  "iyi get github.com/owner/beta", 9_i64, 0_i64, "2026-11-01T00:00:00Z", "", "github.com/Owner/Alpha", "").or_panic
 db.exec(insert, "gone", "gone", "github.com/owner/gone", "owner/gone", "data", "hidden", "https://github.com/owner/gone",
-  "iyi get github.com/owner/gone", 1_i64, 0_i64, "2025-01-01T00:00:00Z", "", "", "").or_panic
+  "iyi get github.com/owner/gone", 1_i64, 0_i64, "2025-01-01T00:00:00Z", "", "", "ghost").or_panic
 db.exec("INSERT INTO overrides (repo, category, description) VALUES ('OWNER/Alpha', 'web', 'Alpha & corrected')").or_panic
 db.exec("INSERT INTO overrides (repo, hidden) VALUES ('owner/gone', 1)").or_panic
-# An override cannot name a category that does not exist.
 assert db.exec("INSERT INTO overrides (repo, category) VALUES ('a/b', 'nowhere')").is_a?(DBError)
-db.exec("UPDATE packages SET readme = ?, readme_base = ? WHERE slug = 'alpha'",
-  "# Alpha\n\nRead the [guide](docs/guide.md).\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))", "https://github.com/owner/alpha/blob/main/").or_panic
+db.exec("UPDATE packages SET manifest_module = ?, readme = ?, readme_base = ? WHERE slug = 'alpha'",
+  "github.com/Owner/Alpha", "# Alpha\n\nRead the [guide](docs/guide.md).\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))", "https://github.com/owner/alpha/blob/main/").or_panic
 
 app = RouteHandler.new(site_routes(db))
-TOTAL = 45
+TOTAL = 2
 
 def get(app : RouteHandler, path : String, query : String = "") : {Int32, String}
   response = dispatch(app, http_request("GET", path, query)).response
@@ -64,37 +116,51 @@ listed = cards(home.body)
 assert listed.size == TOTAL
 assert home.body.includes?("<b>#{TOTAL}</b> packages")
 assert home.body.includes?("#{TOTAL} packages</span>")
-# The module pushed to last first, the standard library after the modules,
-# by name; "Packages first" puts them by name.
-assert listed[0, 2] == ["beta", "alpha"]
-assert (listed.index("base64") || 99) < (listed.index("yaml") || -1)
+# The most recently pushed module comes first; name sort reverses that order.
+assert listed == ["beta", "alpha"]
 assert home.body.includes?("<option value=\"updated\" selected>")
-assert cards(get(app, "/", "sort=packages")[1])[0, 2] == ["alpha", "beta"]
-assert !listed.includes?("gone")
-assert home.body.includes?("Text &amp; markup") && !home.body.includes?("Text & markup")
+assert cards(get(app, "/", "sort=packages")[1]) == ["alpha", "beta"]
+assert !listed.includes?("gone") && !listed.includes?("http")
 assert !home.body.includes?("<b>bold</b>")
 assert home.body.includes?("Alpha &amp; corrected")
-assert occurrences(home.body, "class=\"badge std\"") == 43
+assert occurrences(home.body, "class=\"badge std\"") == 0
 
-# A category: the override moved alpha into web.
-status, web = get(app, "/categories/web")
+# A module belongs to every specific topic, not its stored category override.
+status, topic = get(app, "/categories/http")
 assert status == 200
-web_cards = cards(web)
-assert web_cards.includes?("alpha") && web_cards.includes?("http") && !web_cards.includes?("beta")
-assert web.includes?("<option value=\"web\" selected>")
-assert web.includes?("#{web_cards.size} packages</span>")
-status, by_query = get(app, "/", "category=web")
-assert cards(by_query) == web_cards
-status, cleared = get(app, "/categories/web", "category=")
+topic_cards = cards(topic)
+assert topic_cards == ["alpha"]
+assert topic.includes?("<option value=\"http\" selected>")
+assert topic.includes?("#{topic_cards.size} packages</span>")
+assert topic.includes?("href=\"/categories/http#catalog\">http</a>")
+assert topic.includes?("href=\"/categories/json#catalog\">json</a>")
+assert topic.includes?("href=\"/categories/zebra#catalog\">zebra</a>")
+assert !topic.includes?("href=\"/categories/iyi#catalog\"")
+assert cards(get(app, "/categories/json")[1]) == ["alpha"]
+assert cards(get(app, "/categories/zebra")[1]) == ["alpha"]
+assert cards(get(app, "/categories/uncategorized")[1]) == ["alpha"]
+assert cards(get(app, "/categories/~uncategorized")[1]) == ["beta"]
+assert get(app, "/categories/iyi")[0] == 404
+assert get(app, "/categories/ghost")[0] == 404
+status, by_query = get(app, "/", "category=http")
+assert cards(by_query) == topic_cards
+status, cleared = get(app, "/categories/http", "category=")
 assert cards(cleared).size == TOTAL
 status, unknown = get(app, "/", "category=nowhere&sort=sideways")
 assert cards(unknown) == listed
 assert get(app, "/categories/nowhere")[0] == 404
+old_web = dispatch(app, "GET", "/categories/web").response
+assert old_web.status_code == 302 && old_web.headers["Location"]? == "/#catalog"
+old_other = dispatch(app, "GET", "/categories/other").response
+assert old_other.status_code == 302 && old_other.headers["Location"]? == "/categories/~uncategorized"
+db.exec("UPDATE packages SET topics = 'iyi web' WHERE slug = 'alpha'").or_panic
+assert cards(get(app, "/categories/web")[1]) == ["alpha"]
+db.exec("UPDATE packages SET topics = 'iyi zebra http json uncategorized' WHERE slug = 'alpha'").or_panic
 
 # Search: name, slug, description and topics, ignoring case.
 assert cards(get(app, "/", "q=ALPHA")[1]) == ["alpha"]
 assert cards(get(app, "/", "q=zebra")[1]) == ["alpha"]
-assert cards(get(app, "/", "q=http&category=web")[1]).includes?("http")
+assert cards(get(app, "/", "q=http&category=http")[1]) == ["alpha"]
 status, attack = get(app, "/", "q=%3Cscript%3Ealert(1)%3C%2Fscript%3E")
 assert cards(attack).empty?
 assert attack.includes?("No packages found.")
@@ -112,24 +178,37 @@ by_name = cards(get(app, "/", "sort=name")[1])
 assert by_name.size == TOTAL && cards(get(app, "/", "sort=reverse")[1]) == by_name.reversed
 assert get(app, "/", "sort=stars")[1].includes?("<option value=\"stars\" selected>")
 
-# Package pages.
+# Package pages use the stored manifest path without inventing an import.
 status, alpha = get(app, "/packages/alpha")
 assert status == 200
 assert alpha.includes?("Alpha &amp; corrected") && alpha.includes?("Get started") && alpha.includes?("https://github.com/owner/alpha")
+assert alpha.includes?("<h1>alpha</h1>") && !alpha.includes?("<h1>alpha<span")
+assert alpha.includes?("<pre><code>iyi get github.com/Owner/Alpha</code></pre>")
+assert alpha.includes?("This install command has not been checked by iyipacks.")
+assert !alpha.includes?("import github.com/Owner/Alpha::*")
+assert !alpha.includes?("github.com/Owner/Alpha::*")
 assert alpha.includes?("<dd>2 iyi modules</dd>")
-assert get(app, "/packages/beta")[1].includes?("<li><a href=\"/packages/alpha\"><code>github.com/owner/alpha</code></a></li>")
-assert get(app, "/packages/http")[1].includes?("Included with iyi")
+beta_page = get(app, "/packages/beta")[1]
+assert beta_page.includes?("<li><a href=\"/packages/alpha\"><code>github.com/Owner/Alpha</code></a></li>")
+assert beta_page.includes?("Install command unavailable: no manifest path is recorded.")
+assert !beta_page.includes?("<pre><code>iyi get github.com/owner/beta")
+assert get(app, "/packages/http")[0] == 404
 status, missing = get(app, "/packages/gone")
 assert status == 404 && missing.includes?("Nothing here")
 assert get(app, "/packages/missing")[0] == 404
 assert get(app, "/about")[1].includes?("A good place to start")
 
-# The catalog as JSON.
+# The JSON catalog exposes every real topic and excludes standard modules.
 document = JSON.parse(get(app, "/packages.json")[1])
-assert document["categories"].as_a.size == 6
-assert document["categories"][0]["icon"].as_s == "↗"
+assert document["categories"].as_a.size == 5
+assert document["categories"][0]["slug"].as_s == "http"
 assert document["packages"].as_a.size == TOTAL
 assert document["packages"][0]["description"].as_s == "Alpha & corrected"
+assert document["packages"][0]["module"].as_s == "github.com/Owner/Alpha"
+assert document["packages"][0]["module_status"].as_s == "manifest"
+assert document["packages"][1]["module"].as_s == "github.com/owner/beta"
+assert document["packages"][1]["module_status"].as_s == "unverified"
+assert document["packages"][1]["usage"].as_s == ""
 
 assert get(app, "/health") == {200, "ok"}
 assert dispatch(app, "POST", "/").response.status_code == 405
@@ -156,15 +235,15 @@ assert home_head.includes?("\"@type\":\"WebSite\"")
 assert home_head.includes?("<meta property=\"og:image\" content=\"#{SITE}/og.png\">")
 assert head_of(get(app, "/", "q=http")[1]).includes?("<meta name=\"robots\" content=\"noindex, follow\">")
 assert head_of(get(app, "/", "sort=stars")[1]).includes?("noindex, follow")
-web_head = head_of(get(app, "/categories/web")[1])
-assert web_head.includes?("<link rel=\"canonical\" href=\"#{SITE}/categories/web\">") && !web_head.includes?("noindex")
-assert web_head.includes?("\"@type\":\"BreadcrumbList\"")
-assert head_of(get(app, "/", "category=web")[1]).includes?("<link rel=\"canonical\" href=\"#{SITE}/categories/web\">")
+topic_head = head_of(get(app, "/categories/http")[1])
+assert topic_head.includes?("<link rel=\"canonical\" href=\"#{SITE}/categories/http\">") && !topic_head.includes?("noindex")
+assert topic_head.includes?("\"@type\":\"BreadcrumbList\"")
+assert head_of(get(app, "/", "category=http")[1]).includes?("<link rel=\"canonical\" href=\"#{SITE}/categories/http\">")
 alpha_head = head_of(alpha)
 assert alpha_head.includes?("<title>alpha: Alpha &amp; corrected · iyipacks</title>")
-assert alpha_head.includes?("<meta name=\"description\" content=\"Alpha &amp; corrected. Install with iyi get github.com/owner/alpha. Latest v1.0.0. Used by 1 iyi module.\">")
+assert alpha_head.includes?("<meta name=\"description\" content=\"Alpha &amp; corrected. Install command (not checked): iyi get github.com/Owner/Alpha. Latest v1.0.0. Used by 1 iyi module.\">")
 assert alpha_head.includes?("<link rel=\"canonical\" href=\"#{SITE}/packages/alpha\">")
-assert alpha_head.includes?("\"@type\":\"SoftwareSourceCode\"") && alpha_head.includes?("\"name\":\"Web & networking\"")
+assert alpha_head.includes?("\"@type\":\"SoftwareSourceCode\"") && alpha_head.includes?("\"name\":\"http\"")
 assert !alpha_head.includes?("<b>")
 assert head_of(missing).includes?("noindex") && !head_of(missing).includes?("canonical")
 
@@ -177,21 +256,20 @@ assert alpha.includes?("<a href=\"https://github.com/owner/alpha/blob/main/docs/
 assert !alpha.includes?("<script>alert") && !alpha.includes?("javascript:")
 
 sitemap = get(app, "/sitemap.xml")[1]
-assert sitemap.includes?("<loc>#{SITE}/</loc>") && sitemap.includes?("<loc>#{SITE}/categories/web</loc>")
+assert sitemap.includes?("<loc>#{SITE}/</loc>") && sitemap.includes?("<loc>#{SITE}/categories/http</loc>")
 assert sitemap.includes?("<url><loc>#{SITE}/packages/alpha</loc><lastmod>2026-10-01T00:00:00Z</lastmod></url>")
-assert sitemap.includes?("<loc>#{SITE}/packages/http</loc>") && !sitemap.includes?("/packages/gone")
-assert occurrences(sitemap, "<url>") == 1 + 6 + TOTAL + 1
+assert !sitemap.includes?("<loc>#{SITE}/packages/http</loc>") && !sitemap.includes?("/packages/gone")
+assert occurrences(sitemap, "<url>") == 1 + 5 + TOTAL + 1
 assert get(app, "/robots.txt")[1].includes?("Sitemap: #{SITE}/sitemap.xml")
 
 llms = dispatch(app, "GET", "/llms.txt").response
 assert llms.content_type == "text/markdown; charset=utf-8"
 assert llms.body.starts_with?("# iyipacks\n\n> ")
-assert llms.body.includes?("- [Web & networking](#{SITE}/categories/web): HTTP, sockets and web frameworks.")
-assert llms.body.includes?("- [alpha](#{SITE}/packages/alpha): Alpha & corrected. Latest v1.0.0, install with `iyi get github.com/owner/alpha`\n")
-assert llms.body.includes?("- [Beta](#{SITE}/packages/beta): second. Install with `iyi get github.com/owner/beta`\n")
-assert llms.body.includes?("- [HTTP](#{SITE}/packages/http): ")
-assert (llms.body.index("/packages/beta") || 99999) < (llms.body.index("## Standard library") || -1)
-assert !llms.body.includes?("/packages/gone")
+assert llms.body.includes?("- [http](#{SITE}/categories/http): GitHub topic: http.")
+assert llms.body.includes?("- [alpha](#{SITE}/packages/alpha): Alpha & corrected. Latest v1.0.0. Install command (not checked): `iyi get github.com/Owner/Alpha`\n")
+assert llms.body.includes?("- [Beta](#{SITE}/packages/beta): second. Install command unavailable: no manifest path is recorded.\n")
+assert !llms.body.includes?("## Standard library")
+assert !llms.body.includes?("/packages/http") && !llms.body.includes?("/packages/gone")
 assert occurrences(llms.body, "](#{SITE}/packages/") == TOTAL
 
 # A catalog that cannot be read is a 503 page, not a crash.
