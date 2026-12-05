@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise a baked std store and measure the renderer on loopback."""
+from collections import Counter
 import concurrent.futures
 import http.client
 import json
@@ -105,16 +106,26 @@ def main():
     require(index['compiler']['version'] == '0.22.0', 'wrong compiler in index')
     built = [module for module in modules if module['status'] == 'built']
     empty = [module for module in modules if module['status'] == 'empty']
+    export_path = index['std']['exports']['std/json']
+    generator_env = os.environ.copy()
+    generator_env.update(DOCS_EXPORT=str(store / export_path), DOCS_PACKAGE='std')
+    generated = subprocess.run([str(ROOT / 'bin/docs_lines')], cwd=ROOT, env=generator_env,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True, timeout=120)
+    generated = json.loads(generated.stdout)
+    require(not generated['truncated'], 'std import-line generation was truncated')
     candidates = [item for module in modules for item in module['imports']]
+    identity = lambda item: (item['kind'], item['module'], item['line'])
+    require(Counter(map(identity, candidates)) == Counter(map(identity, generated['imports'])),
+            'the store is missing or duplicating generated import candidates')
     imports = {item['line']: item['ok'] for item in candidates}
+    expected = {item['line'] for item in generated['imports']}
     require((len(built), len(empty)) == (109, 12), 'unexpected std module counts')
-    require(len(imports) == 495, f'0.22.0 expected 495 distinct import checks, got {len(imports)}')
-    require(all(imports.values()), 'one or more std imports failed their compiler check')
+    require(expected and set(imports) == expected, 'generated imports do not match checked lines')
+    require(all(item['ok'] is True for item in candidates), 'one or more std imports failed their compiler check')
     print(f"PASS U1 compiler=0.22.0 built={len(built)} empty={len(empty)} import_checks={len(imports)} "
           f"import_candidates={len(candidates)} passed={sum(imports.values())} "
           f"failed={len(imports) - sum(imports.values())}", flush=True)
-
-    export_path = index['std']['exports']['std/json']
+    print('U1_IMPORT_LINES ' + json.dumps(sorted(imports), separators=(',', ':')), flush=True)
     export_bytes = (store / export_path).read_bytes()
     record_bytes = (store / built[0]['record']).read_bytes()
     with socket.socket() as sock:
