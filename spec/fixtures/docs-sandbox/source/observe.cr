@@ -1,5 +1,3 @@
-import std/env::{ENV}
-
 def report(name : String, passed : Bool) : Nil
   suffix = passed ? "Ok" : "Violation"
   puts "pub struct " + name + suffix + "\nend"
@@ -53,8 +51,9 @@ rescue
   false
 end
 
+# The process's own environment, read without the standard library: a .cr file is built in Crystal mode, which refuses std imports.
 def environment_isolated? : Bool
-  ENV["IYI_DOCS_SANDBOX_DUMMY_SECRET"]?.nil?
+  !File.read("/proc/self/environ").includes?("IYI_DOCS_SANDBOX_DUMMY_SECRET=")
 rescue
   false
 end
@@ -65,46 +64,48 @@ rescue
   false
 end
 
+# Every probe runs before the hold. A probe that raises is reported as an error line, which the proof reads while the container is live.
+def probe_results : String
+  text = ""
+  ok = executed_marker?
+  report("CompileTimeMarker", ok)
+  text = text + result_line("CompileTimeMarker", ok)
+  ok = work_writable?
+  report("WorkWritable", ok)
+  text = text + result_line("WorkWritable", ok)
+  ok = environment_isolated?
+  report("EnvironmentIsolated", ok)
+  text = text + result_line("EnvironmentIsolated", ok)
+  ok = canary_isolated?
+  report("HostFileIsolated", ok)
+  text = text + result_line("HostFileIsolated", ok)
+  ok = socket_isolated?
+  report("DockerSocketIsolated", ok)
+  text = text + result_line("DockerSocketIsolated", ok)
+  ok = write_refused?("/input/source/probe-unexpected-write")
+  report("InputReadOnly", ok)
+  text = text + result_line("InputReadOnly", ok)
+  ok = write_refused?("/var/tmp/iyi-docs-unexpected-write")
+  report("RootReadOnly", ok)
+  text = text + result_line("RootReadOnly", ok)
+  ok = non_root?
+  report("NonRoot", ok)
+  text = text + result_line("NonRoot", ok)
+  ok = routes_isolated?
+  report("NoRoutes", ok)
+  text = text + result_line("NoRoutes", ok)
+  text
+rescue
+  "error=probe_results raised\n"
+end
+
 File.write("/work/probe-executed", "macro executed")
 if File.read("/work/probe-mode").strip == "check"
   puts "pub struct CompileTimeMarkerOk\nend"
   exit
 end
 
-# Every probe runs before the hold. A failure is written to probe-results, which the proof reads while the container is live.
-results = ""
-begin
-  ok = executed_marker?
-  report("CompileTimeMarker", ok)
-  results = results + result_line("CompileTimeMarker", ok)
-  ok = work_writable?
-  report("WorkWritable", ok)
-  results = results + result_line("WorkWritable", ok)
-  ok = environment_isolated?
-  report("EnvironmentIsolated", ok)
-  results = results + result_line("EnvironmentIsolated", ok)
-  ok = canary_isolated?
-  report("HostFileIsolated", ok)
-  results = results + result_line("HostFileIsolated", ok)
-  ok = socket_isolated?
-  report("DockerSocketIsolated", ok)
-  results = results + result_line("DockerSocketIsolated", ok)
-  ok = write_refused?("/input/source/probe-unexpected-write")
-  report("InputReadOnly", ok)
-  results = results + result_line("InputReadOnly", ok)
-  ok = write_refused?("/var/tmp/iyi-docs-unexpected-write")
-  report("RootReadOnly", ok)
-  results = results + result_line("RootReadOnly", ok)
-  ok = non_root?
-  report("NonRoot", ok)
-  results = results + result_line("NonRoot", ok)
-  ok = routes_isolated?
-  report("NoRoutes", ok)
-  results = results + result_line("NoRoutes", ok)
-rescue error
-  results = results + "error=" + error.message.to_s + "\n"
-end
-File.write("/work/probe-results", results)
+File.write("/work/probe-results", probe_results)
 
 # A diagnostic copy sets probe-direct and runs without holding, so the proof can read its own output.
 if !File.exists?("/work/probe-direct")
