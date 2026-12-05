@@ -24,6 +24,9 @@ on:
       - scripts/docs_*
       - scripts/test_docs_*
       - docker/docs-sandbox.Dockerfile
+      - scripts/proof_docs_sandbox.py
+      - spec/fixtures/docs-sandbox/**
+      - markdown_test.iyi
       - docs_test.iyi
       - docs_wasm_test.iyi
       - spec/fixtures/docs/**
@@ -56,6 +59,9 @@ on:
       - scripts/docs_*
       - scripts/test_docs_*
       - docker/docs-sandbox.Dockerfile
+      - scripts/proof_docs_sandbox.py
+      - spec/fixtures/docs-sandbox/**
+      - markdown_test.iyi
       - docs_test.iyi
       - docs_wasm_test.iyi
       - spec/fixtures/docs/**
@@ -108,4 +114,40 @@ jobs:
         run: |
           stoop run -- "$IYI" run docs_store_test.iyi --no-color
           stoop run -- "$IYI" run docs_links_test.iyi --no-color
-          stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_discover scripts.test_docs_sandbox
+          stoop run -- "$IYI" run markdown_test.iyi --no-color
+          stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
+
+  docs-sandbox-proof:
+    name: Docs sandbox real Linux proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SANDBOX_IMAGE_TAG: iyi-docs-sandbox-proof:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: jwaldrip/stoop@dfbc8ddd13e31954b16f0477a1146a33fee18963 # v0.5.0
+        with:
+          scope: docs-sandbox-proof
+      - name: Build the pinned sandbox image on this runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          stoop run -- docker build --file docker/docs-sandbox.Dockerfile --tag "$SANDBOX_IMAGE_TAG" docker
+          image_id="$(docker image inspect --format '{{.Id}}' "$SANDBOX_IMAGE_TAG")"
+          printf '%s\n' "$image_id" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          echo "SANDBOX_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+      - name: Run the real launcher against the pinned image
+        shell: bash
+        run: |
+          set -euo pipefail
+          stoop run -- python3 scripts/proof_docs_sandbox.py "$SANDBOX_IMAGE_ID"
+      - name: Remove the proof image tag
+        if: always()
+        shell: bash
+        run: |
+          # Side effect on this runner, not a check, so stoop does not wrap it.
+          docker image rm "$SANDBOX_IMAGE_TAG" || true

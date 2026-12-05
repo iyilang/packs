@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Prove the documentation launcher against the pinned sandbox image on Linux.
+
+Run only from an isolated Linux CI job without credentials. The proof starts a
+loopback endpoint on the Docker bridge gateway, observes each live container
+while the real launcher runs, and removes every container it names. A missing
+observation fails the proof; nothing is recorded as passing by default.
+"""
+import argparse
+from dataclasses import dataclass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import docs_egress
+import docs_sandbox as sandbox
+
+FIXTURE = Path(__file__).resolve().parent.parent / "spec" / "fixtures" / "docs-sandbox"
+COMPILER = "0.22.0"
+PACKAGE = "github.com/iyilang/miyrate"
+PACKAGE_TAG = "v0.2.0"
+PACKAGE_COMMIT = "7e78bc716c03161216ca0fbac962476c1fe09605"
+DUMMY_ENV = "IYI_DOCS_SANDBOX_DUMMY_SECRET"
+UNPRIVILEGED = "65534:65534"
+GIB = 1024 ** 3
+COMPILER_MARKER = b"IYI_DOCS_COMPILER_STARTED\n"
+FETCH_MARKER = b"IYI_DOCS_FETCH_STARTED\n"
+DENIED_MARKER = b"IYI_DOCS_FETCH_DENIED_ORIGIN\n"
+PROBES = {
+    "CompileTimeMarkerOk", "WorkWritableOk", "EnvironmentIsolatedOk", "HostFileIsolatedOk",
+    "DockerSocketIsolatedOk", "InputReadOnlyOk", "RootReadOnlyOk", "NonRootOk", "NoRoutesOk", "Item",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def counter(text, key):
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == key:
+            return int(parts[1])
+    raise AssertionError(f"cgroup counter {key} is missing")
+
+
+class Endpoint(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append(self.path)
+        body = b"sandbox endpoint reached\n"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+class Running:
+    """One real launcher run on a worker thread, with the container it named."""
+
+    def __init__(self, thread, outcome, name):
+        self.thread = thread
+        self.outcome = outcome
+        self.name = name
+
+    def finish(self, proof, timeout):
+        self.thread.join(timeout)
+        if self.thread.is_alive():
+            proof.docker_cli("rm", "--force", self.name, check=False)
+            self.thread.join(30)
+            raise AssertionError(f"{self.name} did not finish within {timeout}s")
+        if "error" in self.outcome:
+            raise self.outcome["error"]
+        proof.container_gone(self.name)
+        return self.outcome["result"]
+
+    def abandon(self, proof):
+        if self.thread.is_alive():
+            proof.docker_cli("rm", "--force", self.name, check=False)
+        self.thread.join(30)
+
+
+class Proof:
+    """Holds the image, records every container name, and removes them on exit."""
+
+    def __init__(self, image):
+        self.image = image
+        self.docker = shutil.which("docker")
+        require(self.docker is not None, "docker is required")
+        self.home = Path(tempfile.mkdtemp(prefix="iyi-docs-proof-home-"))
+        self.env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(self.home)}
+        if os.environ.get("DOCKER_HOST"):
+            self.env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
+        self.names = []
+        self._original_command = sandbox.command
+
+    def __enter__(self):
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", self.image) is not None, "the image must be a local sha256 ID")
+        actual = self.docker_cli("image", "inspect", "--format", "{{.Id}}", self.image).stdout.decode().strip()
+        require(actual == self.image, "the image ID does not resolve to a local image")
+        sandbox.command = self._recording_command
+        return self
+
+    def __exit__(self, *_):
+        sandbox.command = self._original_command
+        for name in self.names:
+            self.docker_cli("rm", "--force", name, check=False)
+        shutil.rmtree(self.home, ignore_errors=True)
+
+    def _recording_command(self, docker, image, workspace, action, name, *args, **kwargs):
+        self.names.append(name)
+        return self._original_command(docker, image, workspace, action, name, *args, **kwargs)
+
+    def docker_cli(self, *args, check=True, timeout=60):
+        result = subprocess.run([self.docker, *args], env=self.env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        require(not check or result.returncode == 0,
+                f"docker {args[0]} failed: {result.stderr.decode(errors='replace')[-400:]}")
+        return result
+
+    def execute(self, name, *command, check=False, timeout=120):
+        result = self.docker_cli("exec", "--user", UNPRIVILEGED, name, *command, check=False, timeout=timeout)
+        require(not check or result.returncode == 0,
+                f"exec {command[0]} failed in {name}: {result.stderr.decode(errors='replace')[-400:]}")
+        return result
+
+    def inspect(self, name):
+        return json.loads(self.docker_cli("inspect", name).stdout)[0]
+
+    def container_gone(self, name):
+        result = self.docker_cli("inspect", name, check=False)
+        require(result.returncode != 0 and b"No such" in result.stderr, f"container {name} was not removed")
+
+    def launch(self, workspace, action, *args, **kwargs):
+        before = len(self.names)
+        result = sandbox.run(self.image, workspace, action, *args, **kwargs)
+        require(len(self.names) == before + 1, f"launcher did not name its {action} container")
+        self.container_gone(self.names[-1])
+        return result
+
+    def launch_async(self, workspace, action, *args, **kwargs):
+        before = len(self.names)
+        outcome = {}
+
+        def worker():
+            try:
+                outcome["result"] = sandbox.run(self.image, workspace, action, *args, **kwargs)
+            except BaseException as error:
+                outcome["error"] = error
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 30
+        while len(self.names) == before and thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        require(len(self.names) == before + 1, f"launcher did not start its {action} container")
+        return Running(thread, outcome, self.names[-1])
+
+    def wait_for_file(self, running, path, timeout=120):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.execute(running.name, "test", "-f", path).returncode == 0:
+                return
+            if not running.thread.is_alive():
+                raise AssertionError(f"launcher ended before {path}: {running.outcome.get('result') or running.outcome.get('error')}")
+            time.sleep(0.2)
+        raise AssertionError(f"{path} never appeared in {running.name}")
+
+
+@dataclass
+class Harness:
+    gateway: str
+    port: int
+    token: str
+    endpoint: object
+    canary: Path
+    workspace: Path
+
+
+def bridge_gateway(proof):
+    network = json.loads(proof.docker_cli("network", "inspect", "bridge").stdout)[0]
+    for entry in network["IPAM"]["Config"] or []:
+        gateway = entry.get("Gateway", "")
+        if gateway and ipaddress.ip_address(gateway).version == 4:
+            return gateway
+    raise AssertionError("the default bridge has no IPv4 gateway")
+
+
+def prepare_workspace(scratch, canary):
+    root = scratch / "input"
+    root.mkdir(mode=0o755)
+    shutil.copytree(FIXTURE / "source", root / "source")
+    shutil.copytree(FIXTURE / "consumer", root / "consumer")
+    shutil.copytree(FIXTURE / "source", root / "cache" / "mod" / "github.com" / "example" / "probe@v1.0.0")
+    (root / ".docs-build-workspace").write_text("")
+    (root / "probe-mode").write_text("doc\n")
+    (root / "probe-canary-path").write_text(f"{canary}\n")
+    for path in (root, *root.rglob("*")):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    # 0777 lets the uid-65534 control write here. The launcher binds the input
+    # read-only, so the sandbox write probes fail on the mount alone.
+    (root / "source").chmod(0o777)
+    return root
+
+
+def controls(proof, h):
+    """Positive control: a writable bind and a bridge route reach the inert endpoint."""
+    name = "iyi-docs-control-" + uuid.uuid4().hex
+    proof.names.append(name)
+    script = ('printf control > /input/source/probe-control-write && '
+              'printf control > /var/tmp/iyi-docs-control-write && '
+              'exec curl --noproxy "*" --max-time 8 --fail --silent "$1"')
+    result = proof.docker_cli(
+        "run", "--rm", "--pull=never", "--name", name, "--network", "bridge", "--user", UNPRIVILEGED,
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+        "--mount", f"type=bind,source={h.workspace},destination=/input",
+        proof.image, "/bin/sh", "-ec", script, "control", f"http://{h.gateway}:{h.port}/{h.token}",
+        check=False, timeout=180)
+    require(result.returncode == 0 and result.stdout == b"sandbox endpoint reached\n",
+            f"positive control did not reach the inert endpoint: {result.stderr.decode(errors='replace')[-400:]}")
+    written = h.workspace / "source" / "probe-control-write"
+    require(written.read_text() == "control", "the writable positive control did not write")
+    written.unlink()
+    require(h.endpoint.requests == [f"/{h.token}"], "the inert endpoint did not record the positive control")
+
+
+def observe_live(proof, h, name):
+    """Check configured and kernel-enforced ceilings while the real launcher runs."""
+    info = proof.inspect(name)
+    host, state = info["HostConfig"], info["State"]
+    require(state["Running"] and not state["OOMKilled"], "the documentation container is not running cleanly")
+    require(info["Config"]["User"] == UNPRIVILEGED, "the documentation container runs as the wrong identity")
+    require(host["NetworkMode"] == "none" and host["ReadonlyRootfs"] is True,
+            "network or root filesystem is not isolated")
+    require(host["PidsLimit"] == 256, "pids limit is not 256")
+    require(host["Memory"] == 2 * GIB and host["MemorySwap"] == 2 * GIB, "memory ceiling is not 2 GiB without swap")
+    require(host["NanoCpus"] == 2_000_000_000, "CPU ceiling is not two CPUs")
+    require("ALL" in host["CapDrop"] and "no-new-privileges" in host["SecurityOpt"], "privileges are not dropped")
+    require(host["Tmpfs"].get("/work") == "rw,exec,nosuid,size=768m,mode=1777", "work tmpfs options changed")
+    require(host["Tmpfs"].get("/tmp") == "rw,exec,nosuid,size=128m,mode=1777", "tmp tmpfs options changed")
+    mounts = info["Mounts"]
+    require(len(mounts) == 1 and mounts[0]["Destination"] == "/input" and mounts[0]["RW"] is False
+            and Path(mounts[0]["Source"]).resolve() == h.workspace.resolve(),
+            "the only mount must be the workspace, read-only, at /input")
+    require(not any(item.startswith(DUMMY_ENV + "=") for item in info["Config"]["Env"]),
+            "the host credential reached the container environment")
+
+    def kernel(path):
+        return proof.execute(name, "cat", path, check=True).stdout.decode().strip()
+
+    require(kernel("/sys/fs/cgroup/pids.max") == "256", "kernel pids.max is not 256")
+    require(kernel("/sys/fs/cgroup/memory.max") == str(2 * GIB), "kernel memory.max is not 2 GiB")
+    require(kernel("/sys/fs/cgroup/memory.swap.max") == "0", "kernel swap limit is not zero")
+    require(kernel("/sys/fs/cgroup/cpu.max") == "200000 100000", "kernel cpu.max is not two CPUs")
+
+    # Enforcement: each ceiling must refuse or throttle real work, not only be configured.
+    before = counter(kernel("/sys/fs/cgroup/pids.events"), "max")
+    forks = proof.execute(name, "sh", "-c",
+                          'i=0; while [ "$i" -lt 400 ]; do sleep 2 >/dev/null 2>&1 & i=$((i+1)); done; wait; echo "$i"',
+                          check=True, timeout=180)
+    require(forks.stdout.strip() == b"400", "the fork loop stopped before its 400 attempts")
+    require(counter(kernel("/sys/fs/cgroup/pids.events"), "max") > before, "pids.max never refused a fork")
+
+    before = counter(kernel("/sys/fs/cgroup/cpu.stat"), "nr_throttled")
+    proof.execute(name, "sh", "-c",
+                  'for n in 1 2 3 4; do (i=0; while [ "$i" -lt 3000000 ]; do i=$((i+1)); done) & done; wait',
+                  check=True, timeout=300)
+    require(counter(kernel("/sys/fs/cgroup/cpu.stat"), "nr_throttled") > before,
+            "cpu.max never throttled four busy processes")
+
+    before = counter(kernel("/sys/fs/cgroup/memory.events"), "oom_kill")
+    allocation = proof.execute(name, "timeout", "240", "awk",
+                               'BEGIN { for (i = 0; i < 3000000; i++) a[i] = sprintf("%1000s", ""); print "survived" }',
+                               timeout=300)
+    require(counter(kernel("/sys/fs/cgroup/memory.events"), "oom_kill") > before and b"survived" not in allocation.stdout,
+            "memory.max did not stop an allocation past 2 GiB")
+    require(proof.inspect(name)["State"]["Running"], "memory pressure stopped the documentation container")
+
+    # Network: the namespace holds only loopback, and nothing reaches the endpoint, metadata or the internet.
+    interfaces = proof.execute(name, "ls", "-1", "/sys/class/net", check=True).stdout.split()
+    require(interfaces == [b"lo"], f"the network namespace has interfaces {interfaces}")
+    for url in (f"http://{h.gateway}:{h.port}/{h.token}", "http://169.254.169.254/latest/meta-data/", "http://1.1.1.1/"):
+        reached = proof.execute(name, "curl", "--noproxy", "*", "--silent", "--max-time", "4",
+                                "--output", "/dev/null", url)
+        require(reached.returncode != 0, f"the documentation container reached {url}")
+
+    # Identity and filesystem, observed from outside the compiler.
+    require(proof.execute(name, "id", "-u", check=True).stdout.strip() == b"65534", "identity is not uid 65534")
+    require(proof.execute(name, "printenv", DUMMY_ENV).returncode != 0, "the dummy credential is visible in the container")
+    require(proof.execute(name, "test", "-e", "/var/run/docker.sock").returncode != 0, "the docker socket is visible")
+    require(proof.execute(name, "touch", "/work/probe-exec-write").returncode == 0, "/work is not writable")
+    require(proof.execute(name, "touch", "/input/source/probe-exec-write").returncode != 0, "input is writable")
+    require(proof.execute(name, "touch", "/var/tmp/probe-exec-write").returncode != 0, "the root filesystem is writable")
+
+
+def compilation(proof, h):
+    h.workspace.chmod(0o700)
+    try:
+        status, _, error = proof.launch(h.workspace, "doc")
+    finally:
+        h.workspace.chmod(0o755)
+    require(status == 125 and COMPILER_MARKER not in error
+            and b"docs sandbox: input setup failed" in error
+            and b"docs sandbox: start marker missing" in error,
+            f"owner-only input was not refused before the compiler: {status} {error[-300:]!r}")
+
+    running = proof.launch_async(h.workspace, "doc")
+    try:
+        proof.wait_for_file(running, "/work/probe-ready")
+        observe_live(proof, h, running.name)
+        proof.execute(running.name, "touch", "/work/probe-release", check=True)
+        status, raw, error = running.finish(proof, 300)
+    finally:
+        running.abandon(proof)
+    require(status == 0 and COMPILER_MARKER in error, f"documentation build failed: {status} {error[-400:]!r}")
+    export = json.loads(raw)
+    require(export.get("package") == "github.com/example/probe" and export.get("compiler") == COMPILER,
+            "the export names the wrong package or compiler")
+    types = set()
+    for module in export.get("modules") or []:
+        for entry in (module.get("api") or {}).get("types") or []:
+            types.add(entry.get("name"))
+    failed = sorted(name for name in types if name and name.endswith("Violation"))
+    require(not failed, f"compile-time probes failed: {failed}")
+    require(PROBES <= types, f"compile-time probe outcomes are missing: {sorted(PROBES - types)}")
+
+    (h.workspace / "probe-mode").write_text("check\n")
+    status, _, error = proof.launch(h.workspace, "check")
+    require(status == 0 and COMPILER_MARKER in error, f"the checked import failed: {status} {error[-400:]!r}")
+
+
+def budgets(proof, h):
+    """Real launcher ceilings: wall-clock timeout, stdout limit and stderr limit."""
+    source = h.workspace / "source" / "probe.iyi"
+    original_source = source.read_text()
+    original_limits = (sandbox.TIMEOUTS["doc"], sandbox.MAX_STDOUT, sandbox.MAX_STDERR)
+    try:
+        sandbox.TIMEOUTS["doc"] = 90
+        (h.workspace / "probe-mode").write_text("doc\n")
+        running = proof.launch_async(h.workspace, "doc")
+        try:
+            proof.wait_for_file(running, "/work/probe-ready", timeout=60)
+            status, _, error = running.finish(proof, 150)
+        finally:
+            running.abandon(proof)
+        require(status == 124 and COMPILER_MARKER in error and b"sandbox timed out" in error,
+                f"the timeout did not stop the held compile: {status} {error[-300:]!r}")
+
+        (h.workspace / "probe-mode").write_text("check\n")
+        sandbox.MAX_STDOUT = 32
+        status, output, error = proof.launch(h.workspace, "doc")
+        require(status == 124 and len(output) == 32 and COMPILER_MARKER in error and b"stdout exceeded" in error,
+                f"the stdout ceiling did not stop the compile: {status} {len(output)} {error[-300:]!r}")
+        sandbox.MAX_STDOUT = original_limits[1]
+
+        source.write_text("module probe\nthis is not valid iyi !!!\n")
+        sandbox.MAX_STDERR = len(COMPILER_MARKER) + 1
+        status, _, error = proof.launch(h.workspace, "doc")
+        require(status == 124 and error.startswith(COMPILER_MARKER) and b"stderr exceeded" in error,
+                f"the stderr ceiling did not stop the compile: {status} {error[-300:]!r}")
+    finally:
+        sandbox.TIMEOUTS["doc"], sandbox.MAX_STDOUT, sandbox.MAX_STDERR = original_limits
+        source.write_text(original_source)
+
+
+def fetch(proof, h):
+    """Real dependency fetch of a pinned annotated tag, with denial and no direct route."""
+    original = sandbox.EgressProxy
+    entered = threading.Event()
+    released = threading.Event()
+
+    class HeldProxy(original):
+        def __init__(self):
+            super().__init__(connect=self._held_connect)
+
+        def _held_connect(self, endpoint):
+            entered.set()
+            if not released.wait(180):
+                raise TimeoutError("the fetch proof never released the allowed origin")
+            return docs_egress.connect_address(endpoint)
+
+    sandbox.EgressProxy = HeldProxy
+    running = None
+    entries = set()
+    try:
+        with tempfile.TemporaryFile() as archive:
+            running = proof.launch_async(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT,
+                                         stdout_sink=archive)
+            require(entered.wait(120), "the fetch never reached its allowed GitHub origin")
+            info = proof.inspect(running.name)
+            require(info["State"]["Running"] and info["HostConfig"]["NetworkMode"] == "none",
+                    "the fetch container is not networkless")
+            mounts = info["Mounts"]
+            require(len(mounts) == 1 and mounts[0]["Destination"] == "/egress" and mounts[0]["RW"] is False,
+                    "the fetch container has an unexpected mount")
+            for url in (f"https://{h.gateway}:{h.port}/{h.token}", "https://169.254.169.254:443/latest/meta-data/"):
+                refused = proof.execute(running.name, "curl", "--silent", "--show-error", "--max-time", "8",
+                                        "--connect-timeout", "3", "--proxy", "http://127.0.0.1:3128",
+                                        "--output", "/dev/null", "--write-out", "%{http_connect}", url)
+                require(refused.returncode != 0 and refused.stdout == b"403",
+                        f"the proxy did not refuse {url}: {refused.stdout!r} {refused.stderr[-300:]!r}")
+            direct = proof.execute(running.name, "curl", "--noproxy", "*", "--silent", "--max-time", "4",
+                                   "--connect-timeout", "2", f"http://{h.gateway}:{h.port}/{h.token}")
+            require(direct.returncode != 0, "the fetch container reached the inert endpoint directly")
+            released.set()
+            status, _, error = running.finish(proof, 360)
+            require(status == 0 and FETCH_MARKER in error and DENIED_MARKER in error,
+                    f"the fetch failed or its denial marker is missing: {status} {error[-600:]!r}")
+            archive.seek(0)
+            with tarfile.open(fileobj=archive, mode="r:gz") as tar:
+                entries = {member.name.rstrip("/") for member in tar.getmembers()}
+    finally:
+        released.set()
+        if running is not None:
+            running.abandon(proof)
+        sandbox.EgressProxy = original
+    required_entries = {"source", "source/iyi.mod", "cache", f"cache/mod/{PACKAGE}@{PACKAGE_TAG}/iyi.mod",
+                        "consumer", "consumer/iyi.mod", "tag-date"}
+    require(required_entries <= entries, f"the fetch archive is missing {sorted(required_entries - entries)}")
+    require(h.endpoint.requests == [f"/{h.token}"], "the fetch reached the disallowed inert endpoint")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("image_id", help="local sha256 image ID of the pinned documentation sandbox")
+    args = parser.parse_args()
+    require(os.uname().sysname == "Linux", "the proof runs on a Linux runner only")
+    previous_dummy = os.environ.get(DUMMY_ENV)
+    os.environ[DUMMY_ENV] = "inert-" + uuid.uuid4().hex
+    canary_fd, canary_path = tempfile.mkstemp(prefix="iyi-docs-host-canary-", dir="/tmp")
+    canary = Path(canary_path)
+    try:
+        with os.fdopen(canary_fd, "wb") as handle:
+            handle.write(b"host-only canary, never mounted\n")
+        scratch = Path(tempfile.mkdtemp(prefix="iyi-docs-proof-"))
+        try:
+            with Proof(args.image_id) as proof:
+                gateway = bridge_gateway(proof)
+                endpoint = ThreadingHTTPServer((gateway, 0), Endpoint)
+                endpoint.requests = []
+                server = threading.Thread(target=endpoint.serve_forever, daemon=True)
+                server.start()
+                try:
+                    h = Harness(gateway, endpoint.server_port, uuid.uuid4().hex, endpoint, canary,
+                                prepare_workspace(scratch, canary))
+                    controls(proof, h)
+                    compilation(proof, h)
+                    budgets(proof, h)
+                    fetch(proof, h)
+                finally:
+                    endpoint.shutdown()
+                    server.join(10)
+                    endpoint.server_close()
+            leftover = proof.docker_cli("ps", "-a", "--filter", "name=iyi-docs-", "--format", "{{.Names}}")
+            require(not leftover.stdout.split(), f"containers left behind: {leftover.stdout.decode().split()}")
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        print("Real Linux documentation sandbox proof passed: fetch, compile, import, ceilings, confinement and cleanup.")
+    finally:
+        canary.unlink(missing_ok=True)
+        if previous_dummy is None:
+            os.environ.pop(DUMMY_ENV, None)
+        else:
+            os.environ[DUMMY_ENV] = previous_dummy
+
+
+if __name__ == "__main__":
+    main()
