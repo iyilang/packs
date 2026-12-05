@@ -1,0 +1,60 @@
+module docs_links_test
+
+import std/digest::{SHA256}
+import std/dir::{Dir}
+import std/file::{File}
+import src/docs_store::{DocsStore, DocsStoreError}
+import src/docs_links::{docs_details}
+import src/storage::{open_database}
+import src/site::{site_routes}
+import web/iyi_web/router::{RouteHandler}
+import web/iyi_web/harness::*
+
+root = File.tempfile("docs-links-test")
+File.delete(root)
+Dir.mkdir(root)
+store = DocsStore.new(root)
+raw = %({"package":"github.com/example/library","compiler":"0.22.0","modules":[{"module":"library","api":{"types":[],"functions":[]}}]})
+export = store.put_export(raw).as(String)
+path = "builds/github.com/example/library/@v/v1.0.0/0.22.0/abc123.json"
+release = %({"tag":"v1.0.0","commit":"abc123","date":"2026-12-01T00:00:00Z","mod":{"module":"github.com/example/library","require":[]},"install":{"alias":"library","get":{"command":"iyi get github.com/example/library@v1.0.0 --as library","ok":true}},"imports":[{"kind":"example","module":"library","line":"import library::{Thing}","ok":true}],"docs":{"status":"built","exports":"#{export}","bytes":#{raw.bytesize}},"record":"#{path}"})
+assert store.put_record(path, release).nil?
+index = %({"schema":1,"generation":"links","generated_at":"2026-12-01T00:00:00Z","compiler":{"version":"0.22.0","sha256":"#{SHA256.hexdigest("compiler")}","target":"darwin-arm64"},"catalog":{"source":"test"},"modules":[{"module":"github.com/example/library","repo":"example/library","name":"library","description":"","latest":"v1.0.0","versions":[#{release}]}],"std":{"compiler":"0.22.0","modules":[],"exports":{}},"objects":[{"path":"#{export}","sha256":"#{SHA256.hexdigest(raw)}","bytes":#{raw.bytesize}},{"path":"#{path}","sha256":"#{SHA256.hexdigest(release)}","bytes":#{release.bytesize}}]})
+assert store.publish(index).nil?
+other_raw = raw.gsub("library", "other")
+other_export = store.put_export(other_raw).as(String)
+multi_index = index.gsub("\"generation\":\"links\"", "\"generation\":\"links-multi\"").gsub("\"objects\":[", "\"objects\":[{\"path\":\"#{other_export}\",\"sha256\":\"#{SHA256.hexdigest(other_raw)}\",\"bytes\":#{other_raw.bytesize}},")
+assert store.publish(multi_index).nil?
+File.delete(root + "/" + other_export)
+assert store.read_current.is_a?(DocsStoreError)
+unrelated = docs_details(root, "https://docs.iyi.dev", "example/library") || raise "missing detail"
+assert unrelated.status == "Documentation is available."
+File.write(root + "/" + other_export, other_raw)
+File.write(root + "/" + path, release.gsub("Thing", "Thang"))
+assert (docs_details(root, "https://docs.iyi.dev", "example/library") || raise "missing detail").status == "Documentation status is unavailable."
+File.write(root + "/" + path, release)
+detail = docs_details(root, "https://docs.iyi.dev", "Example/Library") || raise "missing detail"
+assert detail.status == "Documentation is available."
+assert detail.versions[0].url == "https://docs.iyi.dev/github.com/example/library@v1.0.0"
+assert detail.import_line == "import library::{Thing}"
+assert detail.import_status == "Check passed"
+db_path = File.tempfile("docs-links-catalog")
+File.delete(db_path)
+db = open_database("sqlite3:" + db_path + "?foreign_keys=on").or_panic
+db.exec("INSERT INTO packages (slug,name,module,repo,category,description,source,usage,distribution,manifest_module) VALUES (?,?,?,?,?,?,?,?,?,?)",
+  "library", "Library", "github.com/example/library", "example/library", "other", "", "https://github.com/example/library", "", "GitHub", "github.com/example/library").or_panic
+app = RouteHandler.new(site_routes(db, root, "https://docs.iyi.dev"))
+response = dispatch(app, "GET", "/packages/library").response
+assert response.status_code == 200
+assert response.body.includes?("https://docs.iyi.dev/github.com/example/library@v1.0.0")
+assert response.body.includes?("import library::{Thing}")
+assert response.body.includes?("Check passed")
+db.close
+File.delete(db_path)
+missing = docs_details(root, "https://docs.iyi.dev", "other/missing") || raise "missing status"
+assert missing.status == "Documentation has not been built yet."
+File.delete(root + "/current")
+unavailable = docs_details(root, "https://docs.iyi.dev", "example/library") || raise "missing status"
+assert unavailable.status == "Documentation status is unavailable."
+assert docs_details("", "", "example/library").nil?
+puts "docs links: verified version and import records, missing module and unavailable store passed"

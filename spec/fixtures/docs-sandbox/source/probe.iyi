@@ -1,0 +1,6 @@
+module probe
+
+{{ run("./observe") }}
+
+pub struct Item
+end

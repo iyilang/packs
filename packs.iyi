@@ -11,6 +11,7 @@
 module packs
 
 import std/env::{ENV}
+import std/uri::{URI}
 import db/db/core::{Database}
 import db/db/errors::{DBError}
 import miyrate/miyrate/errors::{MiyrateError}
@@ -27,6 +28,16 @@ if packs_port = ENV["PACKS_PORT"]?
   end
   config.port = port
 end
+docs_root = ENV["DOCS_DIR"]? || ""
+docs_url = ENV["DOCS_URL"]? || ""
+unless docs_root.empty?
+  uri = URI.parse?(docs_url)
+  unless uri && (uri.scheme == "https" || uri.scheme == "http") && uri.host && !uri.host.to_s.empty? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil? && (uri.path.empty? || uri.path == "/")
+    raise "DOCS_URL must be an HTTP(S) origin when DOCS_DIR is set"
+  end
+  docs_url = docs_url.rstrip('/')
+end
+
 
 url = database_url
 database = case opened = open_database(url)
@@ -46,6 +57,6 @@ static_headers do |env, path, info|
   env.response.headers["Cache-Control"] = versioned ? "public, max-age=31536000, immutable" : "public, max-age=86400"
 end
 
-mount site_routes(database)
+mount site_routes(database, docs_root, docs_url)
 
 run

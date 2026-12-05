@@ -3,7 +3,7 @@
 <h1>A good place to start<span class="accent">.</span></h1>
 <p class="lead">A directory of the iyi ecosystem, inspired by the Ruby Toolbox.</p>
 <h2>What is in the directory?</h2>
-<p>The iyi standard library, and every iyi module on GitHub: a repository whose iyi.mod at its root names it, so that iyi get can fetch it.</p>
+<p>Community modules on GitHub whose root iyi.mod names their repository. Find standard library documentation at <a href="https://docs.iyi.dev/">docs.iyi.dev</a>.</p>
 <h2>Crystal shards</h2>
 <p>Crystal shards are not listed here, but iyi supports them: build your program with iyi build --crystal, and require a shard as in Crystal.</p>
 <h2>Bring a shard over</h2>
@@ -18,7 +18,7 @@
 <li>an iyi.mod at its root names the repository, as in <code>module github.com/you/your-module</code>, or <code>module github.com/you/your-module/v2</code> from version 2 on, so that iyi get can fetch it,</li>
 <li>and it has the topic iyi, or GitHub's code search has seen its iyi.mod.</li>
 </ul>
-<p>The page shows what the repository says about itself: its description, its license, its newest version tag such as v1.0.0, and a category from its topics, such as http, json, template, cli or time. Write those well, and your package reads well here.</p>
+<p>The directory uses each repository's GitHub topics as categories, excluding the generic iyi discovery topic. A module without a specific topic is Uncategorized.</p>
 <h2>Use packages with care</h2>
 <p>Packages are written and published by their own authors. iyipacks lists them as it finds them on GitHub: it does not review their code and is not responsible for what they contain or do. Read a package's source and check its license before you depend on it.</p>
 <p>If a package is malicious or has a serious security problem, report it to <a href="<%= GITHUB_ABUSE %>" target="_blank" rel="noopener noreferrer">GitHub ↗</a> and <a href="<%= REPORT_URL %>" target="_blank" rel="noopener noreferrer">open an issue for iyipacks ↗</a>. We take such a package off the directory.</p>

@@ -1,0 +1,75 @@
+module docs
+
+import std/env::{ENV}
+import std/uri::{URI}
+import web/iyi_web/config::{config}
+import web/iyi_web/dsl::*
+import web/iyi_web/router::{Router}
+import src/docs_renderer::{DocsRenderer}
+import src/docs_store::{DocsStore, DocsStoreError}
+
+SEARCH_MAX_QUERY_BYTES = 256
+SEARCH_MAX_OBJECTS = 256_i64
+SEARCH_MAX_OBJECT_BYTES = 16777216_i64
+
+root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
+store = DocsStore.new(root)
+if port_text = ENV["PORT"]?
+  port = port_text.to_i?
+  raise "PORT must be between 1 and 65535" unless port && port > 0 && port <= 65535
+  config.port = port
+end
+
+router = Router.new
+router.before do |env|
+  env.response.headers["X-Content-Type-Options"] = "nosniff"
+  env.response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+  env.response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+  env.response.headers["Cache-Control"] = "no-cache"
+end
+
+router.get "/health" do |env|
+  snapshot = store.read_current_metadata
+  if snapshot.is_a?(DocsStoreError)
+    env.response.status_code = 503
+    env.text("documentation store unavailable")
+  else
+    env.text("ok")
+  end
+end
+
+router.get "/*path" do |env|
+  metadata = store.read_current_metadata
+  if metadata.is_a?(DocsStoreError)
+    env.response.status_code = 503
+    env.text("Documentation is unavailable.")
+  else
+    path = "/" + (env.params.url["path"]? || "")
+    query = env.params.query["q"]? || ""
+    search = path == "/search" || path == "/search/-/index.md" || path == "/search/-/exports.json"
+    if search && query.bytesize > SEARCH_MAX_QUERY_BYTES
+      env.response.status_code = 400
+      env.text("Search query is too long.")
+    else
+      needed = DocsRenderer.new(metadata.index, metadata.exports).objects_for(path, query)
+      snapshot = if needed.empty?
+                   metadata
+                 elsif search && !query.empty?
+                   store.read_selected_bounded(metadata, needed, SEARCH_MAX_OBJECT_BYTES, SEARCH_MAX_OBJECTS)
+                 else
+                   store.read_selected(metadata, needed)
+                 end
+      if snapshot.is_a?(DocsStoreError)
+        env.response.status_code = 503
+        env.text("Documentation is unavailable.")
+      else
+        page = DocsRenderer.new(snapshot.index, snapshot.exports).page(path, query)
+        env.response.status_code = page.status
+        env.text(page.body, content_type: page.content_type)
+      end
+    end
+  end
+end
+
+mount router
+run

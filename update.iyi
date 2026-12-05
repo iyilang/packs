@@ -28,7 +28,7 @@ import db/db/errors::{DBError}
 import db/db/value::{DBValue}
 import miyrate/miyrate/errors::{MiyrateError}
 import src/catalog::{Package}
-import src/modules::{gettable?, module_path, major_version, requirements, latest_version, category_for, dependents, module_slug, one_per_repo, moved_slugs}
+import src/modules::{gettable?, module_install, major_version, requirements, latest_version, dependents, module_slug, one_per_repo, moved_slugs}
 import src/github::{rate_limited?, token_refused?}
 import src/storage::{database_url, open_database}
 
@@ -44,8 +44,14 @@ LIMITED = [] of String
 
 # The columns update writes, in the order of the values `row` gives.
 INSERT = "INSERT INTO packages (slug, name, module, repo, category, description, source, homepage, usage, license, distribution, " +
-         "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, readme, readme_base) " +
-         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+         "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, readme, readme_base, manifest_module) " +
+         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+         "ON CONFLICT(repo) DO UPDATE SET name=excluded.name, module=excluded.module, repo=excluded.repo, " +
+         "category=excluded.category, description=excluded.description, source=excluded.source, homepage=excluded.homepage, usage=excluded.usage, " +
+         "license=excluded.license, stars=excluded.stars, forks=excluded.forks, issues=excluded.issues, watchers=excluded.watchers, " +
+         "contributors=excluded.contributors, created=excluded.created, pushed=excluded.pushed, version=excluded.version, " +
+         "released=excluded.released, requires=excluded.requires, dependents=excluded.dependents, topics=excluded.topics, " +
+         "readme=excluded.readme, readme_base=excluded.readme_base, manifest_module=excluded.manifest_module"
 
 def stop(message : String) : NoReturn
   STDERR.puts "update: " + message
@@ -148,28 +154,30 @@ def fetch(name : String) : Hash(String, String)?
   return nil if repo["private"].as_bool
   full = repo["full_name"].as_s
   status, manifest = get("https://raw.githubusercontent.com/#{full}/#{repo["default_branch"].as_s}/iyi.mod")
-  FAILED << full if status == 0 || status >= 500
-  unless status == 200 && gettable?(manifest, full)
+  FAILED << full if status == 0 || status == 429 || status >= 500
+  install = status == 200 ? module_install(manifest, full) : nil
+  unless install
     if status == 200 && full.downcase != name.downcase && gettable?(manifest, name)
       STDERR.puts "update: #{name} is #{full} now, but its iyi.mod still says github.com/#{name}; it is left out until it names the new path"
     end
     return nil
   end
 
-  # The path as iyi.mod declares it, with any /vN suffix, spelled as the
-  # repository is.
-  major = major_version(module_path(manifest) || "")
+  path, command = install
+  major = major_version(path)
   record = {} of String => String
   record["name"] = repo["name"].as_s
-  record["module"] = "github.com/#{full}" + (major ? "/v#{major}" : "")
+  record["module"] = path
+  record["manifest_module"] = path
   record["repo"] = full
   topics = (repo["topics"]? ? repo["topics"].as_a.map(&.as_s) : [] of String)
   record["topics"] = topics.join(" ")
-  record["category"] = category_for(topics)
+  # The legacy column has a category foreign key; the site uses topics.
+  record["category"] = "other"
   record["description"] = text(repo["description"]?)
   record["source"] = repo["html_url"].as_s
   record["homepage"] = text(repo["homepage"]?)
-  record["usage"] = "iyi get #{record["module"]}"
+  record["usage"] = command
   license = repo["license"]?
   spdx = license && license.as_h? ? text(license["spdx_id"]?) : ""
   record["license"] = spdx == "NOASSERTION" ? "" : spdx
@@ -237,19 +245,24 @@ def row(record : Hash(String, String)) : Array(DBValue)
   values << record["topics"]
   values << (record["readme"]? || "")
   values << (record["readme_base"]? || "")
+  manifest_module = record["manifest_module"]? || ""
+  values << (manifest_module.empty? ? nil : manifest_module)
   values
 end
 
-# Replaces the imported modules with *records* and the moved slugs with
-# *moved*, in one transaction: a failure leaves the last import as it was.
-def write_modules(db : Database, records : Array(Hash(String, String)), moved : Hash(String, String)) : Nil | DBError
-  db.transaction { |tx| replace_modules(tx.connection, records, moved) }!
+# Update fetched modules and moved slugs in one transaction. Rows that were
+# not fetched, including user-created rows, remain in the catalog.
+def write_modules(db : Database, records : Array(Hash(String, String)), moved : Hash(String, String), renamed : Hash(String, String)) : Nil | DBError
+  db.transaction { |tx| replace_modules(tx.connection, records, moved, renamed) }!
   nil
 end
 
-def replace_modules(conn : Connection, records : Array(Hash(String, String)), moved : Hash(String, String)) : Nil | DBError
-  conn.exec("DELETE FROM packages WHERE distribution = 'GitHub'")!
+def replace_modules(conn : Connection, records : Array(Hash(String, String)), moved : Hash(String, String), renamed : Hash(String, String)) : Nil | DBError
+  renamed.each do |old, current|
+    conn.exec("UPDATE packages SET repo = ? WHERE distribution = 'GitHub' AND repo = ? AND NOT EXISTS (SELECT 1 FROM packages WHERE repo = ?)", current, old, current)!
+  end
   records.each do |record|
+    next if record["kept"]? == "1"
     written = conn.exec(INSERT, args: row(record))
     return written if written.is_a?(DBError)
   end
@@ -268,18 +281,21 @@ db = case opened = open_database(url)
      end
 
 seeds = db.query_all("SELECT repo FROM overrides ORDER BY repo", as: String).or_panic
-std_slugs = db.query_all("SELECT slug FROM packages WHERE distribution = 'Standard library'", as: String).or_panic
+std_slugs = db.query_all("SELECT slug FROM packages WHERE distribution = 'Standard library' OR repo IS NULL OR repo = ''", as: String).or_panic
 previous = {} of String => Hash(String, String)
 db.query_all("SELECT slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
-             "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics " +
-             "FROM packages WHERE distribution = 'GitHub'", as: Package).or_panic.each do |pack|
+             "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, " +
+             "CASE WHEN manifest_module IS NULL OR manifest_module = '' THEN 'unverified' ELSE 'manifest' END AS module_status " +
+             "FROM packages WHERE distribution = 'GitHub' AND repo IS NOT NULL AND repo <> ''", as: Package).or_panic.each do |pack|
   record = record_of(pack)
   previous[record["repo"].downcase] = record
 end
-db.query_all("SELECT repo, readme, readme_base FROM packages WHERE distribution = 'GitHub'", as: Tuple(String, String, String)).or_panic.each do |kept|
+db.query_all("SELECT repo, readme, readme_base, COALESCE(manifest_module, '') FROM packages " +
+             "WHERE distribution = 'GitHub' AND repo IS NOT NULL AND repo <> ''", as: Tuple(String, String, String, String)).or_panic.each do |kept|
   if record = previous[kept[0].downcase]?
     record["readme"] = kept[1]
     record["readme_base"] = kept[2]
+    record["manifest_module"] = kept[3]
   end
 end
 
@@ -302,9 +318,10 @@ renamed = {} of String => String
 candidates.each do |name|
   failures = FAILED.size
   record = fetch(name)
-  if FAILED.size > failures && previous[name.downcase]?
-    # GitHub did not answer this time: keep what we had.
+  if (FAILED.size > failures || !record) && previous[name.downcase]?
+    # Never discard an existing community record on an unsuccessful refresh.
     record = previous[name.downcase]
+    record["kept"] = "1"
     STDERR.puts "update: #{name} kept from the last run"
   end
   records << record if record
@@ -322,13 +339,35 @@ seeds.each do |seed|
   end
 end
 
+# Existing addresses stay with their packages; new names cannot take them.
+reserved = std_slugs + previous.values.map { |record| record["slug"] }
 names = records.map { |record| record["name"].downcase }
-records.each { |record| record["slug"] = module_slug(record, names, std_slugs) }
+records.each do |record|
+  existing = previous[record["repo"].downcase]?
+  unless existing
+    old = renamed.keys.find { |name| renamed[name].downcase == record["repo"].downcase }
+    existing = previous[old]? if old
+  end
+  if existing
+    record["slug"] = existing["slug"]
+  else
+    record["slug"] = module_slug(record, names, reserved)
+    reserved << record["slug"]
+  end
+end
 counts = dependents(records)
 records.each { |record| record["dependents"] = (counts[record["module"].downcase]? || 0).to_s }
-moved = moved_slugs(before, renamed, records, std_slugs)
+live_names = records.map { |record| record["repo"].downcase }
+occupied = std_slugs.dup
+previous.each do |name, record|
+  next if live_names.includes?(name)
+  current = renamed[name]?
+  next if current && !previous[current.downcase]?
+  occupied << record["slug"]
+end
+moved = moved_slugs(before, renamed, records, occupied)
 
-case written = write_modules(db, records, moved)
+case written = write_modules(db, records, moved, renamed)
 in DBError then stop("cannot write the modules to #{url}: #{written.message}")
 in Nil
 end

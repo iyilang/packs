@@ -1,0 +1,202 @@
+name: Docs renderer
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/docs-renderer.yml
+      - Makefile
+      - docker/docs-std-proof.Dockerfile
+      - scripts/proof_docs_std_store.py
+      - scripts/proof_docs_std_store.sh
+      - src/docs_renderer.iyi
+      - src/imports.iyi
+      - src/markdown.iyi
+      - src/docs_store.iyi
+      - src/docs_links.iyi
+      - src/catalog.iyi
+      - src/site.iyi
+      - src/seo.iyi
+      - src/modules.iyi
+      - src/views/**
+      - db/migrations/**
+      - docs.iyi
+      - packs.iyi
+      - docs_store_test.iyi
+      - docs_links_test.iyi
+      - site_test.iyi
+      - modules_test.iyi
+      - scripts/docs_*
+      - scripts/test_docs_*
+      - docker/docs-sandbox.Dockerfile
+      - scripts/proof_docs_sandbox.py
+      - scripts/proof_docs_reads.py
+      - scripts/proof_docs_interrupt.py
+      - spec/fixtures/docs-sandbox/**
+      - markdown_test.iyi
+      - docs_test.iyi
+      - docs_wasm_test.iyi
+      - spec/fixtures/docs/**
+      - public/docs-assets/**
+      - scripts/check-docs-renderer.sh
+      - scripts/run-docs-wasm.cjs
+      - iyi.mod
+      - iyi.sum
+  push:
+    branches: [master, docs/build-and-catalog, docs/std-store]
+    paths:
+      - .github/workflows/docs-renderer.yml
+      - Makefile
+      - docker/docs-std-proof.Dockerfile
+      - scripts/proof_docs_std_store.py
+      - scripts/proof_docs_std_store.sh
+      - src/docs_renderer.iyi
+      - src/imports.iyi
+      - src/markdown.iyi
+      - src/docs_store.iyi
+      - src/docs_links.iyi
+      - src/catalog.iyi
+      - src/site.iyi
+      - src/seo.iyi
+      - src/modules.iyi
+      - src/views/**
+      - db/migrations/**
+      - docs.iyi
+      - packs.iyi
+      - docs_store_test.iyi
+      - docs_links_test.iyi
+      - site_test.iyi
+      - modules_test.iyi
+      - scripts/docs_*
+      - scripts/test_docs_*
+      - docker/docs-sandbox.Dockerfile
+      - scripts/proof_docs_sandbox.py
+      - scripts/proof_docs_reads.py
+      - scripts/proof_docs_interrupt.py
+      - spec/fixtures/docs-sandbox/**
+      - markdown_test.iyi
+      - docs_test.iyi
+      - docs_wasm_test.iyi
+      - spec/fixtures/docs/**
+      - public/docs-assets/**
+      - scripts/check-docs-renderer.sh
+      - scripts/run-docs-wasm.cjs
+      - iyi.mod
+      - iyi.sum
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  renderer:
+    name: Docs renderer native and wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install pinned compiler and WASI SDK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev strace
+          mkdir -p "$RUNNER_TEMP/docs-toolchain/iyi" "$RUNNER_TEMP/docs-toolchain/wasi"
+          cd "$RUNNER_TEMP/docs-toolchain/iyi"
+          gh release download v0.22.0 --repo iyilang/iyi --pattern 'iyi-0.22.0-linux-x86_64.tar.gz' --pattern SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar xzf iyi-0.22.0-linux-x86_64.tar.gz
+          cd "$RUNNER_TEMP/docs-toolchain/wasi"
+          gh release download wasi-sdk-24 --repo WebAssembly/wasi-sdk --pattern 'wasi-sdk-24.0-x86_64-linux.tar.gz'
+          echo 'c6c38aab56e5de88adf6c1ebc9c3ae8da72f88ec2b656fb024eda8d4167a0bc5  wasi-sdk-24.0-x86_64-linux.tar.gz' | sha256sum -c -
+          tar xzf wasi-sdk-24.0-x86_64-linux.tar.gz --strip-components=1
+      - uses: jwaldrip/stoop@dfbc8ddd13e31954b16f0477a1146a33fee18963 # v0.5.0
+        with:
+          scope: docs-renderer
+      - name: Check native and wasm renderer
+        env:
+          IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
+          WASI_CLANG: ${{ runner.temp }}/docs-toolchain/wasi/bin/clang
+        run: stoop run -- bash scripts/check-docs-renderer.sh
+      - name: Check local store and documentation pipeline
+        env:
+          IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
+        run: |
+          stoop run -- "$IYI" run docs_store_test.iyi --no-color
+          stoop run -- "$IYI" run docs_links_test.iyi --no-color
+          stoop run -- "$IYI" run markdown_test.iyi --no-color
+          stoop run -- "$IYI" build scripts/docs_markdown_timing.iyi --no-color -o "$RUNNER_TEMP/docs-markdown-timing"
+          time stoop run -- timeout 5 "$RUNNER_TEMP/docs-markdown-timing"
+          stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
+      - name: Trace store reads and interrupted publication
+        env:
+          IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
+        run: |
+          set -euo pipefail
+          # Outside stoop: its Linux tracer uses ptrace, which strace cannot share.
+          python3 scripts/proof_docs_reads.py
+          python3 scripts/proof_docs_interrupt.py
+
+  docs-sandbox-proof:
+    name: Docs sandbox real Linux proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SANDBOX_IMAGE_TAG: iyi-docs-sandbox-proof:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: jwaldrip/stoop@dfbc8ddd13e31954b16f0477a1146a33fee18963 # v0.5.0
+        with:
+          scope: docs-sandbox-proof
+      - name: Build the pinned sandbox image on this runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          stoop run -- docker build --file docker/docs-sandbox.Dockerfile --tag "$SANDBOX_IMAGE_TAG" docker
+          image_id="$(docker image inspect --format '{{.Id}}' "$SANDBOX_IMAGE_TAG")"
+          printf '%s\n' "$image_id" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          echo "SANDBOX_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
+      - name: Run the real launcher against the pinned image
+        shell: bash
+        run: |
+          set -euo pipefail
+          stoop run -- python3 scripts/proof_docs_sandbox.py "$SANDBOX_IMAGE_ID"
+      - name: Remove the proof image tag
+        if: always()
+        shell: bash
+        run: |
+          # Side effect on this runner, not a check, so stoop does not wrap it.
+          docker image rm "$SANDBOX_IMAGE_TAG" || true
+
+  docs-std-store:
+    name: Std store offline bake and HTTP proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      PROOF_IMAGE: iyi-docs-std-proof:${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Bake and exercise the std-only store without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The builder writes a local image and its timed, network-isolated
+          # proof must run at this revision, so it is not wrapped by stoop.
+          docker build --no-cache --progress plain --file docker/docs-std-proof.Dockerfile \
+            --tag "$PROOF_IMAGE" .
+      - name: Remove the proof image
+        if: always()
+        shell: bash
+        run: |
+          # Side effect on this runner, not a check.
+          docker image rm "$PROOF_IMAGE" || true
