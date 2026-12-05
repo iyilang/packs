@@ -304,6 +304,30 @@ pub class DocsStore
     validate_document(root, snapshot.index, selected)
   end
 
+  # Refuse an excessive selection using the validated index before opening any objects.
+  def read_selected_bounded(snapshot : DocsSnapshot, requested : Array(String), max_bytes : Int64, max_objects : Int64) : DocsSnapshot | DocsStoreError
+    return DocsStoreError.new("invalid selection budget") if max_bytes < 0 || max_objects < 0
+    selected = {} of String => Bool
+    requested.each { |path| selected[path] = true }
+    return DocsStoreError.new("selection exceeds the object limit") if selected.size.to_i64 > max_objects
+    objects = array_field(snapshot.index, "objects")
+    return DocsStoreError.new("invalid object metadata") unless objects
+    total = 0_i64
+    objects.each do |object|
+      path = text_field(object, "path")
+      next unless path && selected.has_key?(path)
+      byte_value = object["bytes"]?
+      size = byte_value ? byte_value.as_i64? : nil
+      return DocsStoreError.new("invalid object metadata") unless size && size >= 0_i64
+      return DocsStoreError.new("selection exceeds the byte limit") if size > max_bytes - total
+      total = total + size
+    end
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    validate_document(root, snapshot.index, selected)
+  end
+
   private def read_current_with(selected : Hash(String, Bool)?) : DocsSnapshot | DocsStoreError
     root = open_root
     return DocsStoreError.new("store root unavailable") if root < 0
@@ -312,18 +336,14 @@ pub class DocsStore
     return pointer if pointer.is_a?(DocsStoreError)
     return DocsStoreError.new("malformed current pointer") unless pointer.ends_with?("\n")
     fields = pointer[0, pointer.bytesize - 1].split(' ')
-    return DocsStoreError.new("malformed current pointer") unless fields.size == 1 || fields.size == 2
+    return DocsStoreError.new("malformed current pointer") unless fields.size == 2
     path = fields[0]
     return DocsStoreError.new("malformed current pointer") unless index_path?(path)
-    return DocsStoreError.new("malformed current digest") if fields.size == 2 && !hex_digest?(fields[1])
+    return DocsStoreError.new("malformed current digest") unless hex_digest?(fields[1])
     json = read_relative(root, path, MAX_INDEX_BYTES)
     return json if json.is_a?(DocsStoreError)
-    if fields.size == 2
-      return DocsStoreError.new("index digest mismatch") unless SHA256.hexdigest(json) == fields[1]
-    end
-    # A legacy path-only pointer has no digest, so retain its original full
-    # validation until a publisher installs a digest-bearing pointer.
-    snapshot = validate_index(root, json, fields.size == 1 ? nil : selected)
+    return DocsStoreError.new("index digest mismatch") unless SHA256.hexdigest(json) == fields[1]
+    snapshot = validate_index(root, json, selected)
     return snapshot if snapshot.is_a?(DocsStoreError)
     generation = text_field(snapshot.index, "generation") || ""
     return DocsStoreError.new("index generation does not match current") unless path == "index/" + generation + ".json"

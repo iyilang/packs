@@ -86,6 +86,11 @@ multi["objects"].as_a << JSON.parse(%({"path":"#{other_export}","sha256":"#{SHA2
 multi["objects"].as_a << JSON.parse(%({"path":"#{other_record_path}","sha256":"#{SHA256.hexdigest(other_record)}","bytes":#{other_record.bytesize}}))
 assert store.publish(multi.to_json).nil?
 metadata = store.read_current_metadata.as(DocsSnapshot)
+# A legacy path-only pointer must be refused even when every object exists.
+digest_pointer = File.read(root + "/current")
+File.write(root + "/current", "index/multi.json\n")
+assert store.read_current_metadata.is_a?(DocsStoreError)
+File.write(root + "/current", digest_pointer)
 renderer = DocsRenderer.new(metadata.index, metadata.exports)
 assert renderer.objects_for("/health").empty?
 assert renderer.objects_for("/does-not-exist").empty?
@@ -93,6 +98,19 @@ selection = renderer.objects_for("/#{module_name}@v1.0.0/library")
 assert selection.includes?(export_path)
 assert selection.includes?(record_path)
 assert !selection.includes?(other_export)
+# Search must refuse an oversized selection before reading any selected object.
+byte_error = store.read_selected_bounded(metadata, selection, 1_i64, 10_i64)
+assert byte_error.is_a?(DocsStoreError)
+assert byte_error.as(DocsStoreError).message == "selection exceeds the byte limit"
+object_error = store.read_selected_bounded(metadata, selection, 100000000_i64, 1_i64)
+assert object_error.is_a?(DocsStoreError)
+assert object_error.as(DocsStoreError).message == "selection exceeds the object limit"
+assert store.read_selected_bounded(metadata, selection + selection, 100000000_i64, 2_i64).is_a?(DocsSnapshot)
+File.delete(root + "/" + export_path)
+before_read = store.read_selected_bounded(metadata, selection, 1_i64, 10_i64)
+assert before_read.is_a?(DocsStoreError)
+assert before_read.as(DocsStoreError).message == "selection exceeds the byte limit"
+File.write(root + "/" + export_path, raw)
 File.delete(root + "/" + other_export)
 assert store.read_current_metadata.is_a?(DocsSnapshot)
 File.write(root + "/current", "index/multi.json\n")

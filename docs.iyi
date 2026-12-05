@@ -8,6 +8,10 @@ import web/iyi_web/router::{Router}
 import src/docs_renderer::{DocsRenderer}
 import src/docs_store::{DocsStore, DocsStoreError}
 
+SEARCH_MAX_QUERY_BYTES = 256
+SEARCH_MAX_OBJECTS = 256_i64
+SEARCH_MAX_OBJECT_BYTES = 16777216_i64
+
 root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
 store = DocsStore.new(root)
 if port_text = ENV["PORT"]?
@@ -42,15 +46,27 @@ router.get "/*path" do |env|
   else
     path = "/" + (env.params.url["path"]? || "")
     query = env.params.query["q"]? || ""
-    needed = DocsRenderer.new(metadata.index, metadata.exports).objects_for(path, query)
-    snapshot = needed.empty? ? metadata : store.read_selected(metadata, needed)
-    if snapshot.is_a?(DocsStoreError)
-      env.response.status_code = 503
-      env.text("Documentation is unavailable.")
+    search = path == "/search" || path == "/search/-/index.md" || path == "/search/-/exports.json"
+    if search && query.bytesize > SEARCH_MAX_QUERY_BYTES
+      env.response.status_code = 400
+      env.text("Search query is too long.")
     else
-      page = DocsRenderer.new(snapshot.index, snapshot.exports).page(path, query)
-      env.response.status_code = page.status
-      env.text(page.body, content_type: page.content_type)
+      needed = DocsRenderer.new(metadata.index, metadata.exports).objects_for(path, query)
+      snapshot = if needed.empty?
+                   metadata
+                 elsif search && !query.empty?
+                   store.read_selected_bounded(metadata, needed, SEARCH_MAX_OBJECT_BYTES, SEARCH_MAX_OBJECTS)
+                 else
+                   store.read_selected(metadata, needed)
+                 end
+      if snapshot.is_a?(DocsStoreError)
+        env.response.status_code = 503
+        env.text("Documentation is unavailable.")
+      else
+        page = DocsRenderer.new(snapshot.index, snapshot.exports).page(path, query)
+        env.response.status_code = page.status
+        env.text(page.body, content_type: page.content_type)
+      end
     end
   end
 end

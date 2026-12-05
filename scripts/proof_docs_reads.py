@@ -285,21 +285,51 @@ def main():
         violations = narrow_violations(counts, opened, attempted, identity)
         check(not violations, f"package narrow-read assertion failed: {violations}")
 
-        # A valid old-format pointer forces the real store down its full
-        # validation path. The same narrow-read assertion must reject it.
+        detail = f"/{identity['selected_package']}"
+        status, _, body, counts, opened, attempted = observe("docs-detail", detail)
+        check(status == 200 and identity["selected_package"].encode() in body,
+              "documentation package detail did not render")
+        violations = narrow_violations(counts, opened, attempted, identity)
+        check(not violations, f"documentation detail narrow-read assertion failed: {violations}")
+
+        status, _, body, counts, opened, attempted = observe("search", "/search?q=Widget")
+        check(status == 200 and b"Widget" in body, "nonempty search did not return the expected symbol")
+        check(not attempted and opened[identity["selected_export"]] and opened[identity["unrelated_export"]],
+              "search did not read the expected exports cleanly")
+
+        status, _, _, counts, _, _ = observe("oversized-query", "/search?q=" + "x" * 257)
+        check(status == 400 and not counts, "oversized query was not rejected before object reads")
+
+        # Inflate an index declaration beyond the real search budget. No object
+        # may be opened, even though the original small search succeeded.
+        index_file = store / identity["index"]
+        index_bytes = index_file.read_bytes()
+        index = json.loads(index_bytes)
+        oversized = 16777217
+        for obj in index["objects"]:
+            if obj["path"] == identity["selected_export"]:
+                obj["bytes"] = oversized
+        index["modules"][0]["versions"][0]["docs"]["bytes"] = oversized
+        mutated = (json.dumps(index, separators=(",", ":")) + "\n").encode()
+        try:
+            index_file.write_bytes(mutated)
+            (store / "current").write_text(identity["index"] + " " + hashlib.sha256(mutated).hexdigest() + "\n")
+            status, _, _, counts, _, _ = observe("oversized-search", "/search?q=Widget")
+            check(status == 503 and not counts, "oversized search read objects or failed to reject")
+            print("PASS search: byte budget rejected the oversized selection before object reads", flush=True)
+        finally:
+            index_file.write_bytes(index_bytes)
+            (store / "current").write_bytes(identity["pointer"])
+
+        # Path-only pointers cannot authenticate their index and are refused.
         try:
             (store / "current").write_text(identity["index"] + "\n", encoding="utf-8")
-            status, headers, body, counts, opened, attempted = observe("legacy-control", page)
-            check_page(status, headers, body, identity)
-            violations = narrow_violations(counts, opened, attempted, identity)
-            check(opened[identity["unrelated_export"]] > 0 and opened[identity["unrelated_record"]] > 0,
-                  "legacy control did not observe unrelated package export and record opens")
-            check(any(item == f"unrelated object {identity['unrelated_export']}" for item in violations),
-                  "legacy control was not caught by the narrow-read assertion")
-            print(f"legacy-control: narrow-read assertion caught {violations}", flush=True)
+            status, _, _, counts, _, _ = observe("legacy-control", page)
+            check(status == 503 and not counts, "legacy pointer was not refused before object reads")
+            print("PASS legacy: path-only pointer refused before object reads", flush=True)
         finally:
             (store / "current").write_bytes(identity["pointer"])
-        print("docs read proof: metadata-only and selected-object reads passed; legacy control detected", flush=True)
+        print("docs read proof: search, docs detail, byte budget and legacy refusal passed", flush=True)
 
 
 if __name__ == "__main__":
