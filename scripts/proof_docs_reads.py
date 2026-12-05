@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import socket
 import subprocess
 import sys
@@ -182,9 +183,10 @@ def object_counts(store, opened, attempted):
     return counts
 
 
-def trace_request(root, server, strace, base_env, store, index_path, label, url):
+def trace_request(root, server, strace, base_env, store, index_path, label, url, port_key="PORT"):
     port = free_port()
-    env = dict(base_env, PORT=str(port))
+    env = dict(base_env)
+    env[port_key] = str(port)
     trace_dir = root / ("trace-" + label)
     trace_dir.mkdir()
     prefix = trace_dir / "open"
@@ -242,6 +244,30 @@ def narrow_violations(counts, opened, attempted, identity):
     return violations
 
 
+def prepare_packs_database(root, server, env, identity):
+    """Run the real pack server once to apply migrations, then seed its local fixture."""
+    database = root / "packs.db"
+    port = free_port()
+    env = dict(env, DATABASE_URL=f"sqlite3:{database}?foreign_keys=on",
+               DOCS_URL="https://docs.example.invalid", PACKS_PORT=str(port))
+    log_path = root / "packs-setup.log"
+    with log_path.open("w") as log:
+        process = subprocess.Popen([str(server)], cwd=ROOT, env=env, stdout=log,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            wait_for_server(process, port, log_path)
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "INSERT INTO packages (slug,name,module,repo,category,description,source,usage,distribution,manifest_module) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    ("proof", "Proof", identity["selected_package"], "example/proof", "other", "",
+                     "https://github.com/example/proof", "", "GitHub", identity["selected_package"]),
+                )
+        finally:
+            stop_group(process)
+    return env
+
+
 def main():
     check(sys.platform == "linux", "this proof requires Linux strace and /proc")
     strace = shutil.which("strace")
@@ -291,6 +317,33 @@ def main():
               "documentation package detail did not render")
         violations = narrow_violations(counts, opened, attempted, identity)
         check(not violations, f"documentation detail narrow-read assertion failed: {violations}")
+
+        packs_server = root / "packs-server"
+        run_checked([iyi, "build", "packs.iyi", "--no-color", "-o", str(packs_server)], env)
+        packs_env = prepare_packs_database(root, packs_server, env, identity)
+        status, _, body, counts, opened, attempted = trace_request(
+            root, packs_server, strace, packs_env, store, identity["index"],
+            "pack-detail", "/packages/proof", port_key="PACKS_PORT")
+        check(status == 200 and b"Documentation is available." in body and
+              (identity["selected_package"] + "@" + identity["selected_tag"]).encode() in body,
+              "pack detail did not render the documented version")
+        check(opened[identity["selected_record"]] > 0 and not attempted and
+              set(counts) == {identity["selected_record"]},
+              f"pack detail did not read only its own record: {dict(counts)}")
+        print("PASS pack detail: selected record read, no export or unrelated objects", flush=True)
+        record_file = store / identity["selected_record"]
+        record_bytes = record_file.read_bytes()
+        try:
+            record_file.unlink()
+            status, _, body, _, _, attempted = trace_request(
+                root, packs_server, strace, packs_env, store, identity["index"],
+                "pack-detail-missing-record", "/packages/proof", port_key="PACKS_PORT")
+            check(status == 200 and b"Documentation status is unavailable." in body and
+                  attempted[identity["selected_record"]] > 0,
+                  "pack detail negative control did not detect a missing record")
+            print("PASS pack detail control: missing record detected in response and trace", flush=True)
+        finally:
+            record_file.write_bytes(record_bytes)
 
         status, _, body, counts, opened, attempted = observe("search", "/search?q=Widget")
         check(status == 200 and b"Widget" in body, "nonempty search did not return the expected symbol")

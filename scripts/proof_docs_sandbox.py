@@ -710,7 +710,13 @@ def prove_catalog_publication(proof, h, status, error):
                                               plan_path, results, proof.image)
         name = "iyi-docs-catalog-" + uuid.uuid4().hex
         proof.names.append(name)
-        source = Path(__file__).resolve().parent.parent
+        repository = Path(__file__).resolve().parent.parent
+        source = root / "publisher-source"
+        (source / "scripts").mkdir(parents=True)
+        (source / "src").mkdir()
+        (source / "iyi.mod").write_text("module example.test/docs-publisher\n")
+        shutil.copyfile(repository / "scripts" / "docs_publish.iyi", source / "scripts" / "docs_publish.iyi")
+        shutil.copyfile(repository / "src" / "docs_store.iyi", source / "src" / "docs_store.iyi")
         published = proof.docker_cli(
             "run", "--rm", "--pull=never", "--name", name, "--network", "none", "--read-only",
             "--tmpfs", "/tmp:rw,exec,nosuid,size=768m,mode=1777",
