@@ -23,7 +23,7 @@ end
 def non_root? : Bool
   uid = ""
   File.read("/proc/self/status").lines.each do |line|
-    uid = line.split("\t")[1] if line.starts_with?("Uid:")
+    uid = line.split('\t')[1] if line.starts_with?("Uid:")
   end
   !uid.empty? && uid != "0"
 rescue
