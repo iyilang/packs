@@ -254,6 +254,32 @@ def controls(proof, h):
     print("PASS control: writable input, writable root and inert endpoint detected", flush=True)
 
 
+def memory_ceiling(proof):
+    """Docker's 2 GiB ceiling, measured on a container with the launcher's flags.
+
+    The allocation runs in its own container, not beside the held compile: the
+    kernel OOM-kills it, which ends that container, as the launcher expects.
+    """
+    name = "iyi-docs-memory-" + uuid.uuid4().hex
+    proof.names.append(name)
+    run = proof.docker_cli(
+        "run", "--name", name, "--pull=never", "--network", "none", "--read-only",
+        "--tmpfs", "/work:rw,exec,nosuid,size=768m,mode=1777",
+        "--tmpfs", "/tmp:rw,exec,nosuid,size=128m,mode=1777",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", UNPRIVILEGED,
+        "--pids-limit", "256", "--memory", "2g", "--memory-swap", "2g", "--cpus", "2",
+        proof.image, "timeout", "240", "awk",
+        'BEGIN { for (i = 0; i < 3000000; i++) a[i] = sprintf("%1000s", ""); print "survived" }',
+        check=False, timeout=300)
+    state = json.loads(proof.docker_cli("inspect", "--format", "{{json .State}}", name).stdout)
+    require(run.returncode == 137 and b"survived" not in run.stdout and state["Running"] is False,
+            f"memory.max did not kill an allocation past 2 GiB: exit {run.returncode}, "
+            f"state {state}, stderr {run.stderr.decode(errors='replace')[-300:]!r}")
+    print(f"PASS resource: memory.max killed an allocation past 2 GiB (exit {run.returncode}, "
+          f"OOMKilled {state.get('OOMKilled')})", flush=True)
+    proof.docker_cli("rm", "--force", name, check=False)
+
+
 def observe_live(proof, h, name):
     """Check configured and kernel-enforced ceilings while the real launcher runs."""
     info = proof.inspect(name)
@@ -302,15 +328,6 @@ def observe_live(proof, h, name):
     require(counter(kernel("/sys/fs/cgroup/cpu.stat"), "nr_throttled") > before,
             "cpu.max never throttled four busy processes")
     print("PASS resource: cpu.max throttled busy processes", flush=True)
-
-    before = counter(kernel("/sys/fs/cgroup/memory.events"), "oom_kill")
-    allocation = proof.execute(name, "timeout", "240", "awk",
-                               'BEGIN { for (i = 0; i < 3000000; i++) a[i] = sprintf("%1000s", ""); print "survived" }',
-                               timeout=300)
-    require(counter(kernel("/sys/fs/cgroup/memory.events"), "oom_kill") > before and b"survived" not in allocation.stdout,
-            "memory.max did not stop an allocation past 2 GiB")
-    require(proof.inspect(name)["State"]["Running"], "memory pressure stopped the documentation container")
-    print("PASS resource: memory.max killed an oversized allocation", flush=True)
 
     # Network: the namespace holds only loopback, and nothing reaches the endpoint, metadata or the internet.
     interfaces = proof.execute(name, "ls", "-1", "/sys/class/net", check=True).stdout.split()
@@ -561,6 +578,7 @@ def main():
                     controls(proof, h)
                     compilation(proof, h)
                     budgets(proof, h)
+                    memory_ceiling(proof)
                     fetch(proof, h)
                     iyi_denied(proof, h)
                     deterministic_fetch(proof, h)
