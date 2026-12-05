@@ -1,7 +1,7 @@
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc git libc6-dev socat \
     && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /opt/iyi \
