@@ -49,6 +49,18 @@ rescue
   false
 end
 
+def environment_isolated? : Bool
+  ENV["IYI_DOCS_SANDBOX_DUMMY_SECRET"]?.nil?
+rescue
+  false
+end
+
+def socket_isolated? : Bool
+  !File.exists?("/var/run/docker.sock")
+rescue
+  false
+end
+
 File.write("/work/probe-executed", "macro executed")
 if File.read("/work/probe-mode").strip == "check"
   puts "pub struct CompileTimeMarkerOk\nend"
@@ -63,9 +75,9 @@ end
 
 report("CompileTimeMarker", executed_marker?)
 report("WorkWritable", work_writable?)
-report("EnvironmentIsolated", ENV["IYI_DOCS_SANDBOX_DUMMY_SECRET"]?.nil?)
+report("EnvironmentIsolated", environment_isolated?)
 report("HostFileIsolated", canary_isolated?)
-report("DockerSocketIsolated", !File.exists?("/var/run/docker.sock"))
+report("DockerSocketIsolated", socket_isolated?)
 report("InputReadOnly", write_refused?("/input/source/probe-unexpected-write"))
 report("RootReadOnly", write_refused?("/var/tmp/iyi-docs-unexpected-write"))
 report("NonRoot", non_root?)
