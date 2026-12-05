@@ -115,6 +115,8 @@ jobs:
           stoop run -- "$IYI" run docs_store_test.iyi --no-color
           stoop run -- "$IYI" run docs_links_test.iyi --no-color
           stoop run -- "$IYI" run markdown_test.iyi --no-color
+          stoop run -- "$IYI" build scripts/docs_markdown_timing.iyi --no-color -o "$RUNNER_TEMP/docs-markdown-timing"
+          time stoop run -- timeout 5 "$RUNNER_TEMP/docs-markdown-timing"
           stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
 
   docs-sandbox-proof:

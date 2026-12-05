@@ -1,0 +1,8 @@
+module scripts/docs_markdown_timing
+
+import src/markdown::{render_markdown}
+
+input = "[" * 200_000
+result = render_markdown(input, "https://github.com/example/project/blob/main/")
+assert result == "<p>" + input + "</p>\n"
+puts "Markdown: rendered 200000 unmatched brackets"
