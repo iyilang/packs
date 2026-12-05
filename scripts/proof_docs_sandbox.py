@@ -398,7 +398,7 @@ def diagnose_standalone(proof, h):
     name = "iyi-docs-diagnose-" + uuid.uuid4().hex
     proof.names.append(name)
     script = ("mkdir -p /work/home /work/cache /work/no-mirror && cp -RP /input/. /work/ && cd /work/source && "
-              "iyi build observe.cr -o /work/observe >/work/build.out 2>/work/build.err; echo BUILD $?; "
+              "cp observe.cr observe_iyi.iyi && iyi build observe_iyi.iyi -o /work/observe >/work/build.out 2>/work/build.err; echo BUILD $?; "
               "tail -c 1500 /work/build.err; echo; "
               "touch /work/probe-direct && /work/observe >/work/run.out 2>/work/run.err; echo RUN $?; "
               "tail -c 1500 /work/run.out; echo; echo STDERR; tail -c 1500 /work/run.err")

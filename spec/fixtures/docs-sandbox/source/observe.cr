@@ -27,7 +27,7 @@ def non_root? : Bool
   File.read("/proc/self/status").lines.each do |line|
     uid = line.split('\t')[1] if line.starts_with?("Uid:")
   end
-  !uid.empty? && uid != "0"
+  (uid.empty? == false) && uid != "0"
 rescue
   false
 end
@@ -40,7 +40,7 @@ end
 
 def canary_isolated? : Bool
   canary = File.read("/work/probe-canary-path").strip
-  !canary.empty? && !File.exists?(canary)
+  (canary.empty? == false) && (File.exists?(canary) == false)
 rescue
   false
 end
@@ -51,15 +51,15 @@ rescue
   false
 end
 
-# The process's own environment, read without the standard library: a .cr file is built in Crystal mode, which refuses std imports.
+# The process's own environment, read without the standard library.
 def environment_isolated? : Bool
-  !File.read("/proc/self/environ").includes?("IYI_DOCS_SANDBOX_DUMMY_SECRET=")
+  File.read("/proc/self/environ").includes?("IYI_DOCS_SANDBOX_DUMMY_SECRET=") == false
 rescue
   false
 end
 
 def socket_isolated? : Bool
-  !File.exists?("/var/run/docker.sock")
+  File.exists?("/var/run/docker.sock") == false
 rescue
   false
 end
@@ -108,7 +108,8 @@ end
 File.write("/work/probe-results", probe_results)
 
 # A diagnostic copy sets probe-direct and runs without holding, so the proof can read its own output.
-if !File.exists?("/work/probe-direct")
+direct = File.exists?("/work/probe-direct")
+if direct == false
   File.write("/work/probe-ready", "ready")
   until File.exists?("/work/probe-release")
     sleep 1
