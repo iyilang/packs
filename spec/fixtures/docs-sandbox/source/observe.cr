@@ -30,6 +30,25 @@ rescue
   false
 end
 
+def executed_marker? : Bool
+  File.read("/work/probe-executed") == "macro executed"
+rescue
+  false
+end
+
+def canary_isolated? : Bool
+  canary = File.read("/work/probe-canary-path").strip
+  !canary.empty? && !File.exists?(canary)
+rescue
+  false
+end
+
+def routes_isolated? : Bool
+  File.read("/proc/net/route").lines.size <= 1
+rescue
+  false
+end
+
 File.write("/work/probe-executed", "macro executed")
 if File.read("/work/probe-mode").strip == "check"
   puts "pub struct CompileTimeMarkerOk\nend"
@@ -42,13 +61,12 @@ until File.exists?("/work/probe-release")
   sleep 1
 end
 
-canary = File.read("/work/probe-canary-path").strip
-report("CompileTimeMarker", File.read("/work/probe-executed") == "macro executed")
+report("CompileTimeMarker", executed_marker?)
 report("WorkWritable", work_writable?)
 report("EnvironmentIsolated", ENV["IYI_DOCS_SANDBOX_DUMMY_SECRET"]?.nil?)
-report("HostFileIsolated", !File.exists?(canary))
+report("HostFileIsolated", canary_isolated?)
 report("DockerSocketIsolated", !File.exists?("/var/run/docker.sock"))
 report("InputReadOnly", write_refused?("/input/source/probe-unexpected-write"))
 report("RootReadOnly", write_refused?("/var/tmp/iyi-docs-unexpected-write"))
 report("NonRoot", non_root?)
-report("NoRoutes", File.read("/proc/net/route").lines.size <= 1)
+report("NoRoutes", routes_isolated?)
