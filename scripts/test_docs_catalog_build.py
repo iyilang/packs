@@ -26,7 +26,7 @@ class CatalogBuildTest(unittest.TestCase):
         self.temp.cleanup()
 
     def test_build_then_reuse_and_separate_compilers(self):
-        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None):
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None, discovered=False):
             output.mkdir()
             (output / "record.json").write_text(json.dumps({"tag": tag, "commit": commit, "docs": {"status": "failed"}}))
         with mock.patch.object(catalog, "require_sandbox"), mock.patch.object(catalog.docs_build, "build", side_effect=build) as runner:
@@ -42,7 +42,7 @@ class CatalogBuildTest(unittest.TestCase):
 
     def test_rejected_tag_does_not_block_later_tag(self):
         self.plan["modules"][0]["versions"].append({"tag": "v1.0.1", "object": COMMIT})
-        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None):
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None, discovered=False):
             output.mkdir()
             status = "failed" if tag == "v1.0.0" else "built"
             (output / "record.json").write_text(json.dumps({"tag": tag, "commit": commit, "docs": {"status": status}}))
@@ -62,7 +62,7 @@ class CatalogBuildTest(unittest.TestCase):
 
     def test_budget_records_are_retried_in_a_later_attempt(self):
         self.plan["modules"][0]["versions"].append({"tag": "v1.0.1", "object": COMMIT})
-        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None):
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None, discovered=False):
             output.mkdir()
             (output / "record.json").write_text(json.dumps({"tag": tag, "commit": commit, "docs": {"status": "failed", "kind": "compile"}}))
         with mock.patch.object(catalog, "require_sandbox"), mock.patch.object(catalog, "MAX_ATTEMPT_BUILDS", 1), mock.patch.object(catalog.docs_build, "build", side_effect=build) as runner:

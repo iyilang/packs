@@ -168,7 +168,39 @@ def write_budget(output, module, tag, commit, alias, reason):
         return _write_result(Path(temp), output, record)
 
 
-def build(image, module, tag, commit, alias, compiler, lines_command, output, *, deadline=None):
+# Pinned fetch failures with a known, deterministic cause. Other exit 43 and 45 results stay fail-closed.
+UNAVAILABLE_TEXT = (
+    "error: unable to read askpass response from '/bin/false'",
+    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+)
+
+
+def fetch_failure_reason(status, err, module, tag, discovered):
+    """The reason to record for a classified fetch failure, or None to keep it a raise.
+
+    Exit 43 with git's tag-not-found text is recorded for any module. Exit 43 with
+    the credential prompt is recorded only when discovery listed the module, which
+    the catalog guarantees for every planned module. Exit 45 with iyi's requirement
+    error is recorded for any module.
+    """
+    lines = [line for line in err.decode("utf-8", "replace").splitlines()
+             if line and not line.startswith("IYI_DOCS_")]
+    if status == 43:
+        missing = f"fatal: Remote branch {tag} not found in upstream origin"
+        if missing in lines and set(lines) <= {f"warning: Could not find remote branch {tag} to clone.", missing}:
+            return missing
+        if discovered and lines == list(UNAVAILABLE_TEXT):
+            return "repository unavailable or private"
+        return None
+    if status == 45:
+        requirement = re.compile(rf"Error: get: {re.escape(module)} has no {re.escape(tag)}; its versions are .+")
+        errors = [line for line in lines if line.startswith("Error:")]
+        if len(errors) == 1 and requirement.fullmatch(errors[0]):
+            return errors[0]
+    return None
+
+
+def build(image, module, tag, commit, alias, compiler, lines_command, output, *, deadline=None, discovered=False):
     parse_module(module)
     if not parse_version(tag) or not SHA.fullmatch(commit):
         raise ValueError("invalid tag or commit")
@@ -223,6 +255,9 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                     return fail("fetch", "dependency origin is not allowed")
                 if status in (44, 46):
                     return fail("fetch", status_reason(err, "tag changed during fetch"))
+                reason = fetch_failure_reason(status, err, module, tag, discovered)
+                if reason is not None:
+                    return fail("fetch", reason)
                 raise RuntimeError("dependency fetch could not be established: " + status_reason(err, "upstream or runner failure"))
             try:
                 for name in ("source", "cache", "consumer"):

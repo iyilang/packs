@@ -165,5 +165,55 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([call.args[2] for call in sandbox.call_args_list], ["fetch", "doc"])
 
 
+class FetchFailureRecordTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def fetch_fails(self, status, text, discovered=False):
+        output = self.root / f"out-{len(list(self.root.glob('out-*')))}"
+        with mock.patch.object(builder.docs_sandbox, "run", return_value=(status, b"", FETCH_MARKER + text)):
+            return builder.build(IMAGE, "github.com/o/p", "v1.0.0", COMMIT, "p", "0.22.0", None,
+                                 output, discovered=discovered)
+
+    def test_missing_tag_is_a_per_tag_fetch_record(self):
+        result = self.fetch_fails(43, b"warning: Could not find remote branch v1.0.0 to clone.\n"
+                                      b"fatal: Remote branch v1.0.0 not found in upstream origin\n")
+        self.assertEqual(result["docs"], {"status": "failed", "kind": "fetch",
+                                          "reason": "fatal: Remote branch v1.0.0 not found in upstream origin"})
+
+    def test_bad_requirement_is_a_per_tag_fetch_record(self):
+        result = self.fetch_fails(45, b"Note: switching to 'abc'.\n"
+                                      b"Error: get: github.com/o/p has no v1.0.0; its versions are v0.1.0, v0.2.0\n")
+        self.assertEqual(result["docs"], {"status": "failed", "kind": "fetch",
+                                          "reason": "Error: get: github.com/o/p has no v1.0.0; its versions are v0.1.0, v0.2.0"})
+
+    def test_credential_prompt_is_recorded_only_for_a_discovered_module(self):
+        prompt = (b"error: unable to read askpass response from '/bin/false'\n"
+                  b"fatal: could not read Username for 'https://github.com': terminal prompts disabled\n")
+        result = self.fetch_fails(43, prompt, discovered=True)
+        self.assertEqual(result["docs"], {"status": "failed", "kind": "fetch",
+                                          "reason": "repository unavailable or private"})
+        with self.assertRaisesRegex(RuntimeError, "could not be established"):
+            self.fetch_fails(43, prompt)
+
+    def test_other_fetch_failures_stay_fail_closed(self):
+        with self.assertRaisesRegex(RuntimeError, "could not be established"):
+            self.fetch_fails(43, b"fatal: unable to access 'https://github.com/o/p.git/': Could not resolve host\n")
+        with self.assertRaisesRegex(RuntimeError, "could not be established"):
+            self.fetch_fails(43, b"warning: Could not find remote branch v1.0.0 to clone.\n"
+                                 b"fatal: Remote branch v1.0.0 not found in upstream origin\n"
+                                 b"fatal: unrelated failure\n")
+        with self.assertRaisesRegex(RuntimeError, "could not be established"):
+            self.fetch_fails(45, b"Error: get: github.com/o/p has no v1.0.0; its versions are v0.1.0\n"
+                                 b"Error: unrelated failure\n")
+
+    def test_missing_tag_without_the_warning_line_is_still_recorded(self):
+        result = self.fetch_fails(43, b"fatal: Remote branch v1.0.0 not found in upstream origin\n")
+        self.assertEqual(result["docs"], {"status": "failed", "kind": "fetch",
+                                          "reason": "fatal: Remote branch v1.0.0 not found in upstream origin"})
+
+
 if __name__ == "__main__":
     unittest.main()

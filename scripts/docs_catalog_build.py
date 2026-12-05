@@ -116,7 +116,7 @@ def build_plan(plan, results, image, compiler, lines):
             backup = results / (output.name + ".previous")
             if replacement.exists() or replacement.is_symlink() or backup.exists() or backup.is_symlink():
                 raise RuntimeError("unfinished budget-result replacement exists")
-            docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, replacement, deadline=deadline)
+            docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, replacement, deadline=deadline, discovered=True)
             attempts += 1
             per_module[module] = per_module.get(module, 0) + 1
             os.rename(output, backup)
@@ -135,7 +135,7 @@ def build_plan(plan, results, image, compiler, lines):
                 aliases[module] = alias_for(module, tag, lines)
             attempts += 1
             per_module[module] = per_module.get(module, 0) + 1
-            docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, output, deadline=deadline)
+            docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, output, deadline=deadline, discovered=True)
         built += 1
         print(f"docs catalog: {module}@{tag} recorded", flush=True)
     return total, built, reused

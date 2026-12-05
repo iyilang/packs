@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -47,6 +48,18 @@ PROBES = {
 def require(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+FAILURES = []
+
+
+def run_step(label, function, *args):
+    """Run one group of observations. A failure is recorded, and the remaining groups still run."""
+    try:
+        function(*args)
+    except Exception as error:
+        FAILURES.append(f"{label}: {type(error).__name__}: {error}")
+        print(f"FAIL {label}: {type(error).__name__}: {error}", flush=True)
 
 
 def counter(text, key):
@@ -345,7 +358,36 @@ def observe_live(proof, h, name):
     require(proof.execute(name, "touch", "/work/probe-exec-write").returncode == 0, "/work is not writable")
     require(proof.execute(name, "touch", "/input/source/probe-exec-write").returncode != 0, "input is writable")
     require(proof.execute(name, "touch", "/var/tmp/probe-exec-write").returncode != 0, "the root filesystem is writable")
+    require(h.canary.is_file(), "the host canary file was not created")
+    require(proof.execute(name, "sh", "-c", f"cat {h.canary} >/dev/null 2>&1").returncode != 0,
+            "the host canary file is readable from the container")
     print("PASS confinement: non-root, dummy env absent, docker socket absent, input and root readonly", flush=True)
+
+
+def diagnose_helper(proof, name):
+    """Run a copy of the built helper with probe-direct set, and print its own output and exit status.
+
+    The copy skips the hold, so the held compile is unaffected. Diagnostic only: its outcome is printed, not required.
+    """
+    found = proof.execute(name, "sh", "-c", "find /tmp /work -maxdepth 3 -type f -perm -100 2>/dev/null", timeout=60)
+    paths = found.stdout.decode(errors="replace").split()
+    binaries = [path for path in paths if "observe" in path] or paths
+    print(f"DIAG executables: {paths[:12]}", flush=True)
+    if len(binaries) != 1:
+        print("DIAG helper binary is not unique, so it was not run", flush=True)
+        return
+    copied = proof.execute(name, "sh", "-c",
+                           f"cp {binaries[0]} /work/observe-copy && chmod 755 /work/observe-copy && touch /work/probe-direct",
+                           timeout=60)
+    if copied.returncode != 0:
+        print(f"DIAG copy failed: {copied.stderr.decode(errors='replace')[-300:]}", flush=True)
+        return
+    proof.execute(name, "sh", "-c",
+                  "timeout 60 /work/observe-copy >/work/diag.out 2>/work/diag.err; echo $? >/work/diag.rc", timeout=120)
+    status = proof.execute(name, "cat", "/work/diag.rc").stdout.decode().strip()
+    output = proof.execute(name, "cat", "/work/diag.out").stdout.decode(errors="replace")
+    errors = proof.execute(name, "cat", "/work/diag.err").stdout.decode(errors="replace")
+    print(f"DIAG direct helper exit {status}; stdout {output[-1500:]!r}; stderr {errors[-1500:]!r}", flush=True)
 
 
 def compilation(proof, h):
@@ -363,16 +405,21 @@ def compilation(proof, h):
     running = proof.launch_async(h.workspace, "doc")
     try:
         proof.wait_for_file(running, "/work/probe-ready")
+        lines = proof.execute(running.name, "cat", "/work/probe-results", check=True).stdout.decode().splitlines()
+        require(len(lines) == 9 and all(line.endswith("=Ok") for line in lines),
+                f"confinement probes were not all Ok before the compile was released: {lines}")
+        print("PASS probes: all nine confinement probes held before the compile was released", flush=True)
         marker = proof.execute(running.name, "cat", "/work/probe-executed", check=True)
         require(marker.stdout == b"macro executed", "compile-time side effect was not observed inside the container")
         require(not (h.workspace / "probe-executed").exists(), "compile-time side effect escaped into host input")
         print("PASS macro: side effect observed in container workdir and absent from host input", flush=True)
         observe_live(proof, h, running.name)
+        diagnose_helper(proof, running.name)
         proof.execute(running.name, "touch", "/work/probe-release", check=True)
         status, raw, error = running.finish(proof, 300)
     finally:
         running.abandon(proof)
-    require(status == 0 and COMPILER_MARKER in error, f"documentation build failed: {status} {error[-400:]!r}")
+    require(status == 0 and COMPILER_MARKER in error, f"documentation build failed: {status} {error[-3000:]!r}")
     export = json.loads(raw)
     require(export.get("package") == "github.com/example/probe" and export.get("compiler") == COMPILER,
             "the export names the wrong package or compiler")
@@ -510,6 +557,7 @@ def iyi_denied(proof, h):
 
 
 PRODUCTION_RESOLVE = 'iyi get "$2@$3" --as "$4" >&2 || exit 45'
+PRODUCTION_DIFF = 'diff -qr /work/source "$resolved" >/dev/null ||'
 
 
 def resolve_as(requirement):
@@ -555,6 +603,59 @@ def deterministic_fetch(proof, h):
     require(h.endpoint.requests == [f"/{h.token}"], "a deterministic fetch failure reached the inert endpoint")
 
 
+def mismatch_transform(script):
+    """Change the fetched tree after iyi resolves the tag, so the production comparison must refuse it."""
+    require(script.count(PRODUCTION_DIFF) == 1, "the production comparison line changed")
+    return script.replace(PRODUCTION_DIFF, 'echo tampered > /work/source/TAMPERED; ' + PRODUCTION_DIFF)
+
+
+def mismatch_control(proof, h):
+    """Negative control: a tree that changes after iyi resolves the tag must fail the comparison with exit 46."""
+    proof.fetch_transform = mismatch_transform
+    try:
+        status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
+    finally:
+        proof.fetch_transform = None
+    require(status == 46 and b"tag changed during dependency fetch" in error,
+            f"a changed tree was not refused with exit 46: {status} {error[-600:]!r}")
+    print("PASS control: a tree that changes after resolution fails the comparison with exit 46", flush=True)
+
+
+def negative_network_control(proof, h):
+    """Negative control: a documentation container given a bridge network must fail the isolation check."""
+    original = sandbox.command
+
+    def bridged(*args, **kwargs):
+        argv = original(*args, **kwargs)
+        if args[3] == "doc":
+            argv[argv.index("--network") + 1] = "bridge"
+        return argv
+
+    sandbox.command = bridged
+    (h.workspace / "probe-mode").write_text("doc\n")
+    running = None
+    try:
+        running = proof.launch_async(h.workspace, "doc")
+        proof.wait_for_file(running, "/work/probe-ready")
+        try:
+            observe_live(proof, h, running.name)
+        except AssertionError as error:
+            require("not isolated" in str(error), f"the control failed for the wrong reason: {error}")
+            print("PASS control: a documentation container given a bridge network fails the isolation check", flush=True)
+            return
+        raise AssertionError("a documentation container given a bridge network passed the isolation check")
+    finally:
+        sandbox.command = original
+        if running is not None:
+            running.abandon(proof)
+
+
+def check_leftover(proof):
+    leftover = proof.docker_cli("ps", "-a", "--filter", "name=iyi-docs-", "--format", "{{.Names}}")
+    require(not leftover.stdout.split(), f"containers left behind: {leftover.stdout.decode().split()}")
+    print("PASS cleanup: no named sandbox containers remain", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("image_id", help="local sha256 image ID of the pinned documentation sandbox")
@@ -578,23 +679,27 @@ def main():
                 try:
                     h = Harness(gateway, endpoint.server_port, uuid.uuid4().hex, endpoint, canary,
                                 prepare_workspace(scratch, canary))
-                    controls(proof, h)
-                    deterministic_fetch(proof, h)
-                    compilation(proof, h)
-                    budgets(proof, h)
-                    memory_ceiling(proof)
-                    fetch(proof, h)
-                    iyi_denied(proof, h)
+                    run_step("control", controls, proof, h)
+                    run_step("deterministic fetch", deterministic_fetch, proof, h)
+                    run_step("compile", compilation, proof, h)
+                    run_step("ceilings", budgets, proof, h)
+                    run_step("memory ceiling", memory_ceiling, proof)
+                    run_step("fetch", fetch, proof, h)
+                    run_step("resolver denial", iyi_denied, proof, h)
+                    run_step("comparison control", mismatch_control, proof, h)
+                    run_step("network control", negative_network_control, proof, h)
                 finally:
                     endpoint.shutdown()
                     server.join(10)
                     endpoint.server_close()
-            leftover = proof.docker_cli("ps", "-a", "--filter", "name=iyi-docs-", "--format", "{{.Names}}")
-            require(not leftover.stdout.split(), f"containers left behind: {leftover.stdout.decode().split()}")
-            print("PASS cleanup: no named sandbox containers remain", flush=True)
+            run_step("cleanup", check_leftover, proof)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        print("Real Linux documentation sandbox proof passed: fetch, compile, import, ceilings, confinement, iyi-driven denial and cleanup. Redirect denial is covered only by scripts/test_docs_egress.py, with a fake upstream.")
+        if FAILURES:
+            for item in FAILURES:
+                print(f"NOT ESTABLISHED {item}", file=sys.stderr, flush=True)
+            raise SystemExit(f"docs sandbox proof: {len(FAILURES)} step(s) not established")
+        print("Real Linux documentation sandbox proof passed: every step ran and every observation held, including both negative controls. Redirect denial is covered only by scripts/test_docs_egress.py, with a fake upstream.", flush=True)
     finally:
         canary.unlink(missing_ok=True)
         if previous_dummy is None:
