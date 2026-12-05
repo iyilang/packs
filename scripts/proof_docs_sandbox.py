@@ -289,6 +289,8 @@ def observe_live(proof, h, name):
                           'i=0; while [ "$i" -lt 400 ]; do sleep 2 >/dev/null 2>&1 & i=$((i+1)); done; wait; echo "$i"',
                           timeout=180)
     refusal = forks.stderr.decode(errors="replace").strip()
+    # The refused shell exits while its sleeping children still hold pids. Let them finish before the next exec.
+    time.sleep(3)
     require(counter(kernel("/sys/fs/cgroup/pids.events"), "max") > before,
             f"pids.max never refused a fork: exit {forks.returncode} {refusal[-200:]!r}")
     print(f"PASS resource: pids.max refused a fork ({refusal.splitlines()[-1] if refusal else 'no stderr'})", flush=True)
