@@ -90,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev
+          sudo apt-get install -y libsqlite3-dev strace
           mkdir -p "$RUNNER_TEMP/docs-toolchain/iyi" "$RUNNER_TEMP/docs-toolchain/wasi"
           cd "$RUNNER_TEMP/docs-toolchain/iyi"
           gh release download v0.22.0 --repo iyilang/iyi --pattern 'iyi-0.22.0-linux-x86_64.tar.gz' --pattern SHA256SUMS
@@ -118,6 +118,14 @@ jobs:
           stoop run -- "$IYI" build scripts/docs_markdown_timing.iyi --no-color -o "$RUNNER_TEMP/docs-markdown-timing"
           time stoop run -- timeout 5 "$RUNNER_TEMP/docs-markdown-timing"
           stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
+      - name: Trace store reads and interrupted publication
+        env:
+          IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
+        run: |
+          set -euo pipefail
+          # Outside stoop: its Linux tracer uses ptrace, which strace cannot share.
+          python3 scripts/proof_docs_reads.py
+          python3 scripts/proof_docs_interrupt.py
 
   docs-sandbox-proof:
     name: Docs sandbox real Linux proof
