@@ -183,7 +183,7 @@ def object_counts(store, opened, attempted):
     return counts
 
 
-def trace_request(root, server, strace, base_env, store, index_path, label, url, port_key="PORT"):
+def trace_request(root, server, strace, base_env, store, index_path, label, url, port_key="PORT", expect_index=True):
     port = free_port()
     env = dict(base_env)
     env[port_key] = str(port)
@@ -218,7 +218,7 @@ def trace_request(root, server, strace, base_env, store, index_path, label, url,
     trace = raw.decode("utf-8", errors="strict")
     opened, attempted = parse_trace(store, trace)
     check(opened["current"] > 0, f"{label}: current pointer open was not observed")
-    check(opened[index_path] > 0, f"{label}: published index open was not observed")
+    check((opened[index_path] > 0) == expect_index, f"{label}: unexpected published index open count {opened[index_path]}")
     counts = object_counts(store, opened, attempted)
     exports = sum(n for path, n in counts.items() if path.startswith("exports/"))
     records = sum(n for path, n in counts.items() if path.startswith("builds/"))
@@ -377,7 +377,8 @@ def main():
         # Path-only pointers cannot authenticate their index and are refused.
         try:
             (store / "current").write_text(identity["index"] + "\n", encoding="utf-8")
-            status, _, _, counts, _, _ = observe("legacy-control", page)
+            status, _, _, counts, _, _ = trace_request(
+                root, server, strace, env, store, identity["index"], "legacy-control", page, expect_index=False)
             check(status == 503 and not counts, "legacy pointer was not refused before object reads")
             print("PASS legacy: path-only pointer refused before object reads", flush=True)
         finally:
