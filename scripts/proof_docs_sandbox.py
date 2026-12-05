@@ -343,6 +343,10 @@ def compilation(proof, h):
     running = proof.launch_async(h.workspace, "doc")
     try:
         proof.wait_for_file(running, "/work/probe-ready")
+        marker = proof.execute(running.name, "cat", "/work/probe-executed", check=True)
+        require(marker.stdout == b"macro executed", "compile-time side effect was not observed inside the container")
+        require(not (h.workspace / "probe-executed").exists(), "compile-time side effect escaped into host input")
+        print("PASS macro: side effect observed in container workdir and absent from host input", flush=True)
         observe_live(proof, h, running.name)
         proof.execute(running.name, "touch", "/work/probe-release", check=True)
         status, raw, error = running.finish(proof, 300)
