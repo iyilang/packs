@@ -154,10 +154,18 @@ class Proof:
 
     def launch(self, workspace, action, *args, **kwargs):
         before = len(self.names)
-        result = sandbox.run(self.image, workspace, action, *args, **kwargs)
+        status, output, error = sandbox.run(self.image, workspace, action, *args, **kwargs)
         require(len(self.names) == before + 1, f"launcher did not name its {action} container")
-        self.container_gone(self.names[-1])
-        return result
+        name = self.names[-1]
+        inspected = self.docker_cli("inspect", "--format", "{{json .State}}", name, check=False)
+        if inspected.returncode == 0 or b"No such" not in inspected.stderr:
+            raise AssertionError(
+                f"container {name} was not removed after the {action} launch: "
+                f"launcher status {status}, launcher stderr tail {error[-400:]!r}, "
+                f"inspect return code {inspected.returncode}, "
+                f"inspect stdout tail {inspected.stdout[-400:]!r}, "
+                f"inspect stderr tail {inspected.stderr[-400:]!r}")
+        return status, output, error
 
     def launch_async(self, workspace, action, *args, **kwargs):
         before = len(self.names)
@@ -448,17 +456,20 @@ def iyi_denied(proof, h):
     config, markers and cleanup still run, and nothing is fetched from GitHub.
     """
     before = list(h.endpoint.requests)
+    # iyi's own exits 124 and 125 become 1 below, so the launcher's codes stay distinct.
     proof.fetch_script = (
         'echo "IYI_DOCS_FETCH_STARTED" >&2; '
         "mkdir -p /work/home /work/cache /work/consumer && "
         "printf 'module example.test/docs-consumer\\n' > /work/consumer/iyi.mod && "
-        "cd /work/consumer && iyi get 127.0.0.1/denied/fixture@v0.0.1 --as denied"
+        "cd /work/consumer || exit 1; status=0; iyi get 127.0.0.1/denied/fixture@v0.0.1 --as denied || status=$?; "
+        'if [ "$status" -eq 124 ] || [ "$status" -eq 125 ]; then status=1; fi; exit "$status"'
     )
     try:
         status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
     finally:
         proof.fetch_script = None
-    require(status != 0, f"iyi accepted a denied origin: {status} {error[-400:]!r}")
+    require(status not in (0, 124, 125),
+            f"iyi accepted a denied origin or the launcher failed: {status} {error[-400:]!r}")
     require(b"transport 'iyi-denied' not allowed" in error and DENIED_MARKER in error,
             f"iyi did not refuse the denied origin through its transport: {error[-600:]!r}")
     require(h.endpoint.requests == before, "the denied origin reached the inert endpoint")
