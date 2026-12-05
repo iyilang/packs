@@ -251,6 +251,7 @@ def controls(proof, h):
     require(written.read_text() == "control", "the writable positive control did not write")
     written.unlink()
     require(h.endpoint.requests == [f"/{h.token}"], "the inert endpoint did not record the positive control")
+    print("PASS control: writable input, writable root and inert endpoint detected", flush=True)
 
 
 def observe_live(proof, h, name):
@@ -289,6 +290,7 @@ def observe_live(proof, h, name):
                           check=True, timeout=180)
     require(forks.stdout.strip() == b"400", "the fork loop stopped before its 400 attempts")
     require(counter(kernel("/sys/fs/cgroup/pids.events"), "max") > before, "pids.max never refused a fork")
+    print("PASS resource: pids.max refused additional forks", flush=True)
 
     before = counter(kernel("/sys/fs/cgroup/cpu.stat"), "nr_throttled")
     proof.execute(name, "sh", "-c",
@@ -296,6 +298,7 @@ def observe_live(proof, h, name):
                   check=True, timeout=300)
     require(counter(kernel("/sys/fs/cgroup/cpu.stat"), "nr_throttled") > before,
             "cpu.max never throttled four busy processes")
+    print("PASS resource: cpu.max throttled busy processes", flush=True)
 
     before = counter(kernel("/sys/fs/cgroup/memory.events"), "oom_kill")
     allocation = proof.execute(name, "timeout", "240", "awk",
@@ -304,6 +307,7 @@ def observe_live(proof, h, name):
     require(counter(kernel("/sys/fs/cgroup/memory.events"), "oom_kill") > before and b"survived" not in allocation.stdout,
             "memory.max did not stop an allocation past 2 GiB")
     require(proof.inspect(name)["State"]["Running"], "memory pressure stopped the documentation container")
+    print("PASS resource: memory.max killed an oversized allocation", flush=True)
 
     # Network: the namespace holds only loopback, and nothing reaches the endpoint, metadata or the internet.
     interfaces = proof.execute(name, "ls", "-1", "/sys/class/net", check=True).stdout.split()
@@ -312,6 +316,7 @@ def observe_live(proof, h, name):
         reached = proof.execute(name, "curl", "--noproxy", "*", "--silent", "--max-time", "4",
                                 "--output", "/dev/null", url)
         require(reached.returncode != 0, f"the documentation container reached {url}")
+    print("PASS network: inert endpoint, link-local metadata and general egress denied", flush=True)
 
     # Identity and filesystem, observed from outside the compiler.
     require(proof.execute(name, "id", "-u", check=True).stdout.strip() == b"65534", "identity is not uid 65534")
@@ -320,6 +325,7 @@ def observe_live(proof, h, name):
     require(proof.execute(name, "touch", "/work/probe-exec-write").returncode == 0, "/work is not writable")
     require(proof.execute(name, "touch", "/input/source/probe-exec-write").returncode != 0, "input is writable")
     require(proof.execute(name, "touch", "/var/tmp/probe-exec-write").returncode != 0, "the root filesystem is writable")
+    print("PASS confinement: non-root, dummy env absent, docker socket absent, input and root readonly", flush=True)
 
 
 def compilation(proof, h):
@@ -332,6 +338,7 @@ def compilation(proof, h):
             and b"docs sandbox: input setup failed" in error
             and b"docs sandbox: start marker missing" in error,
             f"owner-only input was not refused before the compiler: {status} {error[-300:]!r}")
+    print("PASS input: mode 0700 refused and container removed", flush=True)
 
     running = proof.launch_async(h.workspace, "doc")
     try:
@@ -352,10 +359,12 @@ def compilation(proof, h):
     failed = sorted(name for name in types if name and name.endswith("Violation"))
     require(not failed, f"compile-time probes failed: {failed}")
     require(PROBES <= types, f"compile-time probe outcomes are missing: {sorted(PROBES - types)}")
+    print("PASS docs: JSON contains compiler-executed macro and confinement markers", flush=True)
 
     (h.workspace / "probe-mode").write_text("check\n")
     status, _, error = proof.launch(h.workspace, "check")
     require(status == 0 and COMPILER_MARKER in error, f"the checked import failed: {status} {error[-400:]!r}")
+    print("PASS import: real compiler checked fixture", flush=True)
 
 
 def budgets(proof, h):
@@ -374,12 +383,14 @@ def budgets(proof, h):
             running.abandon(proof)
         require(status == 124 and COMPILER_MARKER in error and b"sandbox timed out" in error,
                 f"the timeout did not stop the held compile: {status} {error[-300:]!r}")
+        print("PASS ceiling: held compile timed out and container was removed", flush=True)
 
         (h.workspace / "probe-mode").write_text("check\n")
         sandbox.MAX_STDOUT = 32
         status, output, error = proof.launch(h.workspace, "doc")
         require(status == 124 and len(output) == 32 and COMPILER_MARKER in error and b"stdout exceeded" in error,
                 f"the stdout ceiling did not stop the compile: {status} {len(output)} {error[-300:]!r}")
+        print("PASS ceiling: stdout limit enforced", flush=True)
         sandbox.MAX_STDOUT = original_limits[1]
 
         source.write_text("module probe\nthis is not valid iyi !!!\n")
@@ -387,6 +398,7 @@ def budgets(proof, h):
         status, _, error = proof.launch(h.workspace, "doc")
         require(status == 124 and error.startswith(COMPILER_MARKER) and b"stderr exceeded" in error,
                 f"the stderr ceiling did not stop the compile: {status} {error[-300:]!r}")
+        print("PASS ceiling: stderr limit enforced", flush=True)
     finally:
         sandbox.TIMEOUTS["doc"], sandbox.MAX_STDOUT, sandbox.MAX_STDERR = original_limits
         source.write_text(original_source)
@@ -416,6 +428,7 @@ def fetch(proof, h):
             running = proof.launch_async(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT,
                                          stdout_sink=archive)
             require(entered.wait(120), "the fetch never reached its allowed GitHub origin")
+            print("PASS fetch: GitHub destination reached through proxy", flush=True)
             info = proof.inspect(running.name)
             require(info["State"]["Running"] and info["HostConfig"]["NetworkMode"] == "none",
                     "the fetch container is not networkless")
@@ -431,6 +444,7 @@ def fetch(proof, h):
             direct = proof.execute(running.name, "curl", "--noproxy", "*", "--silent", "--max-time", "4",
                                    "--connect-timeout", "2", f"http://{h.gateway}:{h.port}/{h.token}")
             require(direct.returncode != 0, "the fetch container reached the inert endpoint directly")
+            print("PASS fetch: disallowed endpoint and metadata denied through proxy, direct egress denied", flush=True)
             released.set()
             status, _, error = running.finish(proof, 360)
             require(status == 0 and FETCH_MARKER in error and DENIED_MARKER in error,
@@ -446,6 +460,7 @@ def fetch(proof, h):
     required_entries = {"source", "source/iyi.mod", "cache", f"cache/mod/{PACKAGE}@{PACKAGE_TAG}/iyi.mod",
                         "consumer", "consumer/iyi.mod", "tag-date"}
     require(required_entries <= entries, f"the fetch archive is missing {sorted(required_entries - entries)}")
+    print("PASS fetch: pinned tag and resolved dependencies archived", flush=True)
     require(h.endpoint.requests == [f"/{h.token}"], "the fetch reached the disallowed inert endpoint")
 
 
@@ -456,13 +471,12 @@ def iyi_denied(proof, h):
     config, markers and cleanup still run, and nothing is fetched from GitHub.
     """
     before = list(h.endpoint.requests)
-    # iyi's own exits 124 and 125 become 1 below, so the launcher's codes stay distinct.
+    # Match the production fetch script's handling of resolver failures.
     proof.fetch_script = (
         'echo "IYI_DOCS_FETCH_STARTED" >&2; '
         "mkdir -p /work/home /work/cache /work/consumer && "
         "printf 'module example.test/docs-consumer\\n' > /work/consumer/iyi.mod && "
-        "cd /work/consumer || exit 1; status=0; iyi get 127.0.0.1/denied/fixture@v0.0.1 --as denied || status=$?; "
-        'if [ "$status" -eq 124 ] || [ "$status" -eq 125 ]; then status=1; fi; exit "$status"'
+        "cd /work/consumer || exit 1; iyi get 127.0.0.1/denied/fixture@v0.0.1 --as denied >&2 || exit 45"
     )
     try:
         status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
@@ -473,6 +487,7 @@ def iyi_denied(proof, h):
     require(b"transport 'iyi-denied' not allowed" in error and DENIED_MARKER in error,
             f"iyi did not refuse the denied origin through its transport: {error[-600:]!r}")
     require(h.endpoint.requests == before, "the denied origin reached the inert endpoint")
+    print("PASS resolver: disallowed dependency refused with no endpoint connection", flush=True)
 
 
 def main():
@@ -509,6 +524,7 @@ def main():
                     endpoint.server_close()
             leftover = proof.docker_cli("ps", "-a", "--filter", "name=iyi-docs-", "--format", "{{.Names}}")
             require(not leftover.stdout.split(), f"containers left behind: {leftover.stdout.decode().split()}")
+            print("PASS cleanup: no named sandbox containers remain", flush=True)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         print("Real Linux documentation sandbox proof passed: fetch, compile, import, ceilings, confinement, iyi-driven denial and cleanup. Redirect denial is covered only by scripts/test_docs_egress.py, with a fake upstream.")

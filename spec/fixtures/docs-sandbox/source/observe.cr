@@ -1,3 +1,5 @@
+import std/env::{ENV}
+
 def report(name : String, passed : Bool) : Nil
   suffix = passed ? "Ok" : "Violation"
   puts "pub struct " + name + suffix + "\nend"
