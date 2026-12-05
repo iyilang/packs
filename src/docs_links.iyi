@@ -50,12 +50,16 @@ end
 
 pub def docs_details(root : String, base : String, repo : String) : DocsDetails?
   return nil if root.empty?
-  snapshot = DocsStore.new(root).read_current
+  store = DocsStore.new(root)
+  snapshot = store.read_current_metadata
   return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) if snapshot.is_a?(DocsStoreError)
   package = entries(snapshot.index, "modules").find { |item| text(item, "repo").downcase == repo.downcase }
   return DocsDetails.new("Documentation has not been built yet.", [] of DocsLink) unless package
   module_path = text(package, "module")
   versions = entries(package, "versions")
+  record_paths = versions.map { |version| text(version, "record") }
+  verified = store.read_selected(snapshot, record_paths)
+  return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) if verified.is_a?(DocsStoreError)
   return DocsDetails.new("No tagged release.", [] of DocsLink) if versions.empty?
   links = versions.map do |version|
     tag = text(version, "tag")

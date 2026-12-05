@@ -11,6 +11,7 @@ import std/text
 MAX_INDEX_BYTES = 67108864
 MAX_OBJECT_BYTES = 67108864
 MAX_CURRENT_BYTES = 1024
+MAX_INDEX_ENTRIES = 100000
 
 pub struct DocsStoreError
   getter message : String
@@ -34,6 +35,7 @@ end
     fun renameat(old_dir : Int32, old_path : UInt8*, new_dir : Int32, new_path : UInt8*) : Int32
     fun linkat(old_dir : Int32, old_path : UInt8*, new_dir : Int32, new_path : UInt8*, flags : Int32) : Int32
     fun unlinkat(dir : Int32, path : UInt8*, flags : Int32) : Int32
+    fun fsync(fd : Int32) : Int32
     fun __error : Int32*
   end
 {% elsif flag?(:linux) %}
@@ -43,12 +45,14 @@ end
       MKDIRAT = 258_i64
       RENAMEAT = 264_i64
       LINKAT = 265_i64
+      FSYNC = 74_i64
       UNLINKAT = 263_i64
     {% else %}
       OPENAT = 56_i64
       MKDIRAT = 34_i64
       RENAMEAT = 38_i64
       LINKAT = 37_i64
+      FSYNC = 82_i64
       UNLINKAT = 35_i64
     {% end %}
 
@@ -123,6 +127,16 @@ private def store_unlinkat(dir : Int64, name : String) : Nil
     StoreLinux.call(StoreLinux::UNLINKAT, dir, c_name.to_unsafe.address.to_i64, 0_i64)
   {% end %}
   nil
+end
+
+private def store_fsync(fd : Int64) : Bool
+  {% if flag?(:darwin) %}
+    StorePosix.fsync(fd.to_i32) == 0
+  {% elsif flag?(:linux) %}
+    StoreLinux.call(StoreLinux::FSYNC, fd, 0_i64, 0_i64) == 0_i64
+  {% else %}
+    false
+  {% end %}
 end
 
 {% if flag?(:darwin) %}
@@ -265,23 +279,51 @@ pub class DocsStore
     index_path = "index/" + generation + ".json"
     written = write_once(root, index_path, index_json)
     return written if written
-    replace_current(root, index_path + "\n")
+    replace_current(root, index_path + " " + SHA256.hexdigest(index_json) + "\n")
   end
 
   # Errors represent unavailable data, including a missing or bad current;
-  # they are never converted to an empty catalog.
+  # Full validation remains available to publishers and callers that need every export.
   def read_current : DocsSnapshot | DocsStoreError
+    read_current_with(nil)
+  end
+
+  # Metadata reads do not touch object files. Selected objects are checked below.
+  def read_current_metadata : DocsSnapshot | DocsStoreError
+    read_current_with({} of String => Bool)
+  end
+
+  # The selection is evaluated against the captured index, not a newly read
+  # current pointer. A concurrent publication cannot mix two generations.
+  def read_selected(snapshot : DocsSnapshot, requested : Array(String)) : DocsSnapshot | DocsStoreError
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    selected = {} of String => Bool
+    requested.each { |path| selected[path] = true }
+    validate_document(root, snapshot.index, selected)
+  end
+
+  private def read_current_with(selected : Hash(String, Bool)?) : DocsSnapshot | DocsStoreError
     root = open_root
     return DocsStoreError.new("store root unavailable") if root < 0
     defer __iyi_close(root)
     pointer = read_relative(root, "current", MAX_CURRENT_BYTES)
     return pointer if pointer.is_a?(DocsStoreError)
     return DocsStoreError.new("malformed current pointer") unless pointer.ends_with?("\n")
-    path = pointer[0, pointer.bytesize - 1]
+    fields = pointer[0, pointer.bytesize - 1].split(' ')
+    return DocsStoreError.new("malformed current pointer") unless fields.size == 1 || fields.size == 2
+    path = fields[0]
     return DocsStoreError.new("malformed current pointer") unless index_path?(path)
+    return DocsStoreError.new("malformed current digest") if fields.size == 2 && !hex_digest?(fields[1])
     json = read_relative(root, path, MAX_INDEX_BYTES)
     return json if json.is_a?(DocsStoreError)
-    snapshot = validate_index(root, json)
+    if fields.size == 2
+      return DocsStoreError.new("index digest mismatch") unless SHA256.hexdigest(json) == fields[1]
+    end
+    # A legacy path-only pointer has no digest, so retain its original full
+    # validation until a publisher installs a digest-bearing pointer.
+    snapshot = validate_index(root, json, fields.size == 1 ? nil : selected)
     return snapshot if snapshot.is_a?(DocsStoreError)
     generation = text_field(snapshot.index, "generation") || ""
     return DocsStoreError.new("index generation does not match current") unless path == "index/" + generation + ".json"
@@ -313,7 +355,10 @@ pub class DocsStore
     while i < parts.size - 1
       child = store_openat(dir, parts[i], DIR_FLAGS)
       if child < 0 && create
-        store_mkdirat(dir, parts[i])
+        if store_mkdirat(dir, parts[i]) && !store_fsync(dir)
+          __iyi_close(dir)
+          return -1_i64
+        end
         child = store_openat(dir, parts[i], DIR_FLAGS)
       end
       __iyi_close(dir)
@@ -351,8 +396,10 @@ pub class DocsStore
       if fd >= 0
         io = FileIO.new(fd, 4096, name)
         failure = io.write?(bytes)
+        flushing = io.flush?
+        synced = !failure && !flushing && store_fsync(fd)
         closing = io.close?
-        if failure || closing
+        if failure || flushing || !synced || closing
           store_unlinkat(dir, name)
           return DocsStoreError.new("cannot write staged file")
         end
@@ -371,16 +418,25 @@ pub class DocsStore
     name = path.split('/').last
     previous = read_at(dir, name, MAX_OBJECT_BYTES)
     if previous.is_a?(String)
-      return nil if previous == bytes
+      if previous == bytes
+        return DocsStoreError.new("cannot sync directory for #{path}") unless store_fsync(dir)
+        return nil
+      end
       return DocsStoreError.new("immutable path already has different bytes: #{path}")
     end
     staged = stage(dir, bytes)
     return staged if staged.is_a?(DocsStoreError)
     defer store_unlinkat(dir, staged)
-    return nil if store_linkat(dir, staged, name)
+    if store_linkat(dir, staged, name)
+      return DocsStoreError.new("cannot sync directory for #{path}") unless store_fsync(dir)
+      return nil
+    end
     # A concurrently created destination may be identical. Never replace it.
     previous = read_at(dir, name, MAX_OBJECT_BYTES)
-    return nil if previous.is_a?(String) && previous == bytes
+    if previous.is_a?(String) && previous == bytes
+      return DocsStoreError.new("cannot sync directory for #{path}") unless store_fsync(dir)
+      return nil
+    end
     DocsStoreError.new("cannot install immutable path: #{path}")
   end
 
@@ -389,6 +445,7 @@ pub class DocsStore
     return staged if staged.is_a?(DocsStoreError)
     defer store_unlinkat(root, staged)
     return DocsStoreError.new("cannot replace current") unless store_renameat(root, staged, "current")
+    return DocsStoreError.new("cannot sync current directory") unless store_fsync(root)
     nil
   end
 
@@ -415,9 +472,16 @@ pub class DocsStore
     end
     return false if parts[parts.size - 1] == ".json"
     return marker == 2 && parts.size >= 5 if parts[1] == "std"
-    marker >= 2 && parts.size == marker + 4
+    marker >= 2 && (parts.size == marker + 4 || parts.size == marker + 5)
   end
  
+  private def record_path?(path : String, base : String) : Bool
+    return true if path == base + ".json"
+    return false unless path.starts_with?(base + "/") && path.ends_with?(".json")
+    digest = path[base.bytesize + 1, path.bytesize - base.bytesize - 6]
+    hex_digest?(digest)
+  end
+
   private def export_has_module?(export : Any, name : String, raw_name : String) : Bool
     modules = array_field(export, "modules")
     return false unless modules
@@ -432,9 +496,14 @@ pub class DocsStore
     path == "exports/sha256/" + digest + ".json"
   end
 
-  private def validate_index(root : Int64, json : String) : DocsSnapshot | DocsStoreError
+  private def validate_index(root : Int64, json : String, selected : Hash(String, Bool)? = nil) : DocsSnapshot | DocsStoreError
     document = JSON.parse?(json)
     return DocsStoreError.new("invalid index JSON") unless document && document.as_h?
+    validate_document(root, document, selected)
+  end
+
+  private def validate_document(root : Int64, document : Any, selected : Hash(String, Bool)?) : DocsSnapshot | DocsStoreError
+    return DocsStoreError.new("invalid index JSON") unless document.as_h?
     schema = document["schema"]?
     return DocsStoreError.new("unsupported index schema") unless schema && schema.as_i64? == 1_i64
     generation = text_field(document, "generation")
@@ -454,6 +523,8 @@ pub class DocsStore
     std_modules = array_field(standard, "modules")
     std_exports = object_field(standard, "exports")
     return DocsStoreError.new("invalid standard library index") unless std_modules && std_exports
+    entry_count = modules.size + std_modules.size + objects.size + std_exports.as_h.size
+    return DocsStoreError.new("index exceeds the entry limit") if entry_count > MAX_INDEX_ENTRIES
 
     paths = {} of String => Bool
     sizes = {} of String => Int64
@@ -467,6 +538,9 @@ pub class DocsStore
       return DocsStoreError.new("invalid object metadata") unless path && digest && size && size >= 0_i64 && size <= MAX_OBJECT_BYTES && hex_digest?(digest)
       return DocsStoreError.new("unsafe object path") unless safe_path?(path) && (export_path?(path, digest) || build_path?(path))
       return DocsStoreError.new("duplicate object path") if paths.has_key?(path)
+      paths[path] = true
+      sizes[path] = size
+      next if selected && !selected.has_key?(path)
       raw = read_relative(root, path, MAX_OBJECT_BYTES)
       return raw if raw.is_a?(DocsStoreError)
       return DocsStoreError.new("object size mismatch: #{path}") unless raw.bytesize.to_i64 == size
@@ -479,15 +553,20 @@ pub class DocsStore
       else
         records[path] = content
       end
-      paths[path] = true
-      sizes[path] = size
     end
 
+    if selected
+      selected.each do |path, _|
+        return DocsStoreError.new("selected object missing from index: #{path}") unless paths.has_key?(path)
+      end
+    end
     seen_packages = {} of String => Bool
     modules.each do |package|
       name = text_field(package, "module")
       versions = array_field(package, "versions")
       return DocsStoreError.new("invalid package") unless name && safe_path?(name) && versions && nonempty_field?(package, "repo") && nonempty_field?(package, "name")
+      entry_count = entry_count + versions.size
+      return DocsStoreError.new("index exceeds the entry limit") if entry_count > MAX_INDEX_ENTRIES
       return DocsStoreError.new("duplicate package") if seen_packages.has_key?(name)
       seen_packages[name] = true
       return DocsStoreError.new("invalid description") if text_field(package, "description").nil?
@@ -503,7 +582,9 @@ pub class DocsStore
         install = object_field(release, "install")
         imports = array_field(release, "imports")
         record = text_field(release, "record")
-        return DocsStoreError.new("invalid version") unless tag && safe_segment?(tag) && commit && safe_segment?(commit) && nonempty_field?(release, "date") && docs && install && imports && record
+        return DocsStoreError.new("invalid version") unless tag && safe_segment?(tag) && commit && safe_segment?(commit) && docs && install && imports && record
+        entry_count = entry_count + imports.size
+        return DocsStoreError.new("index exceeds the entry limit") if entry_count > MAX_INDEX_ENTRIES
         return DocsStoreError.new("duplicate version") if tags.has_key?(tag)
         tags[tag] = true
         found_latest = true if latest_tag == tag
@@ -513,8 +594,8 @@ pub class DocsStore
         unless mod.raw.nil?
           return DocsStoreError.new("invalid module metadata") unless mod.as_h? && manifest_name && safe_path?(manifest_name) && array_field(mod, "require")
         end
-        expected_record = "builds/" + name + "/@v/" + tag + "/" + version + "/" + commit + ".json"
-        return DocsStoreError.new("missing or invalid build record") unless record == expected_record && paths.has_key?(record)
+        record_base = "builds/" + name + "/@v/" + tag + "/" + version + "/" + commit
+        return DocsStoreError.new("missing or invalid build record") unless record_path?(record, record_base) && paths.has_key?(record)
         return DocsStoreError.new("invalid imports") unless valid_imports?(imports)
         get = object_field(install, "get")
         return DocsStoreError.new("invalid install result") unless get && nonempty_field?(get, "command") && !text_field(install, "alias").nil?
@@ -524,16 +605,19 @@ pub class DocsStore
         return DocsStoreError.new("invalid install output") if output && output.as_s?.nil?
         state = text_field(docs, "status")
         return DocsStoreError.new("invalid documentation state") unless state == "built" || state == "failed" || state == "empty" || state == "pending"
+        date = release["date"]?
+        return DocsStoreError.new("invalid version date") unless date && (nonempty_field?(release, "date") || (state != "built" && date.raw.nil?))
         kind = docs["kind"]?
         reason = docs["reason"]?
         return DocsStoreError.new("invalid documentation kind") if kind && kind.as_s?.nil?
         return DocsStoreError.new("invalid documentation reason") if reason && reason.as_s?.nil?
         key = text_field(docs, "exports")
         if state == "built"
-          return DocsStoreError.new("missing compiler export") unless key && exports.has_key?(key)
-          export = exports[key]
+          return DocsStoreError.new("missing compiler export") unless key && paths.has_key?(key) && key.starts_with?("exports/sha256/")
           return DocsStoreError.new("built version has no manifest module") unless manifest_name
-          return DocsStoreError.new("compiler export package or version mismatch") unless text_field(export, "compiler") == version && text_field(export, "package") == manifest_name
+          if export = exports[key]?
+            return DocsStoreError.new("compiler export package or version mismatch") unless text_field(export, "compiler") == version && text_field(export, "package") == manifest_name
+          end
           declared = docs["bytes"]?
           if declared
             count = declared.as_i64?
@@ -542,8 +626,10 @@ pub class DocsStore
         elsif docs["exports"]?
           return DocsStoreError.new("non-built version references an export")
         end
-        stored = records[record]?
-        return DocsStoreError.new("build record does not match index: #{record}") unless stored && stored == release
+        if selected.nil? || selected.has_key?(record)
+          stored = records[record]?
+          return DocsStoreError.new("build record does not match index: #{record}") unless stored && stored == release
+        end
       end
       return DocsStoreError.new("latest version is missing") unless found_latest
     end
@@ -554,30 +640,37 @@ pub class DocsStore
       name = text_field(entry, "module")
       state = text_field(entry, "status")
       imports = array_field(entry, "imports")
-      return DocsStoreError.new("invalid standard module") unless name && safe_path?(name) && name.starts_with?("std/") && imports && valid_imports?(imports) && !text_field(entry, "summary").nil?
+      return DocsStoreError.new("invalid standard module") unless name && safe_path?(name) && name.starts_with?("std/") && imports && !text_field(entry, "summary").nil?
+      entry_count = entry_count + imports.size
+      return DocsStoreError.new("index exceeds the entry limit") if entry_count > MAX_INDEX_ENTRIES
+      return DocsStoreError.new("invalid standard imports") unless valid_imports?(imports)
       return DocsStoreError.new("duplicate standard module") if seen_std.has_key?(name)
       seen_std[name] = true
-      std_record = "builds/std/@v/" + version + "/" + name + ".json"
-      return DocsStoreError.new("missing standard build record") unless paths.has_key?(std_record)
+      std_base = "builds/std/@v/" + version + "/" + name
+      std_record = text_field(entry, "record") || (std_base + ".json")
+      return DocsStoreError.new("missing standard build record") unless record_path?(std_record, std_base) && paths.has_key?(std_record)
       return DocsStoreError.new("invalid standard documentation state") unless state == "built" || state == "failed" || state == "empty" || state == "pending"
       reference = standard_paths[name]?
       key = reference ? reference.as_s? : nil
       declared = text_field(entry, "exports")
       return DocsStoreError.new("invalid standard export reference") if entry["exports"]? && declared.nil?
       if state == "built"
-        return DocsStoreError.new("missing standard export") unless key && exports.has_key?(key)
+        return DocsStoreError.new("missing standard export") unless key && paths.has_key?(key) && key.starts_with?("exports/sha256/")
         return DocsStoreError.new("standard export reference mismatch") if declared && declared != key
-        export = exports[key]
-        raw_name = name[4, name.bytesize - 4]
-        package = text_field(export, "package")
-        root_package = raw_name.split('/')[0]
-        return DocsStoreError.new("standard export package or version mismatch") unless (package == raw_name || package == root_package || package == "std") && text_field(export, "compiler") == version
-        return DocsStoreError.new("standard export module mismatch") unless export_has_module?(export, name, raw_name)
+        if export = exports[key]?
+          raw_name = name[4, name.bytesize - 4]
+          package = text_field(export, "package")
+          root_package = raw_name.split('/')[0]
+          return DocsStoreError.new("standard export package or version mismatch") unless (package == raw_name || package == root_package || package == "std") && text_field(export, "compiler") == version
+          return DocsStoreError.new("standard export module mismatch") unless export_has_module?(export, name, raw_name)
+        end
       elsif reference || declared
         return DocsStoreError.new("non-built standard module references an export")
       end
-      stored = records[std_record]?
-      return DocsStoreError.new("standard build record does not match index: #{std_record}") unless stored && stored == entry
+      if selected.nil? || selected.has_key?(std_record)
+        stored = records[std_record]?
+        return DocsStoreError.new("standard build record does not match index: #{std_record}") unless stored && stored == entry
+      end
     end
     standard_paths.each do |name, _|
       return DocsStoreError.new("unknown standard export") unless seen_std.has_key?(name)

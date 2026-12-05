@@ -3,8 +3,9 @@ module docs_store_test
 import std/digest::{SHA256}
 import std/dir::{Dir}
 import std/file::{File, FileIO}
-import std/json::{JSON}
+import std/json::{Any, JSON}
 import src/docs_store::{DocsStore, DocsStoreError, DocsSnapshot}
+import src/docs_renderer::{DocsRenderer}
 
 # Each invocation gets its own directory under the runner's TMPDIR.
 root = File.tempfile("docs-store-test")
@@ -43,7 +44,7 @@ index = index.gsub("\"mod\":null", "\"mod\":#{manifest_json}")
 assert store.publish(index).nil?
 assert store.publish(index).nil?
 current = File.read(root + "/current")
-assert current == "index/one.json\n"
+assert current == "index/one.json " + SHA256.hexdigest(index) + "\n"
 assert File.read(root + "/index/one.json") == index
 snapshot = store.read_current
 assert snapshot.is_a?(DocsSnapshot)
@@ -51,6 +52,99 @@ snapshot = snapshot.as(DocsSnapshot)
 assert snapshot.index["modules"][0]["module"].as_s == module_name
 assert snapshot.exports[export_path]["compiler"].as_s == compiler
 assert snapshot.exports[export_path]["modules"][0]["module"].as_s == "library"
+
+# The pointer binds index bytes, including metadata not present in build records.
+File.write(root + "/index/one.json", index.gsub("Example", "Examplf"))
+assert store.read_current_metadata.is_a?(DocsStoreError)
+File.write(root + "/index/one.json", index)
+assert store.read_current_metadata.is_a?(DocsSnapshot)
+too_many = String.build do |buffer|
+  count = 0
+  while count < 100001
+    buffer << "null,"
+    count = count + 1
+  end
+end
+overflow = store.publish(index.gsub("\"objects\":[", "\"objects\":[" + too_many))
+assert overflow.is_a?(DocsStoreError)
+assert overflow.as(DocsStoreError).message == "index exceeds the entry limit"
+assert File.read(root + "/current") == current
+
+# A request for one package must not read another package's export. Removing
+# the unrelated object makes an accidental read observable without counters.
+other_module = "github.com/example/other"
+other_raw = raw.gsub(module_name, other_module).gsub("library", "other")
+other_export = store.put_export(other_raw).as(String)
+other_record_path = record_path.gsub("library", "other")
+other_record = record_bytes.gsub(module_name, other_module).gsub("library", "other").gsub(export_path, other_export).gsub(record_path, other_record_path).gsub("\"bytes\":#{raw.bytesize}", "\"bytes\":#{other_raw.bytesize}")
+assert store.put_record(other_record_path, other_record).nil?
+multi = JSON.parse(index)
+multi.as_h["generation"] = Any.new("multi")
+other_package = multi["modules"][0].to_json.gsub(module_name, other_module).gsub("library", "other").gsub(export_path, other_export).gsub(record_path, other_record_path).gsub("\"bytes\":#{raw.bytesize}", "\"bytes\":#{other_raw.bytesize}")
+multi["modules"].as_a << JSON.parse(other_package)
+multi["objects"].as_a << JSON.parse(%({"path":"#{other_export}","sha256":"#{SHA256.hexdigest(other_raw)}","bytes":#{other_raw.bytesize}}))
+multi["objects"].as_a << JSON.parse(%({"path":"#{other_record_path}","sha256":"#{SHA256.hexdigest(other_record)}","bytes":#{other_record.bytesize}}))
+assert store.publish(multi.to_json).nil?
+metadata = store.read_current_metadata.as(DocsSnapshot)
+renderer = DocsRenderer.new(metadata.index, metadata.exports)
+assert renderer.objects_for("/health").empty?
+assert renderer.objects_for("/does-not-exist").empty?
+selection = renderer.objects_for("/#{module_name}@v1.0.0/library")
+assert selection.includes?(export_path)
+assert selection.includes?(record_path)
+assert !selection.includes?(other_export)
+File.delete(root + "/" + other_export)
+assert store.read_current_metadata.is_a?(DocsSnapshot)
+File.write(root + "/current", "index/multi.json\n")
+assert store.read_current_metadata.is_a?(DocsStoreError)
+File.write(root + "/current", "index/multi.json " + SHA256.hexdigest(multi.to_json) + "\n")
+assert store.read_selected(metadata, renderer.objects_for("/does-not-exist")).is_a?(DocsSnapshot)
+assert renderer.page("/does-not-exist").status == 404
+selected = store.read_selected(metadata, selection)
+assert selected.is_a?(DocsSnapshot)
+selected = selected.as(DocsSnapshot)
+assert DocsRenderer.new(selected.index, selected.exports).page("/#{module_name}@v1.0.0/library").status == 200
+assert store.read_current.is_a?(DocsStoreError)
+assert store.read_selected(metadata, [other_export]).is_a?(DocsStoreError)
+File.write(root + "/" + export_path, raw.gsub("0.22.0", "0.21.0"))
+assert store.read_selected(metadata, selection).is_a?(DocsStoreError)
+File.write(root + "/" + export_path, raw)
+File.write(root + "/" + other_export, other_raw)
+# The captured generation stays coherent even if current changes before the object read.
+assert store.publish(index).nil?
+assert store.read_selected(metadata, selection).as(DocsSnapshot).index["generation"].as_s == "multi"
+
+# Unavailable builds may have no trustworthy commit date; built ones may not.
+failed = record_bytes.gsub("\"date\":\"2026-12-03\"", "\"date\":null").gsub("\"status\":\"built\",\"exports\":\"#{export_path}\",\"bytes\":#{raw.bytesize}", "\"status\":\"failed\"")
+failed_path = record_path.gsub("abc123", "fff123")
+failed = failed.gsub("\"commit\":\"abc123\"", "\"commit\":\"fff123\"").gsub(record_path, failed_path)
+assert store.put_record(failed_path, failed).nil?
+failed_index = index.gsub("\"date\":\"2026-12-03\"", "\"date\":null").gsub("\"status\":\"built\",\"exports\":\"#{export_path}\",\"bytes\":#{raw.bytesize}", "\"status\":\"failed\"").gsub("\"commit\":\"abc123\"", "\"commit\":\"fff123\"").gsub(record_path, failed_path).gsub(record_hash, SHA256.hexdigest(failed)).gsub("\"bytes\":#{record_bytes.bytesize}", "\"bytes\":#{failed.bytesize}").gsub("\"generation\":\"one\"", "\"generation\":\"failed\"")
+assert store.publish(failed_index).nil?
+assert store.publish(index.gsub("\"date\":\"2026-12-03\"", "\"date\":null")).is_a?(DocsStoreError)
+assert store.publish(index).nil?
+
+# Immutable record paths include an outcome identity, so an interrupted
+# publish cannot prevent a corrected build for the same commit.
+first_record_path = record_path.gsub("abc123.json", "abc123/" + SHA256.hexdigest("first") + ".json")
+first_record = record_bytes.gsub(record_path, first_record_path)
+assert store.put_record(first_record_path, first_record).nil?
+first_index = index.gsub(record_path, first_record_path).gsub(record_hash, SHA256.hexdigest(first_record)).gsub("\"bytes\":#{record_bytes.bytesize}", "\"bytes\":#{first_record.bytesize}").gsub("\"generation\":\"one\"", "\"generation\":\"first\"")
+assert store.publish(first_index).nil?
+interrupted_path = record_path.gsub("abc123.json", "abc123/" + SHA256.hexdigest("interrupted") + ".json")
+interrupted = record_bytes.gsub(record_path, interrupted_path).gsub("import library", "import interrupted")
+assert store.put_record(interrupted_path, interrupted).nil?
+assert File.read(root + "/current") == "index/first.json " + SHA256.hexdigest(first_index) + "\n"
+corrected_path = record_path.gsub("abc123.json", "abc123/" + SHA256.hexdigest("corrected") + ".json")
+corrected = record_bytes.gsub(record_path, corrected_path).gsub("import library", "import corrected")
+assert store.put_record(corrected_path, corrected).nil?
+corrected_index = index.gsub(record_path, corrected_path).gsub("import library", "import corrected").gsub(record_hash, SHA256.hexdigest(corrected)).gsub("\"bytes\":#{record_bytes.bytesize}", "\"bytes\":#{corrected.bytesize}").gsub("\"generation\":\"one\"", "\"generation\":\"corrected\"")
+assert store.publish(corrected_index).nil?
+assert File.read(root + "/index/first.json") == first_index
+assert File.read(root + "/" + first_record_path) == first_record
+assert File.read(root + "/" + interrupted_path) == interrupted
+assert store.read_current.as(DocsSnapshot).index["generation"].as_s == "corrected"
+assert store.publish(index).nil?
 
 # The route and record retain the catalog identity, while an old tag's
 # compiler export must match that tag's own, possibly renamed manifest.
@@ -70,7 +164,7 @@ mismatch = old_index.gsub("\"line\":\"import library\"", "\"line\":\"import othe
 mismatch_result = store.publish(mismatch)
 assert mismatch_result.is_a?(DocsStoreError)
 assert mismatch_result.as(DocsStoreError).message == "build record does not match index: #{old_record_path}"
-assert File.read(root + "/current") == "index/renamed.json\n"
+assert File.read(root + "/current") == "index/renamed.json " + SHA256.hexdigest(old_index) + "\n"
 File.write(root + "/index/forged.json", mismatch.gsub("\"generation\":\"renamed\"", "\"generation\":\"forged\""))
 File.write(root + "/current", "index/forged.json\n")
 assert store.read_current.is_a?(DocsStoreError)

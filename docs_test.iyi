@@ -60,6 +60,18 @@ assert renderer.page("/github.com/iyilang/miyrate@v123.0.0").status == 404
 renamed_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},{"module":"github.com/example/no-release","versions":[]},{"module":"github.com/example/queued","versions":[{"tag":"v1.0.0","docs":{"status":"queued"}}]}],"std":{"modules":[],"exports":{}}}))
 renamed_exports = JSON.parse(%({"x":{"package":"github.com/example/old.name","modules":[{"module":"old.name","types":[],"functions":[]}]}}))
 renamed = DocsRenderer.new(renamed_catalog, renamed_exports)
+
+# Import names come from the manifest, while source provenance comes from the
+# planned repository and checked commit, never the historical manifest name.
+provenance_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","repo":"other/wrong","latest":"v1.0.0","versions":[{"tag":"v1.0.0","commit":"abcdef1234567890","docs":{"status":"built","exports":"x"},"install":{"alias":"old_name","get":{"command":"iyi get github.com/example/current@v1.0.0 --as old_name","ok":true}},"imports":[]}]}],"std":{"modules":[],"exports":{}}}))
+provenance_exports = JSON.parse(%({"x":{"package":"github.com/other/old.name","compiler":"0.22.0","modules":[{"module":"old.name","types":[{"name":"Thing","kind":"class","visibility":"pub"}],"functions":[]}]}}))
+provenance = DocsRenderer.new(provenance_catalog, provenance_exports)
+provenance_module = provenance.page("/github.com/example/current@v1.0.0/old.name")
+assert provenance_module.body.includes?("https://github.com/example/current/blob/abcdef1234567890/old.name.iyi")
+assert provenance_module.body.includes?("import old_name")
+provenance_type = provenance.page("/github.com/example/current@v1.0.0/old.name/Thing")
+assert provenance_type.body.includes?("https://github.com/example/current/blob/abcdef1234567890/old.name.iyi")
+assert !provenance_type.body.includes?("https://github.com/other/old.name/blob/")
 assert renamed.page("/github.com/example/current").body.includes?("iyi get github.com/example/old.name@v1.0.0 --as old_name")
 assert renamed.page("/github.com/example/no-release").status == 200
 assert renamed.page("/github.com/example/no-release@v1.0.0").status == 404

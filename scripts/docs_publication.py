@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import tempfile
 import uuid
 from datetime import datetime, timezone
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docs_discover import SHA as COMMIT_SHA, parse_module, parse_version
 from docs_catalog_build import result_id
 
@@ -46,7 +48,10 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
         if state == "built":
             entry["exports"] = key
             mapping[name] = key
-        records.append({"path": f"builds/std/@v/{version}/{name}.json", "content": entry})
+        outcome_hash = hashlib.sha256(json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        record_path = f"builds/std/@v/{version}/{name}/{outcome_hash}.json"
+        entry["record"] = record_path
+        records.append({"path": record_path, "content": entry})
         modules.append(entry)
     generation = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:12]
     index = {"schema": 1, "generation": generation,
@@ -74,6 +79,11 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
             if not package["repo"] or not package["name"]:
                 raise ValueError("module has no repository identity or name")
             package["description"] = package["description"] or ""
+            readme = source.get("readme_markdown")
+            if readme is not None:
+                if not isinstance(readme, str):
+                    raise ValueError("invalid package README")
+                package["readme_markdown"] = readme
             package["versions"] = []
             for item in source["versions"]:
                 tag, commit = item["tag"], item["object"]
@@ -86,7 +96,9 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
                 release = json.loads(record_path.read_text())
                 if release.get("tag") != tag or release.get("commit") != commit:
                     raise ValueError("build result identity mismatch")
-                build_path = f"builds/{module}/@v/{tag}/{version}/{commit}.json"
+                release.pop("record", None)
+                outcome_hash = hashlib.sha256(json.dumps(release, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+                build_path = f"builds/{module}/@v/{tag}/{version}/{commit}/{outcome_hash}.json"
                 release["record"] = build_path
                 records.append({"path": build_path, "content": release})
                 package["versions"].append(release)

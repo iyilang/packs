@@ -25,7 +25,7 @@ router.before do |env|
 end
 
 router.get "/health" do |env|
-  snapshot = store.read_current
+  snapshot = store.read_current_metadata
   if snapshot.is_a?(DocsStoreError)
     env.response.status_code = 503
     env.text("documentation store unavailable")
@@ -35,15 +35,23 @@ router.get "/health" do |env|
 end
 
 router.get "/*path" do |env|
-  snapshot = store.read_current
-  if snapshot.is_a?(DocsStoreError)
+  metadata = store.read_current_metadata
+  if metadata.is_a?(DocsStoreError)
     env.response.status_code = 503
     env.text("Documentation is unavailable.")
   else
     path = "/" + (env.params.url["path"]? || "")
-    page = DocsRenderer.new(snapshot.index, snapshot.exports).page(path, env.params.query["q"]? || "")
-    env.response.status_code = page.status
-    env.text(page.body, content_type: page.content_type)
+    query = env.params.query["q"]? || ""
+    needed = DocsRenderer.new(metadata.index, metadata.exports).objects_for(path, query)
+    snapshot = needed.empty? ? metadata : store.read_selected(metadata, needed)
+    if snapshot.is_a?(DocsStoreError)
+      env.response.status_code = 503
+      env.text("Documentation is unavailable.")
+    else
+      page = DocsRenderer.new(snapshot.index, snapshot.exports).page(path, query)
+      env.response.status_code = page.status
+      env.text(page.body, content_type: page.content_type)
+    end
   end
 end
 

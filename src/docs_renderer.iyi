@@ -58,15 +58,25 @@ def link(path : String, label : String) : String
   "<a href=\"#{escaped(path)}\">#{escaped(label)}</a>"
 end
 
-def source_file(package : String, tag : String, mod : String, compiler : String) : String
+def source_file(package : String, repo : String, commit : String, mod : String, compiler : String) : String
   file = mod.split('/').map { |part| URI.encode_path_segment(part) }.join("/") + ".iyi"
   if package == "std"
     return "" if compiler.empty?
     return "https://github.com/iyilang/iyi/blob/" + URI.encode_path_segment("v" + compiler) + "/src/" + file
   end
-  parts = package.split('/')
-  return "" unless parts.size >= 3 && parts[0] == "github.com" && !tag.empty?
-  "https://github.com/" + URI.encode_path_segment(parts[1]) + "/" + URI.encode_path_segment(parts[2]) + "/blob/" + URI.encode_path_segment(tag) + "/" + file
+  parts = repo.split('/')
+  return "" unless parts.size >= 3 && parts[0] == "github.com" && !commit.empty?
+  parts = [parts[1], parts[2]]
+  parts.each do |part|
+    return "" if part.empty? || part == "." || part == ".."
+    part.each_byte do |b|
+      return "" unless (b >= 48_u8 && b <= 57_u8) || (b >= 65_u8 && b <= 90_u8) || (b >= 97_u8 && b <= 122_u8) || b == 45_u8 || b == 46_u8 || b == 95_u8
+    end
+  end
+  commit.each_byte do |b|
+    return "" unless (b >= 48_u8 && b <= 57_u8) || (b >= 97_u8 && b <= 102_u8)
+  end
+  "https://github.com/" + URI.encode_path_segment(parts[0]) + "/" + URI.encode_path_segment(parts[1]) + "/blob/" + URI.encode_path_segment(commit) + "/" + file
 end
 
 def breadcrumbs(package : String, base : String, mod : Any?, names : Array(String)) : String
@@ -286,11 +296,11 @@ def members(entries : Array(Any), label : String) : String
   end
 end
 
-def module_content(package : String, tag : String, mod : Any, base : String, compiler : String, record : Any?) : String
+def module_content(package : String, tag : String, mod : Any, base : String, compiler : String, record : Any?, repo : String) : String
   name = doc_module_name(mod, package == "std")
   String.build do |html|
     html << title_block("module", name)
-    source = source_file(package, tag, name, compiler)
+    source = source_file(package, repo, string(record, "commit"), name, compiler)
     html << "<p class=\"docs-ancestry\">" << link(source, "Source file") << "</p>" unless source.empty?
     html << use_block(package, tag, mod, "", record)
     types = public_items(module_api(mod), "types")
@@ -307,7 +317,7 @@ def module_content(package : String, tag : String, mod : Any, base : String, com
   end
 end
 
-def type_content(package : String, tag : String, mod : Any, entry : Any, names : Array(String), base : String, compiler : String, record : Any?) : String
+def type_content(package : String, tag : String, mod : Any, entry : Any, names : Array(String), base : String, compiler : String, record : Any?, repo : String) : String
   String.build do |html|
     params = items(entry, "type_parameters").map { |value| value.as_s? || "" }
     full_name = names.join("::") + (params.empty? ? "" : "(" + params.join(", ") + ")")
@@ -315,7 +325,7 @@ def type_content(package : String, tag : String, mod : Any, entry : Any, names :
     html << "<p class=\"docs-ancestry\">in " << link(base + "/" + doc_module_name(mod, package == "std"), doc_module_name(mod, package == "std"))
     alias_of = string(entry, "alias_of")
     html << " / alias of " << escaped(alias_of) unless alias_of.empty?
-    source = source_file(package, tag, doc_module_name(mod, package == "std"), compiler)
+    source = source_file(package, repo, string(record, "commit"), doc_module_name(mod, package == "std"), compiler)
     html << " / " << link(source, "Source file") unless source.empty?
     html << "</p>"
     html << use_block(package, tag, mod, names.first? || "", record)
@@ -409,6 +419,90 @@ end
 
 pub class DocsRenderer
   def initialize(@catalog : Any, @exports : Any)
+  end
+
+  # Select the immutable objects that this route can render.
+  def objects_for(request_path : String, query : String = "") : Array(String)
+    path = request_path
+    if path.ends_with?("/-/index.md")
+      path = path[0, path.size - "/-/index.md".size]
+    elsif path.ends_with?("/-/exports.json")
+      path = path[0, path.size - "/-/exports.json".size]
+    end
+    path = "/" if path.empty?
+    needed = [] of String
+    if path == "/search" && !query.empty?
+      items(@catalog, "modules").each do |pack|
+        if version = latest_version(pack)
+          docs = field(version, "docs")
+          if string(docs, "status") == "built"
+            needed << string(version, "record")
+            needed << string(docs, "exports")
+          end
+        end
+      end
+      std = field(@catalog, "std")
+      mapping = field(std, "exports")
+      items(std, "modules").each do |entry|
+        next unless string(entry, "status") == "built"
+        name = string(entry, "module")
+        needed << standard_record(entry, name)
+        needed << string(mapping, name)
+      end
+      return needed
+    end
+    return needed if path == "/" || path == "/browse" || path == "/std" || path == "/search"
+    if path.starts_with?("/std/")
+      std = field(@catalog, "std")
+      selected : Any? = nil
+      selected_name = ""
+      items(std, "modules").each do |entry|
+        name = string(entry, "module")
+        if (path == "/" + name || path.starts_with?("/" + name + "/")) && name.size > selected_name.size
+          selected = entry
+          selected_name = name
+        end
+      end
+      if selected
+        needed << standard_record(selected, selected_name)
+        if string(selected, "status") == "built"
+          needed << string(field(std, "exports"), selected_name)
+        end
+      end
+      return needed
+    end
+    raw = path[1, path.size - 1]
+    found : Any? = nil
+    name = ""
+    items(@catalog, "modules").each do |candidate|
+      candidate_name = string(candidate, "module")
+      if candidate_name.size > name.size && (raw == candidate_name || raw.starts_with?(candidate_name + "@") || raw.starts_with?(candidate_name + "/"))
+        found = candidate
+        name = candidate_name
+      end
+    end
+    return needed unless found
+    versions = items(found, "versions")
+    versions.each { |version| needed << string(version, "record") }
+    rest = raw[name.size, raw.size - name.size]
+    return needed if rest == "/versions"
+    tag = ""
+    if rest.starts_with?("@")
+      rest = rest[1, rest.size - 1]
+      tag = rest.split('/', 2)[0]
+    end
+    version = tag.empty? ? latest_version(found) : versions.find { |entry| string(entry, "tag") == tag }
+    if version
+      docs = field(version, "docs")
+      needed << string(docs, "exports") if string(docs, "status") == "built"
+    end
+    needed
+  end
+
+  private def standard_record(entry : Any, name : String) : String
+    recorded = string(entry, "record")
+    return recorded unless recorded.empty?
+    "builds/std/@v/" + string(field(@catalog, "compiler"), "version") + "/" + name + ".json"
   end
 
   def page(request_path : String, query : String = "") : DocsPage
@@ -717,9 +811,9 @@ pub class DocsRenderer
     title = entry ? names.join("::") : (mod ? module_name : package)
     markdown = markdown_for(import_package, tag, exp, mod, entry, names, pack, record)
     main = if entry && mod
-             type_content(import_package, tag, mod, entry, names, base, string(exp, "compiler"), record)
+             type_content(import_package, tag, mod, entry, names, base, string(exp, "compiler"), record, package)
            elsif mod
-             module_content(import_package, tag, mod, base, string(exp, "compiler"), record)
+             module_content(import_package, tag, mod, base, string(exp, "compiler"), record, package)
            else
              package_content(package, import_package, tag, exp, base, pack, record)
            end
