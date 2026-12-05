@@ -15,21 +15,43 @@ def text(value : Any, key : String) : String
   found ? (found.as_s? || "") : ""
 end
 
-def public_types(value : Any) : Array(Any)
-  api = value["api"]? || value
-  array(api, "types").select do |entry|
-    visibility = text(entry, "visibility")
-    visibility.empty? || visibility == "pub"
+MAX_LINES = 4096
+MAX_DEPTH = 32
+
+def truncated?(lines : Array(Tuple(String, String, String))) : Bool
+  !lines.empty? && lines[lines.size - 1][0] == "_truncated"
+end
+
+def truncate(lines : Array(Tuple(String, String, String))) : Nil
+  lines << {"_truncated", "", ""} unless truncated?(lines)
+end
+
+def add_line(lines : Array(Tuple(String, String, String)), kind : String, name : String, line : String) : Nil
+  if lines.size >= MAX_LINES
+    truncate(lines)
+  else
+    lines << {kind, name, line}
   end
 end
 
-def type_lines(package : String, mod : Any, entry : Any, root : String, alias_name : String, lines : Array(Tuple(String, String, String))) : Nil
+def type_lines(package : String, mod : Any, entry : Any, root : String, alias_name : String, lines : Array(Tuple(String, String, String)), depth : Int32) : Nil
+  return if truncated?(lines)
+  if depth > MAX_DEPTH
+    truncate(lines)
+    return
+  end
+  visibility = text(entry, "visibility")
+  return unless visibility.empty? || visibility == "pub"
   name = text(entry, "name")
   first = root.empty? ? name : root
   module_name = text(mod, "module")
   module_name = "std/" + module_name if package == "std" && !module_name.starts_with?("std/")
-  lines << {"type", module_name, import_line(package, mod, first, alias_name)}
-  public_types(entry).each { |child| type_lines(package, mod, child, first, alias_name, lines) }
+  add_line(lines, "type", module_name, import_line(package, mod, first, alias_name))
+  api = entry["api"]? || entry
+  array(api, "types").each do |child|
+    break if truncated?(lines)
+    type_lines(package, mod, child, first, alias_name, lines, depth + 1)
+  end
 end
 
 path = ENV["DOCS_EXPORT"]? || ""
@@ -45,21 +67,28 @@ lines = [] of Tuple(String, String, String)
 mods = array(exp, "modules")
 if example = example_module(package, exp)
   name = text(example, "module")
-  lines << {"example", name, import_line(package, example, "", alias_name)}
+  add_line(lines, "example", name, import_line(package, example, "", alias_name))
 end
 mods.each do |mod|
+  break if truncated?(lines)
   name = text(mod, "module")
   name = "std/" + name if package == "std" && !name.starts_with?("std/")
-  lines << {"module", name, import_line(package, mod, "", alias_name)}
-  public_types(mod).each { |entry| type_lines(package, mod, entry, "", alias_name, lines) }
+  add_line(lines, "module", name, import_line(package, mod, "", alias_name))
+  api = mod["api"]? || mod
+  array(api, "types").each do |entry|
+    break if truncated?(lines)
+    type_lines(package, mod, entry, "", alias_name, lines, 0)
+  end
 end
 puts JSON.build { |json|
   json.object do
     json.field("alias", alias_name)
     json.field("get", package == "std" ? "" : get_line(package, version, alias_name))
+    json.field("truncated", truncated?(lines))
     json.field("imports") do
       json.array do
         lines.each do |entry|
+          next if entry[0] == "_truncated"
           json.object do
             json.field("kind", entry[0])
             json.field("module", entry[1])

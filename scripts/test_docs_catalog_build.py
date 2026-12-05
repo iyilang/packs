@@ -26,10 +26,10 @@ class CatalogBuildTest(unittest.TestCase):
         self.temp.cleanup()
 
     def test_build_then_reuse_and_separate_compilers(self):
-        def build(image, module, tag, commit, alias, compiler, lines, output):
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None):
             output.mkdir()
             (output / "record.json").write_text(json.dumps({"tag": tag, "commit": commit, "docs": {"status": "failed"}}))
-        with mock.patch.object(catalog.docs_build, "build", side_effect=build) as runner:
+        with mock.patch.object(catalog, "require_sandbox"), mock.patch.object(catalog.docs_build, "build", side_effect=build) as runner:
             self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper), (1, 1, 0))
             self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper), (1, 0, 1))
             self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.23.0", self.helper), (1, 1, 0))
@@ -39,6 +39,36 @@ class CatalogBuildTest(unittest.TestCase):
         self.plan["modules"][0]["discovery"] = {"status": "failed"}
         with self.assertRaisesRegex(ValueError, "incomplete"):
             catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper)
+
+    def test_rejected_tag_does_not_block_later_tag(self):
+        self.plan["modules"][0]["versions"].append({"tag": "v1.0.1", "object": COMMIT})
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None):
+            output.mkdir()
+            status = "failed" if tag == "v1.0.0" else "built"
+            (output / "record.json").write_text(json.dumps({"tag": tag, "commit": commit, "docs": {"status": status}}))
+            if status == "built":
+                (output / "exports.json").write_text("{}")
+        with mock.patch.object(catalog, "require_sandbox"), mock.patch.object(catalog.docs_build, "build", side_effect=build):
+            self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper), (2, 2, 0))
+        records = [json.loads(path.read_text()) for path in (self.root / "results").glob("*/record.json")]
+        self.assertEqual([(r["tag"], r["docs"]["status"]) for r in sorted(records, key=lambda r: r["tag"])],
+                         [("v1.0.0", "failed"), ("v1.0.1", "built")])
+
+    def test_missing_sandbox_creates_no_results(self):
+        with mock.patch.object(catalog, "require_sandbox", side_effect=RuntimeError("docker missing")):
+            with self.assertRaisesRegex(RuntimeError, "docker missing"):
+                catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper)
+        self.assertFalse((self.root / "results").exists())
+
+    def test_budget_records_are_retried_in_a_later_attempt(self):
+        self.plan["modules"][0]["versions"].append({"tag": "v1.0.1", "object": COMMIT})
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None):
+            output.mkdir()
+            (output / "record.json").write_text(json.dumps({"tag": tag, "commit": commit, "docs": {"status": "failed", "kind": "compile"}}))
+        with mock.patch.object(catalog, "require_sandbox"), mock.patch.object(catalog, "MAX_ATTEMPT_BUILDS", 1), mock.patch.object(catalog.docs_build, "build", side_effect=build) as runner:
+            self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper), (2, 2, 0))
+            self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper), (2, 1, 1))
+        self.assertEqual(runner.call_count, 2)
 
 
 if __name__ == "__main__":

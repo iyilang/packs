@@ -12,6 +12,7 @@ spec = importlib.util.spec_from_file_location("docs_build", Path(__file__).with_
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 MARKER = b"IYI_DOCS_COMPILER_STARTED\n"
+FETCH_MARKER = b"IYI_DOCS_FETCH_STARTED\n"
 IMAGE = "sha256:" + "a" * 64
 COMMIT = "b" * 40
 
@@ -53,7 +54,7 @@ class BuildTest(unittest.TestCase):
     def fake_run(self, image, workspace, action, *args, stdout_sink=None):
         if action == "fetch":
             stdout_sink.write(fixture_archive().read())
-            return 0, b"", b""
+            return 0, b"", FETCH_MARKER
         if action == "doc":
             return 0, self.raw, MARKER
         return 0, b"", MARKER
@@ -71,7 +72,7 @@ class BuildTest(unittest.TestCase):
         def run(image, workspace, action, *args, stdout_sink=None):
             if action == "fetch":
                 stdout_sink.write(fixture_archive().read())
-                return 0, b"", b""
+                return 0, b"", FETCH_MARKER
             return 125, b"", b"docker unavailable"
         with mock.patch.object(builder.docs_sandbox, "run", side_effect=run):
             with self.assertRaisesRegex(RuntimeError, "sandbox failed"):
@@ -82,7 +83,7 @@ class BuildTest(unittest.TestCase):
         def run(image, workspace, action, *args, stdout_sink=None):
             if action == "fetch":
                 stdout_sink.write(fixture_archive().read())
-                return 0, b"", b""
+                return 0, b"", FETCH_MARKER
             return 1, b"", MARKER + b"Error: invalid program\n"
         with mock.patch.object(builder.docs_sandbox, "run", side_effect=run):
             result = builder.build(IMAGE, "github.com/o/p", "v1.0.0", COMMIT, "p", "0.22.0", self.lines, self.root / "out")
@@ -91,7 +92,7 @@ class BuildTest(unittest.TestCase):
 
     def test_archive_rejects_traversal_links_and_duplicate_names(self):
         for name in ("../escape", "/absolute", "source/../../escape"):
-            with self.assertRaisesRegex(ValueError, "unsafe path"):
+            with self.assertRaisesRegex(ValueError, "unsafe"):
                 builder.unpack(archive([(name, b"x")]), self.root)
         with self.assertRaisesRegex(ValueError, "duplicate"):
             builder.unpack(archive([("source/a", b"x"), ("source/a", b"y")]), self.root / "dupes")
@@ -104,6 +105,60 @@ class BuildTest(unittest.TestCase):
         stream.seek(0)
         with self.assertRaisesRegex(ValueError, "link or special"):
             builder.unpack(stream, self.root)
+
+    def test_archive_rejects_hardlinks_aliases_and_collisions(self):
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as tar:
+            link = tarfile.TarInfo("source/link")
+            link.type = tarfile.LNKTYPE
+            link.linkname = "source/file"
+            tar.addfile(link)
+        stream.seek(0)
+        with self.assertRaisesRegex(ValueError, "link or special"):
+            builder.unpack(stream, self.root / "hardlink")
+        for index, entries in enumerate((
+            [("source//a", b"x")], [("./source/a", b"x")],
+            [("source/a", b"x"), ("source/a/b", b"y")],
+            [("source/a", None), ("source/a", b"x")],
+            [("source/a", b"x"), ("source/a", None)],
+        )):
+            with self.subTest(entries=entries):
+                with self.assertRaises(ValueError):
+                    builder.unpack(archive(entries), self.root / f"collision-{index}")
+
+    def test_archive_byte_and_member_ceilings(self):
+        with mock.patch.object(builder, "MAX_FILE", 2):
+            with self.assertRaisesRegex(builder.BudgetExceeded, "size limit"):
+                builder.unpack(archive([("source/a", b"abc")]), self.root / "file-limit")
+        with mock.patch.object(builder, "MAX_UNPACKED", 3):
+            with self.assertRaisesRegex(builder.BudgetExceeded, "size limit"):
+                builder.unpack(archive([("source/a", b"ab"), ("source/b", b"cd")]), self.root / "sum-limit")
+        with mock.patch.object(builder, "MAX_MEMBERS", 1):
+            with self.assertRaisesRegex(builder.BudgetExceeded, "too many"):
+                builder.unpack(archive([("source/a", b"x"), ("source/b", b"y")]), self.root / "member-limit")
+
+    def test_bad_tag_and_budget_become_results_but_missing_isolation_raises(self):
+        def bad_archive(image, workspace, action, *args, stdout_sink=None):
+            stdout_sink.write(archive([("source/../escape", b"x")]).read())
+            return 0, b"", FETCH_MARKER
+        with mock.patch.object(builder.docs_sandbox, "run", side_effect=bad_archive):
+            bad = builder.build(IMAGE, "github.com/o/p", "v1.0.0", COMMIT, "p", "0.22.0", self.lines, self.root / "bad")
+        self.assertEqual(bad["docs"]["kind"], "rejected")
+        self.assertFalse((self.root / "escape").exists())
+        with mock.patch.object(builder.docs_sandbox, "run", return_value=(124, b"", FETCH_MARKER + b"timeout")):
+            limited = builder.build(IMAGE, "github.com/o/p", "v1.0.1", COMMIT, "p", "0.22.0", self.lines, self.root / "limited")
+        self.assertEqual(limited["docs"]["kind"], "budget")
+        with mock.patch.object(builder.docs_sandbox, "run", return_value=(125, b"", b"docker missing")):
+            with self.assertRaisesRegex(RuntimeError, "isolation"):
+                builder.build(IMAGE, "github.com/o/p", "v1.0.2", COMMIT, "p", "0.22.0", self.lines, self.root / "missing")
+        self.assertFalse((self.root / "missing").exists())
+
+    def test_large_candidate_set_does_not_launch_checks(self):
+        self.lines.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'imports':[{'kind':'module','module':'p','line':'import p'}] * 65}))\n")
+        with mock.patch.object(builder.docs_sandbox, "run", side_effect=self.fake_run) as sandbox:
+            result = builder.build(IMAGE, "github.com/o/p", "v1.0.0", COMMIT, "p", "0.22.0", self.lines, self.root / "many")
+        self.assertEqual(result["docs"]["kind"], "budget")
+        self.assertEqual([call.args[2] for call in sandbox.call_args_list], ["fetch", "doc"])
 
 
 if __name__ == "__main__":
