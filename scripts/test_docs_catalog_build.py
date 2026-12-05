@@ -70,6 +70,16 @@ class CatalogBuildTest(unittest.TestCase):
             self.assertEqual(catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper), (2, 1, 1))
         self.assertEqual(runner.call_count, 2)
 
+    def test_retry_does_not_discard_budget_record_on_sandbox_failure(self):
+        result_path = self.root / "results" / catalog.result_id("github.com/o/p", "v1.0.0", COMMIT, "0.22.0", IMAGE)
+        result_path.mkdir(parents=True)
+        before = json.dumps({"tag": "v1.0.0", "commit": COMMIT, "docs": {"status": "failed", "kind": "budget"}})
+        (result_path / "record.json").write_text(before)
+        with mock.patch.object(catalog, "require_sandbox"), mock.patch.object(catalog.docs_build, "build", side_effect=RuntimeError("sandbox lost")):
+            with self.assertRaisesRegex(RuntimeError, "sandbox lost"):
+                catalog.build_plan(self.plan, self.root / "results", IMAGE, "0.22.0", self.helper)
+        self.assertEqual((result_path / "record.json").read_text(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

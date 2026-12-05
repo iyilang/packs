@@ -53,6 +53,13 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(plan["modules"][0]["latest"], "v1.0.0")
         self.assertEqual(plan["modules"][1]["discovery"], {"status": "failed", "reason": "unreachable"})
 
+    def test_plan_keeps_readme_markdown(self):
+        source = {"packages": [{"distribution": "GitHub", "module": "github.com/o/p",
+                                "readme_markdown": "Normal **Markdown**"}]}
+        plan, failed = discover.make_plan(source, lambda _: [])
+        self.assertFalse(failed)
+        self.assertEqual(plan["modules"][0]["readme_markdown"], "Normal **Markdown**")
+
 
 if __name__ == "__main__":
     unittest.main()

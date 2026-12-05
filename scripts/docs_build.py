@@ -228,6 +228,8 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                     (input_dir / name).rmdir()
                 archive.seek(0)
                 unpack(archive, input_dir)
+                if (input_dir / "tag-date").stat().st_size > 64:
+                    raise Rejected("fetch returned an invalid commit date")
                 date = (input_dir / "tag-date").read_text(encoding="utf-8").strip()
                 if not DATE.fullmatch(date):
                     raise Rejected("fetch returned an invalid commit date")
@@ -300,7 +302,7 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
         except BudgetExceeded as error:
             record["imports"] = []
             return fail("budget", error)
-        except (Rejected, ValueError, UnicodeError) as error:
+        except (Rejected, ValueError, UnicodeError, RecursionError) as error:
             record["imports"] = []
             return fail("rejected", error)
 
