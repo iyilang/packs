@@ -41,7 +41,7 @@ FETCH_MARKER = b"IYI_DOCS_FETCH_STARTED\n"
 DENIED_MARKER = b"IYI_DOCS_FETCH_DENIED_ORIGIN\n"
 PROBES = {
     "CompileTimeMarkerOk", "WorkWritableOk", "EnvironmentIsolatedOk", "HostFileIsolatedOk",
-    "DockerSocketIsolatedOk", "InputReadOnlyOk", "RootReadOnlyOk", "NonRootOk", "NoRoutesOk", "Item",
+    "DockerSocketIsolatedOk", "NonRootOk", "NoRoutesOk", "Item",
 }
 
 
@@ -431,9 +431,9 @@ def compilation(proof, h):
     try:
         proof.wait_for_file(running, "/work/probe-ready")
         lines = proof.execute(running.name, "cat", "/work/probe-results", check=True).stdout.decode().splitlines()
-        require(len(lines) == 9 and all(line.endswith("=Ok") for line in lines),
+        require(len(lines) == 7 and all(line.endswith("=Ok") for line in lines),
                 f"confinement probes were not all Ok before the compile was released: {lines}")
-        print("PASS probes: all nine confinement probes held before the compile was released", flush=True)
+        print("PASS probes: all seven confinement probes held before the compile was released", flush=True)
         marker = proof.execute(running.name, "cat", "/work/probe-executed", check=True)
         require(marker.stdout == b"macro executed", "compile-time side effect was not observed inside the container")
         require(not (h.workspace / "probe-executed").exists(), "compile-time side effect escaped into host input")

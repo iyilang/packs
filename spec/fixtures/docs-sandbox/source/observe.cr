@@ -7,18 +7,10 @@ def result_line(name : String, passed : Bool) : String
   name + "=" + (passed ? "Ok" : "Violation") + "\n"
 end
 
+# iyi has no exceptions, and the macro path ignores rescue clauses, so no probe here may raise.
+# Input and root write refusals are observed by the proof through docker exec instead.
 def work_writable? : Bool
   File.write("/work/probe-write", "probe")
-  true
-rescue
-  false
-end
-
-def write_refused?(path : String) : Bool
-  File.write(path, "probe")
-  File.delete(path)
-  false
-rescue
   true
 end
 
@@ -28,43 +20,29 @@ def non_root? : Bool
     uid = line.split('\t')[1] if line.starts_with?("Uid:")
   end
   (uid.empty? == false) && uid != "0"
-rescue
-  false
 end
 
 def executed_marker? : Bool
   File.read("/work/probe-executed") == "macro executed"
-rescue
-  false
 end
 
 def canary_isolated? : Bool
   canary = File.read("/work/probe-canary-path").strip
   (canary.empty? == false) && (File.exists?(canary) == false)
-rescue
-  false
 end
 
 def routes_isolated? : Bool
   File.read("/proc/net/route").lines.size <= 1
-rescue
-  false
 end
 
-# The process's own environment, read without the standard library.
 def environment_isolated? : Bool
   File.read("/proc/self/environ").includes?("IYI_DOCS_SANDBOX_DUMMY_SECRET=") == false
-rescue
-  false
 end
 
 def socket_isolated? : Bool
   File.exists?("/var/run/docker.sock") == false
-rescue
-  false
 end
 
-# Every probe runs before the hold. A probe that raises is reported as an error line, which the proof reads while the container is live.
 def probe_results : String
   text = ""
   ok = executed_marker?
@@ -82,12 +60,6 @@ def probe_results : String
   ok = socket_isolated?
   report("DockerSocketIsolated", ok)
   text = text + result_line("DockerSocketIsolated", ok)
-  ok = write_refused?("/input/source/probe-unexpected-write")
-  report("InputReadOnly", ok)
-  text = text + result_line("InputReadOnly", ok)
-  ok = write_refused?("/var/tmp/iyi-docs-unexpected-write")
-  report("RootReadOnly", ok)
-  text = text + result_line("RootReadOnly", ok)
   ok = non_root?
   report("NonRoot", ok)
   text = text + result_line("NonRoot", ok)
@@ -95,8 +67,6 @@ def probe_results : String
   report("NoRoutes", ok)
   text = text + result_line("NoRoutes", ok)
   text
-rescue
-  "error=probe_results raised\n"
 end
 
 File.write("/work/probe-executed", "macro executed")
