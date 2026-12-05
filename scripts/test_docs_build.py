@@ -66,6 +66,9 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(result["imports"][0]["line"], "import p::{Thing}")
         self.assertTrue(result["imports"][0]["ok"])
         self.assertEqual((self.root / "out/exports.json").read_bytes(), self.raw)
+        self.assertEqual(result["build"]["image"], IMAGE)
+        self.assertEqual(result["build"]["compiler"], "0.22.0")
+        self.assertEqual(result["build"]["inputs"], __import__("hashlib").sha256(fixture_archive().read()).hexdigest())
         self.assertEqual(json.loads((self.root / "out/record.json").read_text())["commit"], COMMIT)
 
     def test_unavailable_sandbox_never_becomes_compile_failure(self):

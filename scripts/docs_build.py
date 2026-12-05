@@ -192,6 +192,7 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
         marker_file.chmod(0o644)
         record = {"tag": tag, "commit": commit, "date": None, "mod": None,
                   "install": {"alias": alias, "get": {"command": f"iyi get {module}@{tag} --as {alias}", "ok": False}},
+                  "build": {"image": image, "compiler": compiler, "inputs": None},
                   "imports": []}
 
         def fail(kind, reason):
@@ -226,6 +227,11 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
             try:
                 for name in ("source", "cache", "consumer"):
                     (input_dir / name).rmdir()
+                archive.seek(0)
+                archive_digest = hashlib.sha256()
+                while block := archive.read(1024 * 1024):
+                    archive_digest.update(block)
+                record["build"]["inputs"] = archive_digest.hexdigest()
                 archive.seek(0)
                 unpack(archive, input_dir)
                 if (input_dir / "tag-date").stat().st_size > 64:
