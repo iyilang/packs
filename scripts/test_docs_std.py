@@ -24,7 +24,7 @@ class StdExportTest(unittest.TestCase):
             "import json,pathlib,sys\n"
             "p=pathlib.Path(sys.argv[-1]); files=list((p/'std').glob('*.iyi'))\n"
             "if len(files)==1 and files[0].stem=='empty':\n"
-            " print('Error: doc: has no exporting modules',file=sys.stderr);sys.exit(1)\n"
+            " print(f'Error: doc: {p} has no exporting modules',file=sys.stderr);sys.exit(1)\n"
             "print(json.dumps({'package':'std','compiler':'0.22.0','modules':[{'module':'std/json','api':{'types':[]}}]}))\n")
         self.compiler.chmod(0o755)
 
@@ -40,6 +40,7 @@ class StdExportTest(unittest.TestCase):
         self.assertEqual([(m["module"], m["status"]) for m in result["modules"]],
                          [("std/empty", "empty"), ("std/json", "built")])
         self.assertEqual(result["modules"][1]["summary"], "JSON values.")
+        self.assertEqual(result["modules"][0]["reason"], "Error: doc: <build>/single has no exporting modules")
         self.assertEqual(json.loads(raw)["package"], "std")
         with self.assertRaisesRegex(ValueError, "already exists"):
             std.generate(self.compiler, self.sources, "0.22.0", output)

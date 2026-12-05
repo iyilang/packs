@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("docs_publication", Path(__file__).with_name("docs_publication.py"))
 pub = importlib.util.module_from_spec(spec)
@@ -39,6 +40,22 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual((output / "exports/std.json").read_bytes(), (self.std / "exports.json").read_bytes())
         with self.assertRaisesRegex(ValueError, "already exists"):
             pub.make_std_publication(self.std, "catalog.json", "darwin-arm64", output)
+
+    def test_reproducible_std_generation_tracks_its_inputs(self):
+        first, second, changed = (self.root / name for name in ("first", "second", "changed"))
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):
+            pub.make_std_publication(self.std, "catalog.json", "x86_64-linux-gnu", first, reproducible=True)
+            pub.make_std_publication(self.std, "catalog.json", "x86_64-linux-gnu", second, reproducible=True)
+            one = json.loads((first / "publication.json").read_text())["index"]
+            two = json.loads((second / "publication.json").read_text())["index"]
+            self.assertEqual(one, two)
+            self.assertRegex(one["generation"], r"^std-[0-9a-f]{64}$")
+            self.assertEqual(one["generated_at"], "1970-01-01T00:00:00Z")
+            self.manifest["modules"][0]["summary"] = "Changed."
+            (self.std / "std.json").write_text(json.dumps(self.manifest))
+            pub.make_std_publication(self.std, "catalog.json", "x86_64-linux-gnu", changed, reproducible=True)
+            three = json.loads((changed / "publication.json").read_text())["index"]
+            self.assertNotEqual(one["generation"], three["generation"])
 
     def test_community_tag_is_required_and_content_addressed(self):
         image, commit, module, tag = "sha256:" + "a" * 64, "b" * 40, "github.com/o/p", "v1.0.0"

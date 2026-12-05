@@ -19,7 +19,7 @@ from docs_catalog_build import result_id
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 
 
-def make_std_publication(std_dir, catalog_source, target, output, plan_path=None, results_dir=None, image=None):
+def make_std_publication(std_dir, catalog_source, target, output, plan_path=None, results_dir=None, image=None, reproducible=False):
     std_dir = std_dir.resolve(strict=True)
     manifest = json.loads((std_dir / "std.json").read_text())
     raw_path = std_dir / "exports.json"
@@ -116,6 +116,20 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
                     community_exports.append((export_file, export_hash, export_key))
             packages.append(package)
     index["modules"] = packages
+    if reproducible:
+        if plan_path is not None:
+            raise ValueError("reproducible publication requires std-only inputs")
+        epoch = os.environ.get("SOURCE_DATE_EPOCH", "0")
+        if not re.fullmatch(r"[0-9]+", epoch):
+            raise ValueError("SOURCE_DATE_EPOCH must be a nonnegative integer")
+        try:
+            timestamp = datetime.fromtimestamp(int(epoch), timezone.utc)
+        except (ValueError, OverflowError, OSError) as error:
+            raise ValueError("SOURCE_DATE_EPOCH is outside the supported range") from error
+        index["generated_at"] = timestamp.isoformat().replace("+00:00", "Z")
+        del index["generation"]
+        canonical = json.dumps(index, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        index["generation"] = "std-" + hashlib.sha256(canonical).hexdigest()
     output = output.absolute()
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() or output.is_symlink():
@@ -148,9 +162,10 @@ def main():
     parser.add_argument("--results-dir", type=Path)
     parser.add_argument("--image")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reproducible", action="store_true", help="derive a std-only generation from its contents")
     args = parser.parse_args()
     try:
-        modules, records = make_std_publication(args.std_dir, args.catalog_source, args.target, args.output, args.plan, args.results_dir, args.image)
+        modules, records = make_std_publication(args.std_dir, args.catalog_source, args.target, args.output, args.plan, args.results_dir, args.image, args.reproducible)
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
         parser.exit(1, f"docs publication: {error}\n")
     print(f"docs publication: {modules} std modules, {records} records")

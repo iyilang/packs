@@ -1,4 +1,4 @@
-.PHONY: build serve update migrate migration check test clean
+.PHONY: build build-docs serve update migrate migration check test clean
 IYI = iyi
 # .env, kept out of git, may hold GITHUB_TOKEN=… for make update.
 -include .env
@@ -10,6 +10,14 @@ build:
 	$(IYI) build packs.iyi -o bin/packs --no-color
 	$(IYI) build update.iyi -o bin/update --no-color
 	$(IYI) build migrate.iyi -o bin/migrate --no-color
+# Builds the documentation server and store tools. The first build may fetch
+# the dependencies pinned in iyi.mod and iyi.sum.
+build-docs:
+	mkdir -p bin
+	$(IYI) build docs.iyi -o bin/docs --no-color
+	$(IYI) build scripts/docs_lines.iyi -o bin/docs_lines --no-color
+	$(IYI) build scripts/docs_publish.iyi -o bin/docs_publish --no-color
+	$(IYI) build scripts/docs_read_current.iyi -o bin/docs_read_current --no-color
 # Serves the directory at http://localhost:3000 (PACKS_PORT=… for another
 # port), applying pending migrations first.
 serve:

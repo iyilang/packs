@@ -133,7 +133,7 @@ def generate(iyi, std_dir, expected, output, lines_command=None):
                 code, log = compile_docs(iyi, single, work, work / "single.json", work / "single.err")
                 if code and "has no exporting modules" in log:
                     record["status"] = "empty"
-                    record["reason"] = log
+                    record["reason"] = log.replace(str(work), "<build>")
                 else:
                     raise RuntimeError(f"std module {name} was missing from the combined export: {log}")
             records.append(record)
@@ -155,7 +155,7 @@ def generate(iyi, std_dir, expected, output, lines_command=None):
                            "IYI_MOD_MIRROR": str(work / "no-mirror")}
                     done = subprocess.run([str(iyi), "check", str(source)], cwd=package, env=env,
                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-                    error = (done.stderr + done.stdout).decode("utf-8", "replace")[:MAX_ERROR]
+                    error = (done.stderr + done.stdout).decode("utf-8", "replace")[:MAX_ERROR].replace(str(work), "<build>")
                     checks[line] = {"ok": done.returncode == 0, "error": error}
                 candidate.update(checks[line])
                 next(record for record in records if record["module"] == name)["imports"].append(candidate)

@@ -47,6 +47,36 @@ unless set; canonical links, the sitemap and link previews use it.
 `DATABASE_URL='sqlite3:./other.db?foreign_keys=on'`. `IYI_WEB_ENV=production`
 hides error details from visitors.
 
+## Standard library documentation
+
+`make build-docs IYI=/path/to/iyi` builds the renderer, import-line generator,
+publisher and store reader. On a cold compiler cache, the build uses Git over
+HTTPS to fetch the module graph pinned by `iyi.mod` and `iyi.sum`. It includes
+iyi-web and the db, sqlite, miyrate and pg repositories. Keep the same
+`IYI_CACHE_DIR` for the subsequent bake. Installing the C toolchain and
+downloading the iyi release archive also require network access.
+
+Build the image with network access for those prerequisites, then run the
+standard-library bake in a `RUN --network=none` layer:
+
+```sh
+IYI=/opt/iyi/bin/iyi DOCS_DIR=/app/docs-store \
+  DOCS_CATALOG_SOURCE=std-only scripts/docs_std_store.sh
+```
+
+`DOCS_DIR` must be empty or absent. The script derives the standard library,
+version and target from that compiler, validates the published store, and
+prints its generation, sizes, module counts, import checks and step timings.
+It documents only the compiler's standard library; it does not build
+documentation for community packages. Serve the result from the project root
+with `DOCS_DIR=/app/docs-store IYI_WEB_ENV=production bin/docs`.
+
+The std-only generation is content-addressed. `SOURCE_DATE_EPOCH` sets its
+`generated_at` field and defaults to zero, the reproducible-build epoch
+sentinel, rather than a claimed build time. Use the same value to reproduce a
+generation. Compiler output, compiler bytes, target, catalog source, or
+standard-library content changes produce a different generation.
+
 ## Routes
 
 | Path | |
