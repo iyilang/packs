@@ -46,6 +46,7 @@ class BuildTest(unittest.TestCase):
         self.lines = self.root / "lines"
         self.lines.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'imports':[{'kind':'module','module':'p','line':'import p::{Thing}'}]}))\n")
         self.lines.chmod(0o755)
+        self.fetched = fixture_archive().read()
         self.raw = json.dumps({"package": "github.com/o/p", "compiler": "0.22.0", "modules": [{"module": "p", "api": {"types": []}}]}).encode()
 
     def tearDown(self):
@@ -53,7 +54,7 @@ class BuildTest(unittest.TestCase):
 
     def fake_run(self, image, workspace, action, *args, stdout_sink=None):
         if action == "fetch":
-            stdout_sink.write(fixture_archive().read())
+            stdout_sink.write(self.fetched)
             return 0, b"", FETCH_MARKER
         if action == "doc":
             return 0, self.raw, MARKER
@@ -68,7 +69,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((self.root / "out/exports.json").read_bytes(), self.raw)
         self.assertEqual(result["build"]["image"], IMAGE)
         self.assertEqual(result["build"]["compiler"], "0.22.0")
-        self.assertEqual(result["build"]["inputs"], __import__("hashlib").sha256(fixture_archive().read()).hexdigest())
+        self.assertEqual(result["build"]["inputs"], __import__("hashlib").sha256(self.fetched).hexdigest())
         self.assertEqual(json.loads((self.root / "out/record.json").read_text())["commit"], COMMIT)
 
     def test_unavailable_sandbox_never_becomes_compile_failure(self):
