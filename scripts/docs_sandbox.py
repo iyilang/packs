@@ -93,7 +93,12 @@ def command(docker, image, workspace, action, name, module="", tag="", alias="",
             '2>/work/setup-errors || { echo "docs sandbox: input setup failed" >&2; exit 121; }; '
             'if [ "$1" = doc ]; then cd /work/source; else cd /work/consumer; fi; '
             'echo "IYI_DOCS_COMPILER_STARTED" >&2; '
-            'if [ "$1" = doc ]; then exec iyi doc --json .; else exec iyi check docs-check.iyi; fi'
+            # iyi's own exit codes 124 and 125 become 1. Shell codes 126 and 127 mean iyi could not run, so they become 125, the launcher's own code, and stop the run.
+            'status=0; '
+            'if [ "$1" = doc ]; then iyi doc --json . || status=$?; else iyi check docs-check.iyi || status=$?; fi; '
+            'if [ "$status" -eq 124 ] || [ "$status" -eq 125 ]; then status=1; fi; '
+            'if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then status=125; fi; '
+            'exit "$status"'
         )
     args = [
         docker, "run", "--pull=never", "--name", name,

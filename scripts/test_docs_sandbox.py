@@ -52,7 +52,8 @@ class SandboxTest(unittest.TestCase):
                     self.assertEqual(env[name], "")
                     self.assertEqual(env[name.lower()], "")
                 script = args[args.index("-c") + 1]
-                self.assertLess(script.index("IYI_DOCS_COMPILER_STARTED"), script.index("exec iyi"))
+                self.assertLess(script.index("IYI_DOCS_COMPILER_STARTED"), script.index("iyi doc --json ."))
+                self.assertLess(script.index("IYI_DOCS_COMPILER_STARTED"), script.index("iyi check docs-check.iyi"))
                 self.assertNotIn("--privileged", args)
 
     def test_fetch_has_no_network_and_only_proxy_mount(self):
@@ -220,6 +221,32 @@ print(json.dumps({"checks":checks,"remote_status":remote.returncode,"remote_erro
             status, _, stderr = sandbox.run(IMAGE, self.root, "doc")
             self.assertEqual(status, 125)
             self.assertIn(b"docker is required", stderr)
+
+    def test_compile_status_124_and_125_never_leave_the_container(self):
+        fakebin = self.root / "fakebin"
+        fakebin.mkdir()
+        fake = fakebin / "iyi"
+        fake.write_text('#!/bin/sh\necho "fake iyi stdout"\necho "fake iyi stderr" >&2\nexit "$FAKE_IYI_STATUS"\n')
+        fake.chmod(0o755)
+        for action in ("doc", "check"):
+            generated = sandbox.command("docker", IMAGE, self.root, action, "x")
+            script = generated[generated.index("-c") + 1]
+            for iyi_status, container_status in ((0, 0), (1, 1), (124, 1), (125, 1), (126, 125), (127, 125)):
+                with self.subTest(action=action, iyi_status=iyi_status), tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    (base / "input" / "source").mkdir(parents=True)
+                    (base / "input" / "consumer").mkdir()
+                    (base / "input" / "consumer" / "docs-check.iyi").write_text("import std/json\n")
+                    (base / "work").mkdir()
+                    redirected = script.replace("/input", str(base / "input")).replace("/work", str(base / "work"))
+                    result = subprocess.run(
+                        ["/bin/sh", "-eu", "-c", redirected, "docs-sandbox", action],
+                        cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env={"PATH": f"{fakebin}:/usr/bin:/bin", "FAKE_IYI_STATUS": str(iyi_status)}, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, container_status)
+                    self.assertIn(b"IYI_DOCS_COMPILER_STARTED", result.stderr)
+                    self.assertEqual(result.stdout, b"fake iyi stdout\n")
 
 
 if __name__ == "__main__":
