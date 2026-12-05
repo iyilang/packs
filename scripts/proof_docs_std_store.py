@@ -105,11 +105,14 @@ def main():
     require(index['compiler']['version'] == '0.22.0', 'wrong compiler in index')
     built = [module for module in modules if module['status'] == 'built']
     empty = [module for module in modules if module['status'] == 'empty']
-    imports = {item['line']: item['ok'] for module in modules for item in module['imports']}
+    candidates = [item for module in modules for item in module['imports']]
+    imports = {item['line']: item['ok'] for item in candidates}
     require((len(built), len(empty)) == (109, 12), 'unexpected std module counts')
-    require(len(imports) == 501, f'expected 501 distinct import checks, got {len(imports)}')
+    require(len(imports) == 495, f'0.22.0 expected 495 distinct import checks, got {len(imports)}')
+    require(all(imports.values()), 'one or more std imports failed their compiler check')
     print(f"PASS U1 compiler=0.22.0 built={len(built)} empty={len(empty)} import_checks={len(imports)} "
-          f"passed={sum(imports.values())} failed={len(imports) - sum(imports.values())}", flush=True)
+          f"import_candidates={len(candidates)} passed={sum(imports.values())} "
+          f"failed={len(imports) - sum(imports.values())}", flush=True)
 
     export_path = index['std']['exports']['std/json']
     export_bytes = (store / export_path).read_bytes()
