@@ -107,7 +107,7 @@ class Proof:
         if os.environ.get("DOCKER_HOST"):
             self.env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
         self.names = []
-        self.fetch_script = None
+        self.fetch_transform = None
         self._original_command = sandbox.command
 
     def __enter__(self):
@@ -125,10 +125,10 @@ class Proof:
 
     def _recording_command(self, docker, image, workspace, action, name, *args, **kwargs):
         argv = self._original_command(docker, image, workspace, action, name, *args, **kwargs)
-        if action == "fetch" and self.fetch_script is not None:
+        if action == "fetch" and self.fetch_transform is not None:
             shell = argv.index("/bin/sh")
             require(argv[shell + 1:shell + 3] == ["-eu", "-c"], "unexpected launcher argv shape")
-            argv[shell + 3] = self.fetch_script
+            argv[shell + 3] = self.fetch_transform(argv[shell + 3])
         self.names.append(name)
         return argv
 
@@ -491,27 +491,37 @@ def fetch(proof, h):
 def iyi_denied(proof, h):
     """iyi's own resolver refuses a non-GitHub origin inside the real fetch container config.
 
-    Only the script after -c is replaced. The launcher's argv, environment, git
+    Only the iyi get requirement in the production script changes. The launcher's argv, environment, git
     config, markers and cleanup still run, and nothing is fetched from GitHub.
     """
     before = list(h.endpoint.requests)
-    # Match the production fetch script's handling of resolver failures.
-    proof.fetch_script = (
-        'echo "IYI_DOCS_FETCH_STARTED" >&2; '
-        "mkdir -p /work/home /work/cache /work/consumer && "
-        "printf 'module example.test/docs-consumer\\n' > /work/consumer/iyi.mod && "
-        "cd /work/consumer || exit 1; iyi get 127.0.0.1/denied/fixture@v0.0.1 --as denied >&2 || exit 45"
-    )
+    # The production script with only its iyi get requirement changed; the relay and every other step stay.
+    proof.fetch_transform = resolve_as("127.0.0.1/denied/fixture@v0.0.1")
     try:
         status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
     finally:
-        proof.fetch_script = None
+        proof.fetch_transform = None
     require(status not in (0, 124, 125),
             f"iyi accepted a denied origin or the launcher failed: {status} {error[-400:]!r}")
     require(b"transport 'iyi-denied' not allowed" in error and DENIED_MARKER in error,
             f"iyi did not refuse the denied origin through its transport: {error[-600:]!r}")
     require(h.endpoint.requests == before, "the denied origin reached the inert endpoint")
     print("PASS resolver: disallowed dependency refused with no endpoint connection", flush=True)
+
+
+PRODUCTION_RESOLVE = 'iyi get "$2@$3" --as "$4" >&2 || exit 45'
+
+
+def resolve_as(requirement):
+    """Change only the requirement the production fetch script resolves.
+
+    The relay, markers, git environment, exit shape and checks around it stay
+    exactly as production writes them.
+    """
+    def transform(script):
+        require(script.count(PRODUCTION_RESOLVE) == 1, "the production resolve line changed")
+        return script.replace(PRODUCTION_RESOLVE, f'iyi get {requirement} --as "$4" >&2 || exit 45')
+    return transform
 
 
 def git_text(error):
@@ -529,21 +539,14 @@ def deterministic_fetch(proof, h):
     cases = [
         ("missing tag", PACKAGE, "v1.9.9", 43, None),
         ("missing repository", missing, PACKAGE_TAG, 43, None),
-        ("missing requirement", PACKAGE, PACKAGE_TAG, 45,
-         "iyi get github.com/iyilang/miyrate@v1.9.9 --as missing >&2 || exit 45"),
+        ("missing requirement", PACKAGE, PACKAGE_TAG, 45, resolve_as(f"{PACKAGE}@v1.9.9")),
     ]
-    for label, module, tag, expected, command in cases:
-        if command is not None:
-            proof.fetch_script = (
-                'echo "IYI_DOCS_FETCH_STARTED" >&2; '
-                "mkdir -p /work/home /work/cache /work/consumer && "
-                "printf 'module example.test/docs-consumer\\n' > /work/consumer/iyi.mod && "
-                "cd /work/consumer || exit 1; " + command
-            )
+    for label, module, tag, expected, transform in cases:
+        proof.fetch_transform = transform
         try:
             status, _, error = proof.launch(h.workspace, "fetch", module, tag, "missing", PACKAGE_COMMIT)
         finally:
-            proof.fetch_script = None
+            proof.fetch_transform = None
         require(status == expected and FETCH_MARKER in error,
                 f"{label} returned {status}, not {expected}: {error[-400:]!r}")
         text = git_text(error)
