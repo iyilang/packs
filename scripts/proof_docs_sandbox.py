@@ -527,10 +527,10 @@ def deterministic_fetch(proof, h):
     """
     missing = f"github.com/iyilang/iyi-proof-missing-{uuid.uuid4().hex[:12]}"
     cases = [
-        ("missing tag", PACKAGE, "v9.9.9", 43, None),
+        ("missing tag", PACKAGE, "v1.9.9", 43, None),
         ("missing repository", missing, PACKAGE_TAG, 43, None),
         ("missing requirement", PACKAGE, PACKAGE_TAG, 45,
-         "iyi get github.com/iyilang/miyrate@v9.9.9 --as missing >&2 || exit 45"),
+         "iyi get github.com/iyilang/miyrate@v1.9.9 --as missing >&2 || exit 45"),
     ]
     for label, module, tag, expected, command in cases:
         if command is not None:
