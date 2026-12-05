@@ -22,6 +22,7 @@ MAX_PLAN_TAGS = 10000
 MAX_ATTEMPT_BUILDS = 200
 MAX_MODULE_BUILDS = 8
 MAX_ATTEMPT_SECONDS = 3600
+MAX_ATTEMPT_ALIASES = 200
 MAX_ALIAS_OUTPUT = 8 * 1024 * 1024
 
 
@@ -110,12 +111,14 @@ def build_plan(plan, results, image, compiler, lines):
                 continue
             # Budget results describe one attempt; a later attempt can retry.
             shutil.rmtree(output)
-        if module not in aliases:
-            aliases[module] = alias_for(module, tag, lines)
-        alias = aliases[module]
         if not available:
-            docs_build.write_budget(output, module, tag, commit, alias, "catalog attempt exhausted its build budget")
+            docs_build.write_budget(output, module, tag, commit, "", "catalog attempt exhausted its build budget")
+        elif module not in aliases and len(aliases) >= MAX_ATTEMPT_ALIASES:
+            docs_build.write_budget(output, module, tag, commit, "", "catalog attempt exhausted its alias budget")
         else:
+            if module not in aliases:
+                aliases[module] = alias_for(module, tag, lines)
+            alias = aliases[module]
             attempts += 1
             per_module[module] = per_module.get(module, 0) + 1
             docs_build.build(image, module, tag, commit, alias, compiler, lines, output, deadline=deadline)
