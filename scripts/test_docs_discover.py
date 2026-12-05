@@ -84,6 +84,42 @@ class DiscoveryTest(unittest.TestCase):
             self.assertIsNone(plan["modules"][1]["latest"])
             self.assertEqual(plan["modules"][1]["selection"]["deferred"], 4)
 
+    def test_repository_tag_overflow_does_not_veto_other_packages(self):
+        source = {"packages": [
+            {"distribution": "GitHub", "module": "github.com/o/overflow"},
+            {"distribution": "GitHub", "module": "github.com/o/good"},
+        ]}
+        def fetch(module):
+            refs = row("a", "v1.0.0")
+            if module.endswith("overflow"):
+                refs += row("b", "v1.0.1") + row("c", "v1.0.2")
+            return discover.refs_from_output(refs, module)
+        with mock.patch.object(discover, "MAX_TAGS", 2):
+            plan, failed = discover.make_plan(source, fetch)
+        self.assertFalse(failed)
+        self.assertEqual(plan["modules"][0]["discovery"]["status"], "deferred")
+        self.assertEqual(plan["modules"][1]["versions"][0]["tag"], "v1.0.0")
+
+    def test_raw_listing_overflow_is_deferred_even_if_git_exits_nonzero(self):
+        def popen(*args, **kwargs):
+            kwargs["stdout"].write(b"x" * 32)
+            process = mock.Mock()
+            process.wait.return_value = 1
+            return process
+        source = {"packages": [
+            {"distribution": "GitHub", "module": "github.com/o/overflow"},
+            {"distribution": "GitHub", "module": "github.com/o/good"},
+        ]}
+        def fetch(module):
+            return (discover.list_remote(module, "/tmp") if module.endswith("overflow")
+                    else discover.refs_from_output(row("a", "v1.0.0"), module))
+        with mock.patch.object(discover, "MAX_REF_BYTES", 32), \
+             mock.patch.object(discover.subprocess, "Popen", side_effect=popen):
+            plan, failed = discover.make_plan(source, fetch)
+        self.assertFalse(failed)
+        self.assertEqual(plan["modules"][0]["discovery"]["status"], "deferred")
+        self.assertEqual(plan["modules"][1]["versions"][0]["tag"], "v1.0.0")
+
 
 if __name__ == "__main__":
     unittest.main()

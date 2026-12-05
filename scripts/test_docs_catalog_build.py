@@ -229,5 +229,79 @@ catalog.build_plan(plan, root, image, "0.22.0", None)
             "github.com/o/other", "v1.0.0", COMMIT, "0.22.0", IMAGE) / "record.json").is_file())
 
 
+    def test_retry_backoff_and_reserve_leave_capacity_for_fresh_work(self):
+        self.plan["modules"] = [
+            {"module": f"github.com/o/{name}", "discovery": {"status": "complete"},
+             "versions": [{"tag": "v1.0.0", "object": COMMIT}]}
+            for name in ("old1", "old2", "fresh")
+        ]
+        results = self.root / "results"
+        for name in ("old1", "old2"):
+            output = results / catalog.result_id(f"github.com/o/{name}", "v1.0.0", COMMIT, "0.22.0", IMAGE)
+            output.mkdir(parents=True)
+            (output / "record.json").write_text(json.dumps({
+                "tag": "v1.0.0", "commit": COMMIT, "docs": {
+                    "status": "failed", "kind": "fetch", "phase": "fetch", "reason": "unknown failure",
+                    "retryable": True, "retry_after": 200, "retry_attempts": 1,
+                },
+            }))
+        def build(image, module, tag, commit, alias, compiler, lines, output, *, deadline=None, discovered=False):
+            output.mkdir()
+            (output / "record.json").write_text(json.dumps({
+                "tag": tag, "commit": commit, "docs": {
+                    "status": "failed", "kind": "fetch", "phase": "fetch", "reason": "still unavailable",
+                    "retryable": True, "retry_after": 0, "retry_attempts": 1,
+                },
+            }))
+        with mock.patch.object(catalog, "require_sandbox"), \
+             mock.patch.object(catalog, "alias_for", return_value="p"), \
+             mock.patch.object(catalog, "MAX_ATTEMPT_BUILDS", 2), \
+             mock.patch.object(catalog.time, "time", return_value=100), \
+             mock.patch.object(catalog.docs_build, "build", side_effect=build) as runner:
+            catalog.build_plan(self.plan, results, IMAGE, "0.22.0", self.helper)
+            self.assertEqual([call.args[1] for call in runner.call_args_list], ["github.com/o/fresh"])
+            runner.reset_mock()
+            self.plan["modules"].append({
+                "module": "github.com/o/fresh2", "discovery": {"status": "complete"},
+                "versions": [{"tag": "v1.0.0", "object": COMMIT}],
+            })
+            with mock.patch.object(catalog.time, "time", return_value=201):
+                catalog.build_plan(self.plan, results, IMAGE, "0.22.0", self.helper)
+            called = [call.args[1] for call in runner.call_args_list]
+            retried = [name for name in called if name in ("github.com/o/old1", "github.com/o/old2")]
+            self.assertEqual(len(retried), 1)
+            self.assertIn("github.com/o/fresh2", called)
+            output = results / catalog.result_id(retried[0], "v1.0.0", COMMIT, "0.22.0", IMAGE)
+            docs = json.loads((output / "record.json").read_text())["docs"]
+            self.assertGreater(docs["retry_after"], 201)
+            self.assertEqual(docs["retry_attempts"], 2)
+
+    def test_missing_top_level_tag_recovers_after_cooldown_with_same_identity(self):
+        results = self.root / "results"
+        output = results / catalog.result_id("github.com/o/p", "v1.0.0", COMMIT, "0.22.0", IMAGE)
+        output.mkdir(parents=True)
+        (output / "record.json").write_text(json.dumps({
+            "tag": "v1.0.0", "commit": COMMIT,
+            "docs": {"status": "failed", "kind": "fetch", "phase": "fetch",
+                     "reason": "fatal: Remote branch v1.0.0 not found in upstream origin",
+                     "retryable": True, "retry_after": 200, "retry_attempts": 1},
+        }))
+        def recovered(image, module, tag, commit, alias, compiler, lines, replacement, *, deadline=None, discovered=False):
+            replacement.mkdir()
+            (replacement / "record.json").write_text(json.dumps({
+                "tag": tag, "commit": commit, "docs": {"status": "built"},
+            }))
+            (replacement / "exports.json").write_text("{}")
+        with mock.patch.object(catalog, "require_sandbox"), \
+             mock.patch.object(catalog, "alias_for", return_value="p"), \
+             mock.patch.object(catalog.docs_build, "build", side_effect=recovered) as runner:
+            with mock.patch.object(catalog.time, "time", return_value=100):
+                catalog.build_plan(self.plan, results, IMAGE, "0.22.0", self.helper)
+            self.assertEqual(runner.call_count, 0)
+            with mock.patch.object(catalog.time, "time", return_value=201):
+                catalog.build_plan(self.plan, results, IMAGE, "0.22.0", self.helper)
+            self.assertEqual(runner.call_count, 1)
+        self.assertEqual(json.loads((output / "record.json").read_text())["docs"]["status"], "built")
+
 if __name__ == "__main__":
     unittest.main()

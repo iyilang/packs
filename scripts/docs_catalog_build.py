@@ -24,6 +24,8 @@ MAX_MODULE_BUILDS = MAX_SELECTED_PER_MODULE
 MAX_ATTEMPT_SECONDS = 3600
 MAX_ATTEMPT_ALIASES = 200
 MAX_ALIAS_OUTPUT = 8 * 1024 * 1024
+RETRY_BASE_SECONDS = 60
+RETRY_MAX_SECONDS = 86400
 
 
 def alias_for(module, tag, lines):
@@ -97,7 +99,8 @@ def build_plan(plan, results, image, compiler, lines):
     for package in plan["modules"]:
         module = package["module"]
         parse_module(module)
-        if module in names or package.get("discovery", {}).get("status") != "complete":
+        status = package.get("discovery", {}).get("status")
+        if module in names or status not in ("complete", "deferred") or (status == "deferred" and package.get("versions")):
             raise ValueError(f"duplicate module or incomplete discovery for {module}")
         names.add(module)
         versions = package.get("versions")
@@ -111,7 +114,12 @@ def build_plan(plan, results, image, compiler, lines):
             queue.append((module, iter(versions)))
     require_sandbox(image)
     results.mkdir(parents=True, exist_ok=True)
-    built = reused = attempts = 0
+    built = reused = attempts = retries = 0
+    fresh_pending = any(
+        not (results / result_id(package["module"], item["tag"], item["object"], compiler, image)).exists()
+        for package in plan["modules"] for item in package["versions"]
+    )
+    retry_limit = MAX_ATTEMPT_BUILDS // 2 if fresh_pending else MAX_ATTEMPT_BUILDS
     per_module = {}
     aliases = {}
     deadline = time.monotonic() + MAX_ATTEMPT_SECONDS
@@ -130,13 +138,14 @@ def build_plan(plan, results, image, compiler, lines):
         if output.exists() or output.is_symlink():
             record = read_result(output, tag, commit)
             docs = record.get("docs", {})
-            reason = docs.get("reason")
-            unavailable = (isinstance(reason, str) and (
-                reason == "repository unavailable or private" or
-                reason.startswith(("dependency unavailable or private: ", "dependency version unavailable: "))
-            ))
-            retryable = docs.get("kind") == "budget" or (docs.get("kind") == "fetch" and unavailable)
-            if not retryable or not available:
+            retryable = docs.get("retryable")
+            if retryable is None:
+                retryable = docs.get("status") == "failed" and docs.get("kind") in ("budget", "fetch", "compile", "rejected")
+            retry_after = docs.get("retry_after", 0)
+            previous_attempts = docs.get("retry_attempts", 0)
+            if type(retryable) is not bool or type(retry_after) is not int or retry_after < 0 or type(previous_attempts) is not int or previous_attempts < 0:
+                raise ValueError("invalid retry metadata")
+            if not retryable or retry_after > int(time.time()) or not available or retries >= retry_limit:
                 reused += 1
                 continue
             if module not in aliases:
@@ -146,6 +155,15 @@ def build_plan(plan, results, image, compiler, lines):
             # recover_retry removes leftovers only after validating the retained result.
             docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, replacement, deadline=deadline, discovered=True)
             attempts += 1
+            retries += 1
+            replacement_record = read_result(replacement, tag, commit)
+            replacement_docs = replacement_record.get("docs", {})
+            if replacement_docs.get("status") == "failed" and replacement_docs.get("retryable"):
+                count = min(previous_attempts + 1, 31)
+                delay = min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * (2 ** min(count - 1, 11)))
+                replacement_docs["retry_attempts"] = count
+                replacement_docs["retry_after"] = int(time.time()) + delay
+                (replacement / "record.json").write_text(json.dumps(replacement_record, separators=(",", ":")) + "\n")
             per_module[module] = per_module.get(module, 0) + 1
             os.rename(output, backup)
             try:

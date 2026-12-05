@@ -73,10 +73,11 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
         for source in plan["modules"]:
             module = source["module"]
             parse_module(module)
-            if module in seen_modules or source.get("discovery", {}).get("status") != "complete":
+            status = source.get("discovery", {}).get("status")
+            if module in seen_modules or status not in ("complete", "deferred") or (status == "deferred" and source.get("versions")):
                 raise ValueError("duplicate module or incomplete discovery")
             seen_modules.add(module)
-            package = {key: source.get(key) for key in ("module", "repo", "name", "description", "latest", "selection")}
+            package = {key: source.get(key) for key in ("module", "repo", "name", "description", "latest", "selection", "discovery")}
             if not package["repo"] or not package["name"]:
                 raise ValueError("module has no repository identity or name")
             package["description"] = package["description"] or ""

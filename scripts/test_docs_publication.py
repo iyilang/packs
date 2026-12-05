@@ -46,6 +46,11 @@ class PublicationTest(unittest.TestCase):
                                           "latest": tag, "discovery": {"status": "complete"},
                                           "versions": [{"tag": tag, "object": commit}]}]}
         plan["modules"][0]["readme_markdown"] = "## Usage\n\n<script>alert(1)</script>"
+        plan["modules"].append({
+            "module": "github.com/o/overflow", "repo": "o/overflow", "name": "overflow",
+            "description": "", "latest": None, "discovery": {"status": "deferred", "reason": "listing limit"},
+            "versions": [],
+        })
         plan_path = self.root / "plan.json"
         plan_path.write_text(json.dumps(plan))
         results = self.root / "results"
@@ -67,6 +72,8 @@ class PublicationTest(unittest.TestCase):
         publication = json.loads((output / "publication.json").read_text())
         self.assertEqual(publication["index"]["modules"][0]["versions"][0]["tag"], tag)
         self.assertEqual(publication["index"]["modules"][0]["readme_markdown"], plan["modules"][0]["readme_markdown"])
+        self.assertEqual(publication["index"]["modules"][1]["discovery"]["status"], "deferred")
+        self.assertEqual(publication["index"]["modules"][1]["versions"], [])
         self.assertEqual(publication["index"]["modules"][0]["selection"],
                          {"total": 1, "deferred": 0, "per_module_limit": 8})
         self.assertEqual((output / f"exports/{digest}.json").read_bytes(), raw)
@@ -106,6 +113,11 @@ class PublicationTest(unittest.TestCase):
         plan = {"schema": 1, "modules": [{"module": module, "repo": "o/p", "name": "p", "description": "",
                                           "latest": tag, "discovery": {"status": "complete"},
                                           "versions": [{"tag": tag, "object": commit}]}]}
+        plan["modules"].append({
+            "module": "github.com/o/overflow", "repo": "o/overflow", "name": "overflow",
+            "description": "", "latest": None, "discovery": {"status": "deferred", "reason": "listing limit"},
+            "versions": [],
+        })
         plan_path = self.root / "plan.json"
         plan_path.write_text(json.dumps(plan))
         results = self.root / "results"
@@ -131,6 +143,7 @@ class PublicationTest(unittest.TestCase):
         subprocess.run(command, cwd=Path(__file__).resolve().parent.parent, env=env, check=True, capture_output=True, text=True, timeout=60)
         previous_index_path = (store / "current").read_text().split()[0]
         previous_index = (store / previous_index_path).read_bytes()
+        self.assertEqual(json.loads(previous_index)["modules"][1]["discovery"]["status"], "deferred")
         previous_record = json.loads(previous_index)["modules"][0]["versions"][0]["record"]
         previous_record_bytes = (store / previous_record).read_bytes()
         next_image = "sha256:" + "c" * 64

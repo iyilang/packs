@@ -68,7 +68,7 @@ def command(docker, image, workspace, action, name, module="", tag="", alias="",
         script = (
             'mkdir -p /work/home /work/cache /work/consumer || exit 121; '
             'socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/egress/proxy.sock >/dev/null 2>&1 & relay=$!; '
-            'trap \'code=$?; kill -0 "$relay" 2>/dev/null || code=121; kill "$relay" 2>/dev/null || :; exit "$code"\' EXIT; '
+            'trap \'code=$?; kill -0 "$relay" 2>/dev/null || code=121; [ "$(printf "IYI_DOCS_PROXY_HEALTH\\n" | timeout 1 socat - TCP:127.0.0.1:3128 2>/dev/null)" = IYI_DOCS_PROXY_READY ] || code=121; kill "$relay" 2>/dev/null || :; exit "$code"\' EXIT; '
             'retries=0; until [ "$(printf "IYI_DOCS_PROXY_HEALTH\\n" | timeout 1 socat - TCP:127.0.0.1:3128 2>/dev/null)" = IYI_DOCS_PROXY_READY ]; do '
             'kill -0 "$relay" 2>/dev/null || exit 121; retries=$((retries+1)); '
             '[ "$retries" -lt 30 ] || exit 121; sleep 0.1; done; '
@@ -265,15 +265,11 @@ def run(image, workspace, action, module="", tag="", alias="", expected="", *, s
                     denied = "denied" in kinds or b"transport 'iyi-denied' not allowed" in stderr
                     if denied:
                         stderr += b"IYI_DOCS_FETCH_DENIED_ORIGIN\n"
-                    if kinds & {"busy", "budget"}:
-                        stderr += b"IYI_DOCS_FETCH_PROXY_BUDGET\n"
-                    if ("upstream_error" in kinds or
-                            (process.returncode in (43, 45) and not denied and not kinds & {"busy", "budget"})):
-                        stderr += b"IYI_DOCS_FETCH_UPSTREAM_ERROR\n"
-                    if b"Failed to connect to 127.0.0.1 port 3128" in stderr:
-                        return 125, bytes(captured["stdout"]), stderr + b"docs sandbox: egress relay unavailable\n"
-                if failure:
-                    return 124, bytes(captured["stdout"]), stderr + (failure + "\n").encode()
+                    if kinds & {"busy", "budget", "upstream_error"}:
+                        return 125, bytes(captured["stdout"]), stderr + b"docs sandbox: egress transport failed\n"
+                if failure or state["OOMKilled"]:
+                    reason = failure or "sandbox exceeded its memory budget"
+                    return 124, bytes(captured["stdout"]), stderr + (reason + "\n").encode()
                 if process.returncode < 0:
                     return 125, bytes(captured["stdout"]), stderr + b"docs sandbox launcher terminated\n"
                 return process.returncode, bytes(captured["stdout"]), stderr

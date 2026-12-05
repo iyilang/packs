@@ -349,6 +349,16 @@ def main():
         check(status == 200 and b"Widget" in body, "nonempty search did not return the expected symbol")
         check(not attempted and opened[identity["selected_export"]] and opened[identity["unrelated_export"]],
               "search did not read the expected exports cleanly")
+        check(len(counts) == 6, f"search fixture object count changed: {dict(counts)}")
+        for label, url, media, expected in (
+            ("search-markdown", "/search/-/index.md?q=Widget", "text/markdown", b"Widget"),
+            ("search-json", "/search/-/exports.json?q=Widget", "application/json", identity["selected_package"].encode()),
+        ):
+            code, headers, body, alternate, _, errors = observe(label, url)
+            check(code == 200 and headers.get("content-type", "").startswith(media) and expected in body,
+                  f"{label}: alternate format did not render")
+            check(set(alternate) == set(counts) and not errors, f"{label}: selected different objects")
+        print("PASS search: HTML, Markdown and JSON formats use the same bounded selection", flush=True)
 
         status, _, _, counts, _, _ = observe("oversized-query", "/search?q=" + "x" * 257)
         check(status == 400 and not counts, "oversized query was not rejected before object reads")
@@ -369,7 +379,40 @@ def main():
             (store / "current").write_text(identity["index"] + " " + hashlib.sha256(mutated).hexdigest() + "\n")
             status, _, _, counts, _, _ = observe("oversized-search", "/search?q=Widget")
             check(status == 503 and not counts, "oversized search read objects or failed to reject")
+            for label, url in (("oversized-markdown", "/search/-/index.md?q=Widget"),
+                               ("oversized-json", "/search/-/exports.json?q=Widget")):
+                code, _, _, alternate, _, _ = observe(label, url)
+                check(code == 503 and not alternate, f"{label}: oversized selection read objects")
             print("PASS search: byte budget rejected the oversized selection before object reads", flush=True)
+        finally:
+            index_file.write_bytes(index_bytes)
+            (store / "current").write_bytes(identity["pointer"])
+
+        # Exactly 256 selected objects reach normal validation; 257 are refused
+        # before any object read. Generated extra records deliberately have no
+        # files, making the below-limit path visibly attempt an object read.
+        try:
+            for extra in (250, 251):
+                count_index = json.loads(index_bytes)
+                template = json.dumps(count_index["modules"][0])
+                for number in range(extra):
+                    module = f"github.com/example/count{number}"
+                    package = json.loads(template.replace(identity["selected_package"], module))
+                    package["repo"] = f"example/count{number}"
+                    package["name"] = f"count{number}"
+                    path = package["versions"][0]["record"]
+                    count_index["modules"].append(package)
+                    count_index["objects"].append({"path": path, "sha256": "a" * 64, "bytes": 1})
+                changed = (json.dumps(count_index, separators=(",", ":")) + "\n").encode()
+                index_file.write_bytes(changed)
+                (store / "current").write_text(identity["index"] + " " + hashlib.sha256(changed).hexdigest() + "\n")
+                health, _, _, health_counts, _, _ = observe(f"count-health-{extra}", "/health")
+                check(health == 200 and not health_counts, "count fixture index was not valid metadata")
+                code, _, _, selected_counts, _, _ = observe(f"search-count-{extra}", "/search?q=Widget")
+                check(code == 503, f"search count control {extra} returned {code}")
+                check(bool(selected_counts) == (extra == 250),
+                      f"search count limit did not distinguish 256 from 257 objects: {dict(selected_counts)}")
+            print("PASS search: 256 objects admitted, 257 refused before reads", flush=True)
         finally:
             index_file.write_bytes(index_bytes)
             (store / "current").write_bytes(identity["pointer"])

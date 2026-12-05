@@ -26,6 +26,10 @@ MAX_SELECTED_PER_MODULE = 8
 MAX_SELECTED_PER_PLAN = 10000
 
 
+class DiscoveryDeferred(ValueError):
+    """One repository exceeded a bounded listing limit."""
+
+
 def parse_module(path):
     match = MODULE.fullmatch(path)
     if not match or ".." in match.group(2):
@@ -130,7 +134,7 @@ def refs_from_output(output, module):
             raise ValueError("git returned conflicting tag refs")
         target[tag] = sha
         if len(refs) > MAX_TAGS:
-            raise ValueError("repository has too many version tags")
+            raise DiscoveryDeferred("repository has too many version tags")
     if any(tag not in refs for tag in peeled):
         raise ValueError("git returned a peeled tag without its tag ref")
     return [{"tag": tag, "object": peeled.get(tag, refs[tag]), "docs": {"status": "pending"}}
@@ -158,13 +162,13 @@ def list_remote(module, home):
                 pass
             process.wait()
             raise RuntimeError("tag lookup timed out") from error
+        size = stdout.tell()
+        if size >= MAX_REF_BYTES:
+            raise DiscoveryDeferred("repository tag lookup exceeded the output limit")
         if status:
             stderr.seek(0)
             detail = stderr.read(4096).decode("utf-8", "replace").strip()
             raise RuntimeError(f"tag lookup failed ({status}): {detail}")
-        size = stdout.tell()
-        if size >= MAX_REF_BYTES:
-            raise RuntimeError("tag lookup exceeded the output limit")
         stdout.seek(0)
         return refs_from_output(stdout.read().decode("utf-8"), module)
 
@@ -189,6 +193,9 @@ def make_plan(catalog, fetch):
             entry["versions"] = fetch(module)
             entry["latest"] = entry["versions"][0]["tag"] if entry["versions"] else None
             entry["discovery"] = {"status": "complete"}
+        except DiscoveryDeferred as error:
+            entry["latest"] = None
+            entry["discovery"] = {"status": "deferred", "reason": str(error)}
         except (ValueError, RuntimeError, OSError, UnicodeError) as error:
             entry["latest"] = None
             entry["discovery"] = {"status": "failed", "reason": str(error)}

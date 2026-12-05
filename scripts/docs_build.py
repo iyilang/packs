@@ -119,8 +119,9 @@ def manifest(source):
 
 def status_reason(stderr, default):
     text = stderr.decode("utf-8", "replace").strip()
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
     reason = next((line for line in text.splitlines() if line.startswith("Error:")), text or default)
-    return reason[:1024]
+    return "".join(char for char in reason if char.isprintable())[:1024]
 
 
 def helper_output(lines_command, env):
@@ -163,63 +164,12 @@ def write_budget(output, module, tag, commit, alias, reason):
     record = {"tag": tag, "commit": commit, "date": None, "mod": None,
               "install": {"alias": alias, "get": {"command": f"iyi get {module}@{tag} --as {alias}",
                                                     "ok": False, "out": reason}},
-              "imports": [], "docs": {"status": "failed", "kind": "budget", "reason": reason}}
+              "imports": [], "docs": {"status": "failed", "kind": "budget", "reason": reason,
+                                      "phase": "scheduling", "retryable": True, "retry_after": 0, "retry_attempts": 0}}
     with tempfile.TemporaryDirectory(prefix="iyi-docs-budget-", dir=output.parent) as temp:
         return _write_result(Path(temp), output, record)
 
 
-# Pinned fetch failures with a known, deterministic cause. Other exit 43 and 45 results stay fail-closed.
-UNAVAILABLE_TEXT = (
-    "error: unable to read askpass response from '/bin/false'",
-    "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
-)
-
-
-def fetch_failure_reason(status, err, module, tag, discovered):
-    """The reason to record for a classified fetch failure, or None to keep it a raise.
-
-    Exit 43 with git's tag-not-found text is recorded for any module. Exit 43 with
-    the credential prompt is recorded only when discovery listed the module, which
-    the catalog guarantees for every planned module. Exit 45 records a missing
-    requirement or a nested GitHub clone failure with a known package-specific cause.
-    """
-    lines = [line for line in err.decode("utf-8", "replace").splitlines()
-             if line and not line.startswith("IYI_DOCS_")]
-    if status == 43:
-        missing = f"fatal: Remote branch {tag} not found in upstream origin"
-        if missing in lines and set(lines) <= {f"warning: Could not find remote branch {tag} to clone.", missing}:
-            return missing
-        if discovered and lines == list(UNAVAILABLE_TEXT):
-            return "repository unavailable or private"
-        return None
-    if status == 45:
-        requirement = re.compile(rf"Error: get: {re.escape(module)} has no {re.escape(tag)}; its versions are .+")
-        errors = [line for line in lines if line.startswith("Error:")]
-        if len(errors) == 1 and not any(line.startswith(("fatal:", "error:")) for line in lines):
-            if requirement.fullmatch(errors[0]):
-                return errors[0]
-        if len(errors) == 1:
-            header = re.fullmatch(r"Error: get: cannot fetch (\S+) (v\S+) from (https://\S+):", errors[0])
-            if header:
-                dependency, version, remote = header.groups()
-                try:
-                    owner, repo, _ = parse_module(dependency)
-                except ValueError:
-                    return None
-                if not parse_version(version) or remote != f"https://github.com/{owner}/{repo}.git":
-                    return None
-                index = lines.index(errors[0])
-                if any(line.startswith(("fatal:", "error:", "Error:")) for line in lines[:index]):
-                    return None
-                footer = f"A version is a git tag, `{version}`, on the repository the path names."
-                details = lines[index + 1:]
-                if details == [*UNAVAILABLE_TEXT, footer]:
-                    return f"dependency unavailable or private: {dependency}@{version}"
-                missing = f"fatal: Remote branch {version} not found in upstream origin"
-                warning = f"warning: Could not find remote branch {version} to clone."
-                if details in ([missing, footer], [warning, missing, footer]):
-                    return f"dependency version unavailable: {dependency}@{version}"
-    return None
 
 
 def build(image, module, tag, commit, alias, compiler, lines_command, output, *, deadline=None, discovered=False):
@@ -250,9 +200,12 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                   "imports": []}
 
         def fail(kind, reason):
-            record["docs"] = {"status": "failed", "kind": kind, "reason": str(reason)[:1024]}
+            reason = status_reason(str(reason).encode("utf-8", "replace"), "package failed")
+            phase = "compile" if record["install"]["get"]["ok"] else "fetch"
+            record["docs"] = {"status": "failed", "kind": kind, "reason": reason, "phase": phase,
+                              "retryable": True, "retry_after": int(time.time()) + 60, "retry_attempts": 1}
             if not record["install"]["get"]["ok"]:
-                record["install"]["get"]["out"] = str(reason)[:1024]
+                record["install"]["get"]["out"] = reason
             return _write_result(work, output, record)
 
         def check_deadline():
@@ -268,21 +221,10 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
             if status == 42 and missing:
                 record["date"] = missing.group(1).decode("ascii")
                 return fail("fetch", f"{module}@{tag} has no iyi.mod at its root")
-            if status and b"IYI_DOCS_OOM_KILLED\n" in err:
-                return fail("budget", "dependency fetch exceeded its memory budget")
             if status == 124:
                 return fail("budget", status_reason(err, "fetch exceeded its budget"))
             if status:
-                if b"IYI_DOCS_FETCH_PROXY_BUDGET\n" in err:
-                    return fail("budget", "dependency fetch exceeded its connection budget")
-                if b"IYI_DOCS_FETCH_DENIED_ORIGIN\n" in err:
-                    return fail("fetch", "dependency origin is not allowed")
-                if status in (44, 46):
-                    return fail("fetch", status_reason(err, "tag changed during fetch"))
-                reason = fetch_failure_reason(status, err, module, tag, discovered)
-                if reason is not None:
-                    return fail("fetch", reason)
-                raise RuntimeError("dependency fetch could not be established: " + status_reason(err, "upstream or runner failure"))
+                return fail("fetch", status_reason(err, "dependency fetch failed"))
             try:
                 for name in ("source", "cache", "consumer"):
                     (input_dir / name).rmdir()
@@ -313,7 +255,7 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
         if status == 125 or COMPILER_MARKER not in err:
             raise RuntimeError("documentation sandbox failed before a trustworthy compiler result: " + status_reason(err, "no compiler marker"))
         err = err.replace(COMPILER_MARKER, b"", 1)
-        if status == 124 or status == 137:
+        if status == 124:
             return fail("budget", status_reason(err, "documentation build exceeded its budget"))
         if status:
             reason = status_reason(err, "compiler failed")
@@ -357,7 +299,7 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                     if result == 125 or COMPILER_MARKER not in detail:
                         raise RuntimeError("import sandbox failed before a trustworthy compiler result: " + status_reason(detail, "no compiler marker"))
                     detail = detail.replace(COMPILER_MARKER, b"", 1)
-                    if result == 124 or result == 137:
+                    if result == 124:
                         raise BudgetExceeded(status_reason(detail, "import check exceeded its budget"))
                     checks[line] = {"ok": result == 0, "error": status_reason(detail, "import check failed") if result else ""}
                 record["imports"].append({"kind": kind, "module": name, "line": line, **checks[line]})

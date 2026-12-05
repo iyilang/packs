@@ -11,6 +11,7 @@ Redirects: GitHub does not redirect to another host, and the proxy refuses every
 import argparse
 from dataclasses import dataclass
 import hashlib
+import inspect
 import ipaddress
 import json
 import os
@@ -652,14 +653,36 @@ def nested_dependency_failure(proof, h):
     print(f"RESOLVER nested dependency exit {status}: {error.decode(errors='replace')[-5000:]}", flush=True)
     require(status == 45 and FETCH_MARKER in error and missing.encode() in error,
             f"the nested dependency fixture did not reach the real resolver: exit {status}")
-    reason = docs_build.fetch_failure_reason(status, error, PACKAGE, PACKAGE_TAG, True)
-    require(reason == f"dependency unavailable or private: {missing}@v1.0.0",
-            f"the real nested dependency failure was not classified: {reason}")
     prove_catalog_publication(proof, h, status, error)
     print("PASS resolver: real nested dependency failure was classified per tag", flush=True)
 
+def malformed_manifest_failure(proof, h):
+    """Run the real resolver against a malformed cached package manifest."""
+    def corrupt_manifest(script):
+        require(script.count(PRODUCTION_RESOLVE) == 1, "the production resolve line changed")
+        setup = (
+            'fixture="/work/cache/mod/$2@$3"; mkdir -p "$fixture"; '
+            'cp -RP /work/source/. "$fixture/"; '
+            'printf "\\nrequire malformed\\n" >> "$fixture/iyi.mod"; '
+        )
+        return script.replace(PRODUCTION_RESOLVE, setup + PRODUCTION_RESOLVE)
+    proof.fetch_transform = corrupt_manifest
+    try:
+        status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
+    finally:
+        proof.fetch_transform = None
+    require(status == 45 and FETCH_MARKER in error, f"malformed manifest did not reach resolver: {status} {error[-500:]!r}")
+    with tempfile.TemporaryDirectory(prefix="malformed-result-", dir=h.workspace.parent) as temp:
+        with mock.patch.object(sandbox, "run", return_value=(status, b"", error)):
+            record = docs_build.build(proof.image, PACKAGE, PACKAGE_TAG, PACKAGE_COMMIT,
+                                      "miyrate", COMPILER, None, Path(temp) / "result", discovered=True)
+    require(record["docs"]["kind"] == "fetch" and record["docs"]["phase"] == "fetch"
+            and record["docs"]["retryable"], f"malformed manifest was not recorded: {record['docs']}")
+    print("PASS resolver: real malformed manifest recorded as a retryable per-tag fetch failure", flush=True)
+
+
 def prove_catalog_publication(proof, h, status, error):
-    """Publish one real fetched package beside the actual nested-resolution failure."""
+    """Run catalog build, publication assembly and the real publisher through one orchestration."""
     good_module, good_tag = "github.com/iyilang/db", "v0.6.0"
     good_commit = "eb3d9d756a86fff17237b0e8c95347e13eacb473"
     root = Path(tempfile.mkdtemp(prefix="catalog-proof-", dir=h.workspace.parent))
@@ -675,25 +698,6 @@ def prove_catalog_publication(proof, h, status, error):
         helper = root / "lines"
         helper.write_text('#!/usr/bin/python3\nimport json\nprint(json.dumps({"alias":"p","imports":[]}))\n')
         helper.chmod(0o755)
-        results = root / "results"
-        actual_run = sandbox.run
-
-        def fetch_with_observed_failure(image, workspace, action, module="", *args, **kwargs):
-            if action == "fetch" and module == PACKAGE:
-                return status, b"", error
-            return actual_run(image, workspace, action, module, *args, **kwargs)
-
-        with mock.patch.object(sandbox, "run", side_effect=fetch_with_observed_failure):
-            docs_catalog_build.build_plan(plan, results, proof.image, COMPILER, helper)
-        records = {}
-        for package in plan["modules"]:
-            version = package["versions"][0]
-            path = results / docs_catalog_build.result_id(
-                package["module"], version["tag"], version["object"], COMPILER, proof.image)
-            records[package["module"]] = json.loads((path / "record.json").read_text())
-        require(records[PACKAGE]["docs"]["kind"] == "fetch", "nested failure did not become a fetch record")
-        require(records[good_module]["docs"]["status"] == "built", "unrelated package did not build")
-
         std = root / "std"
         std.mkdir()
         raw = b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":{}}]}\n'
@@ -705,11 +709,6 @@ def prove_catalog_publication(proof, h, status, error):
         }))
         plan_path = root / "plan.json"
         plan_path.write_text(json.dumps(plan))
-        publication = root / "publication"
-        docs_publication.make_std_publication(std, "local-fixture", "proof-target", publication,
-                                              plan_path, results, proof.image)
-        name = "iyi-docs-catalog-" + uuid.uuid4().hex
-        proof.names.append(name)
         repository = Path(__file__).resolve().parent.parent
         source = root / "publisher-source"
         (source / "scripts").mkdir(parents=True)
@@ -717,20 +716,37 @@ def prove_catalog_publication(proof, h, status, error):
         (source / "iyi.mod").write_text("module example.test/docs-publisher\n")
         shutil.copyfile(repository / "scripts" / "docs_publish.iyi", source / "scripts" / "docs_publish.iyi")
         shutil.copyfile(repository / "src" / "docs_store.iyi", source / "src" / "docs_store.iyi")
-        published = proof.docker_cli(
-            "run", "--rm", "--pull=never", "--name", name, "--network", "none", "--read-only",
-            "--tmpfs", "/tmp:rw,exec,nosuid,size=768m,mode=1777",
-            "--user", f"{os.getuid()}:{os.getgid()}",
-            "--mount", f"type=bind,source={source},destination=/source,readonly",
-            "--mount", f"type=bind,source={root},destination=/proof",
-            "--workdir", "/source", "--env", "HOME=/tmp", "--env", "IYI_CACHE_DIR=/tmp/cache",
-            "--env", "DOCS_DIR=/proof/store", "--env", "DOCS_PUBLICATION=/proof/publication",
-            proof.image, "iyi", "run", "scripts/docs_publish.iyi", check=False, timeout=300)
-        require(published.returncode == 0, f"local store publication failed: {published.stderr[-2000:]!r}")
+
+        def orchestrate(label):
+            results = root / f"{label}-results"
+            publication = root / f"{label}-publication"
+            docs_catalog_build.build_plan(plan, results, proof.image, COMPILER, helper)
+            docs_publication.make_std_publication(std, "local-fixture", "proof-target", publication,
+                                                  plan_path, results, proof.image)
+            name = "iyi-docs-catalog-" + uuid.uuid4().hex
+            proof.names.append(name)
+            published = proof.docker_cli(
+                "run", "--rm", "--pull=never", "--name", name, "--network", "none", "--read-only",
+                "--tmpfs", "/tmp:rw,exec,nosuid,size=768m,mode=1777",
+                "--user", f"{os.getuid()}:{os.getgid()}",
+                "--mount", f"type=bind,source={source},destination=/source,readonly",
+                "--mount", f"type=bind,source={root},destination=/proof",
+                "--workdir", "/source", "--env", "HOME=/tmp", "--env", "IYI_CACHE_DIR=/tmp/cache",
+                "--env", "DOCS_DIR=/proof/store", "--env", f"DOCS_PUBLICATION=/proof/{publication.name}",
+                proof.image, "iyi", "run", "scripts/docs_publish.iyi", check=False, timeout=300)
+            require(published.returncode == 0, f"local store publication failed: {published.stderr[-2000:]!r}")
+
+        actual_run = sandbox.run
+        def fetch_with_observed_failure(image, workspace, action, module="", *args, **kwargs):
+            if action == "fetch" and module == PACKAGE:
+                return status, b"", error
+            return actual_run(image, workspace, action, module, *args, **kwargs)
+
+        with mock.patch.object(sandbox, "run", side_effect=fetch_with_observed_failure):
+            orchestrate("normal")
         current = root / "store" / "current"
         before = current.read_bytes()
-        index_path = before.decode().split()[0]
-        index = json.loads((root / "store" / index_path).read_text())
+        index = json.loads((root / "store" / before.decode().split()[0]).read_text())
         packages = {package["module"]: package for package in index["modules"]}
         require(packages[PACKAGE]["versions"][0]["docs"]["kind"] == "fetch",
                 "published index omitted the nested failure")
@@ -738,15 +754,31 @@ def prove_catalog_publication(proof, h, status, error):
                 "published index omitted the unrelated built package")
         print("PASS publication: nested failure recorded and unrelated GitHub package published", flush=True)
 
-        with mock.patch.object(sandbox, "run", return_value=(125, b"", b"docs sandbox: egress isolation failed\n")):
-            try:
-                docs_catalog_build.build_plan(plan, root / "failed-results", proof.image, COMPILER, helper)
-            except RuntimeError:
-                pass
-            else:
-                raise AssertionError("sandbox infrastructure failure was accepted")
-        require(current.read_bytes() == before, "infrastructure failure advanced the current pointer")
-        print("PASS publication: sandbox infrastructure failure left current unchanged", flush=True)
+        for label, failure in (
+            ("isolation", (125, b"", FETCH_MARKER + b"docs sandbox: egress isolation failed\n")),
+            ("no-marker", (1, b"", b"launcher failed before start\n")),
+        ):
+            with mock.patch.object(sandbox, "run", return_value=failure):
+                try:
+                    orchestrate(label)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError(f"{label} infrastructure failure was accepted")
+            require(current.read_bytes() == before, f"{label} failure advanced current")
+        print("PASS publication: status 125 and missing marker each leave current unchanged", flush=True)
+
+        source_text = inspect.getsource(docs_build.build)
+        guard = "if status == 125 or FETCH_MARKER not in err:"
+        require(source_text.count(guard) == 1, "status-125 guard mutation did not match")
+        mutated = source_text.replace(guard, "if FETCH_MARKER not in err:")
+        scope = dict(docs_build.__dict__)
+        exec(compile(mutated, "mutant-docs-build", "exec"), scope)
+        with mock.patch.object(docs_build, "build", scope["build"]), \
+             mock.patch.object(sandbox, "run", return_value=(125, b"", FETCH_MARKER + b"launcher failed\n")):
+            orchestrate("mutant")
+        require(current.read_bytes() != before, "removing the 125 guard did not advance current")
+        print("PASS mutant: removing the status-125 guard advanced current and was detected", flush=True)
     finally:
         shutil.rmtree(root)
 
@@ -833,6 +865,7 @@ def main():
                     run_step("control", controls, proof, h)
                     run_step("deterministic fetch", deterministic_fetch, proof, h)
                     run_step("nested dependency failure", nested_dependency_failure, proof, h)
+                    run_step("malformed manifest failure", malformed_manifest_failure, proof, h)
                     run_step("standalone diagnosis", diagnose_standalone, proof, h)
                     run_step("compile", compilation, proof, h)
                     run_step("ceilings", budgets, proof, h)

@@ -187,12 +187,17 @@ print(json.dumps({"checks":checks,"remote_status":remote.returncode,"remote_erro
         self.assertEqual(status, 125)
         self.assertIn(b"start marker missing", stderr)
 
-    def test_oom_marker_preserves_container_exit(self):
+    def test_oom_marker_is_bound_to_launcher_status(self):
         fake = self.fake_docker("sys.stderr.write('IYI_DOCS_COMPILER_STARTED\\n'); sys.exit(137)", exit_code=137, oom=True)
         with mock.patch.object(sandbox.shutil, "which", return_value=fake):
             status, _, stderr = sandbox.run(IMAGE, self.root, "doc")
-        self.assertEqual(status, 137)
+        self.assertEqual(status, 124)
         self.assertIn(b"IYI_DOCS_OOM_KILLED\n", stderr)
+        fake = self.fake_docker("sys.stderr.write('IYI_DOCS_COMPILER_STARTED\\nIYI_DOCS_OOM_KILLED\\n'); sys.exit(137)",
+                                exit_code=137, oom=False)
+        with mock.patch.object(sandbox.shutil, "which", return_value=fake):
+            status, _, _ = sandbox.run(IMAGE, self.root, "doc")
+        self.assertEqual(status, 137)
 
     def test_fetch_budget_marker_and_setup_failure(self):
         fake = self.fake_docker("sys.stderr.write('IYI_DOCS_FETCH_STARTED\\n' + 'x' * 100); sys.stderr.flush()")
@@ -208,8 +213,7 @@ print(json.dumps({"checks":checks,"remote_status":remote.returncode,"remote_erro
         self.assertNotIn(b"IYI_DOCS_FETCH_STARTED\n", stderr)
 
     def test_fetch_failure_markers_and_no_docker(self):
-        cases = [("fatal: transport 'iyi-denied' not allowed", b"IYI_DOCS_FETCH_DENIED_ORIGIN\n"),
-                 ("HTTP 503", b"IYI_DOCS_FETCH_UPSTREAM_ERROR\n")]
+        cases = [("fatal: transport 'iyi-denied' not allowed", b"IYI_DOCS_FETCH_DENIED_ORIGIN\n")]
         for message, marker in cases:
             fake = self.fake_docker(f"sys.stderr.write({('IYI_DOCS_FETCH_STARTED' + chr(10) + message + chr(10))!r}); sys.exit(45)", exit_code=45)
             with mock.patch.object(sandbox.shutil, "which", return_value=fake):
@@ -221,6 +225,20 @@ print(json.dumps({"checks":checks,"remote_status":remote.returncode,"remote_erro
             status, _, stderr = sandbox.run(IMAGE, self.root, "doc")
             self.assertEqual(status, 125)
             self.assertIn(b"docker is required", stderr)
+    def test_proxy_owned_transport_failure_is_fatal(self):
+        for kind in ("upstream_error", "busy", "budget"):
+            proxy = mock.MagicMock()
+            proxy.__enter__.return_value = proxy
+            proxy.socket_path = str(self.root / "proxy.sock")
+            proxy.healthy = True
+            proxy.log = [{"kind": kind}]
+            fake = self.fake_docker("sys.stderr.write('IYI_DOCS_FETCH_STARTED\\n'); sys.exit(45)", exit_code=45)
+            with self.subTest(kind=kind), mock.patch.object(sandbox.shutil, "which", return_value=fake), \
+                 mock.patch.object(sandbox, "EgressProxy", return_value=proxy):
+                status, _, stderr = sandbox.run(IMAGE, self.root, "fetch", "github.com/o/p", "v1.0.0", "p", "b" * 40)
+            self.assertEqual(status, 125)
+            self.assertIn(b"egress transport failed", stderr)
+
 
     def test_compile_status_124_and_125_never_leave_the_container(self):
         fakebin = self.root / "fakebin"
