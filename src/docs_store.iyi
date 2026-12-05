@@ -355,11 +355,15 @@ pub class DocsStore
     while i < parts.size - 1
       child = store_openat(dir, parts[i], DIR_FLAGS)
       if child < 0 && create
-        if store_mkdirat(dir, parts[i]) && !store_fsync(dir)
-          __iyi_close(dir)
-          return -1_i64
-        end
+        store_mkdirat(dir, parts[i])
         child = store_openat(dir, parts[i], DIR_FLAGS)
+      end
+      # Sync each parent this walk passes, not only one it just created: an
+      # interrupted publication may have left the child without a durable entry.
+      if child >= 0 && create && !store_fsync(dir)
+        __iyi_close(child)
+        __iyi_close(dir)
+        return -1_i64
       end
       __iyi_close(dir)
       return child if child < 0
