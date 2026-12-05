@@ -95,9 +95,10 @@ def build_plan(plan, results, image, compiler, lines):
             continue
         queue.append((module, versions))
         tag, commit = item["tag"], item["object"]
-        output = results / result_id(module, tag, commit, compiler, image)
         available = (attempts < MAX_ATTEMPT_BUILDS and per_module.get(module, 0) < MAX_MODULE_BUILDS
-                     and time.monotonic() < deadline)
+                     and time.monotonic() < deadline and
+                     (module in aliases or len(aliases) < MAX_ATTEMPT_ALIASES))
+        output = results / result_id(module, tag, commit, compiler, image)
         if output.exists() or output.is_symlink():
             if output.is_symlink() or not output.is_dir():
                 raise ValueError("existing build result is not a directory")
@@ -109,19 +110,32 @@ def build_plan(plan, results, image, compiler, lines):
             if record.get("docs", {}).get("kind") != "budget" or not available:
                 reused += 1
                 continue
-            # Budget results describe one attempt; a later attempt can retry.
-            shutil.rmtree(output)
+            if module not in aliases:
+                aliases[module] = alias_for(module, tag, lines)
+            replacement = results / (output.name + ".retry")
+            backup = results / (output.name + ".previous")
+            if replacement.exists() or replacement.is_symlink() or backup.exists() or backup.is_symlink():
+                raise RuntimeError("unfinished budget-result replacement exists")
+            docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, replacement, deadline=deadline)
+            attempts += 1
+            per_module[module] = per_module.get(module, 0) + 1
+            os.rename(output, backup)
+            try:
+                os.rename(replacement, output)
+            except BaseException:
+                os.rename(backup, output)
+                raise
+            shutil.rmtree(backup)
+            built += 1
+            continue
         if not available:
             docs_build.write_budget(output, module, tag, commit, "", "catalog attempt exhausted its build budget")
-        elif module not in aliases and len(aliases) >= MAX_ATTEMPT_ALIASES:
-            docs_build.write_budget(output, module, tag, commit, "", "catalog attempt exhausted its alias budget")
         else:
             if module not in aliases:
                 aliases[module] = alias_for(module, tag, lines)
-            alias = aliases[module]
             attempts += 1
             per_module[module] = per_module.get(module, 0) + 1
-            docs_build.build(image, module, tag, commit, alias, compiler, lines, output, deadline=deadline)
+            docs_build.build(image, module, tag, commit, aliases[module], compiler, lines, output, deadline=deadline)
         built += 1
         print(f"docs catalog: {module}@{tag} recorded", flush=True)
     return total, built, reused

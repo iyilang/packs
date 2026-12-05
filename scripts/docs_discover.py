@@ -134,7 +134,8 @@ def make_plan(catalog, fetch):
             continue
         module = package.get("module")
         entry = {"module": module, "repo": package.get("repo"), "name": package.get("name"),
-                 "description": package.get("description"), "versions": []}
+                 "description": package.get("description"), "readme_markdown": package.get("readme_markdown"),
+                 "versions": []}
         result["modules"].append(entry)
         try:
             if not isinstance(module, str):
