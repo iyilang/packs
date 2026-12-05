@@ -37,7 +37,7 @@ end
 # Hold the compile open so the proof can observe the live container.
 File.write("/work/probe-ready", "ready")
 until File.exists?("/work/probe-release")
-  sleep 0.1
+  sleep 1
 end
 
 canary = File.read("/work/probe-canary-path").strip
