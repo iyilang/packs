@@ -214,6 +214,58 @@ class FetchFailureRecordTest(unittest.TestCase):
         self.assertEqual(result["docs"], {"status": "failed", "kind": "fetch",
                                           "reason": "fatal: Remote branch v1.0.0 not found in upstream origin"})
 
+    def test_missing_nested_dependency_is_a_per_tag_fetch_failure(self):
+        text = (
+            b"Error: get: cannot fetch github.com/o/dependency v1.0.0 from https://github.com/o/dependency.git:\n"
+            b"error: unable to read askpass response from '/bin/false'\n"
+            b"fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
+            b"A version is a git tag, `v1.0.0`, on the repository the path names.\n"
+        )
+        result = self.fetch_fails(45, text, discovered=True)
+        self.assertEqual(result["docs"], {
+            "status": "failed", "kind": "fetch",
+            "reason": "dependency unavailable or private: github.com/o/dependency@v1.0.0",
+        })
+
+    def test_nested_dependency_infrastructure_failure_stays_fatal(self):
+        text = (
+            b"Error: get: cannot fetch github.com/o/dependency v1.0.0 from https://github.com/o/dependency.git:\n"
+            b"fatal: unable to access 'https://github.com/o/dependency.git/': Could not resolve host: github.com\n"
+            b"A version is a git tag, `v1.0.0`, on the repository the path names.\n"
+        )
+        with self.assertRaisesRegex(RuntimeError, "could not be established"):
+            self.fetch_fails(45, text, discovered=True)
+
+    def test_missing_nested_tag_is_a_per_tag_fetch_failure(self):
+        text = (
+            b"Error: get: cannot fetch github.com/o/dependency v1.0.0 from https://github.com/o/dependency.git:\n"
+            b"warning: Could not find remote branch v1.0.0 to clone.\n"
+            b"fatal: Remote branch v1.0.0 not found in upstream origin\n"
+            b"A version is a git tag, `v1.0.0`, on the repository the path names.\n"
+        )
+        result = self.fetch_fails(45, text, discovered=True)
+        self.assertEqual(result["docs"]["reason"],
+                         "dependency version unavailable: github.com/o/dependency@v1.0.0")
+
+    def test_mismatched_nested_remote_stays_fatal(self):
+        text = (
+            b"Error: get: cannot fetch github.com/o/dependency v1.0.0 from https://github.com/o/other.git:\n"
+            b"error: unable to read askpass response from '/bin/false'\n"
+            b"fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
+            b"A version is a git tag, `v1.0.0`, on the repository the path names.\n"
+        )
+        with self.assertRaisesRegex(RuntimeError, "could not be established"):
+            self.fetch_fails(45, text, discovered=True)
+
+    def test_fetch_oom_is_a_per_tag_budget_failure(self):
+        result = self.fetch_fails(137, b"IYI_DOCS_OOM_KILLED\n")
+        self.assertEqual(result["docs"], {"status": "failed", "kind": "budget",
+                                          "reason": "dependency fetch exceeded its memory budget"})
+
+    def test_sandbox_failure_remains_fatal_even_with_oom_marker(self):
+        with self.assertRaisesRegex(RuntimeError, "isolation was established"):
+            self.fetch_fails(125, b"IYI_DOCS_OOM_KILLED\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,8 @@ class PublicationTest(unittest.TestCase):
         publication = json.loads((output / "publication.json").read_text())
         self.assertEqual(publication["index"]["modules"][0]["versions"][0]["tag"], tag)
         self.assertEqual(publication["index"]["modules"][0]["readme_markdown"], plan["modules"][0]["readme_markdown"])
+        self.assertEqual(publication["index"]["modules"][0]["selection"],
+                         {"total": 1, "deferred": 0, "per_module_limit": 8})
         self.assertEqual((output / f"exports/{digest}.json").read_bytes(), raw)
         first = publication["index"]["modules"][0]["versions"][0]
         self.assertRegex(first["record"], rf"^builds/github\.com/o/p/@v/v1\.0\.0/0\.22\.0/{commit}/[0-9a-f]{{64}}\.json$")

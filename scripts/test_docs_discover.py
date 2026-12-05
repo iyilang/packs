@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("docs_discover", Path(__file__).with_name("docs_discover.py"))
 discover = importlib.util.module_from_spec(spec)
@@ -59,6 +60,29 @@ class DiscoveryTest(unittest.TestCase):
         plan, failed = discover.make_plan(source, lambda _: [])
         self.assertFalse(failed)
         self.assertEqual(plan["modules"][0]["readme_markdown"], "Normal **Markdown**")
+
+    def test_global_admission_defers_versions_fairly_and_keeps_counts(self):
+        source = {"packages": [
+            {"distribution": "GitHub", "module": "github.com/o/first"},
+            {"distribution": "GitHub", "module": "github.com/o/second"},
+        ]}
+        def fetch(_):
+            return [{"tag": f"v1.0.{i}", "object": "a" * 40} for i in range(4)]
+        with mock.patch.object(discover, "MAX_SELECTED_PER_MODULE", 2), \
+             mock.patch.object(discover, "MAX_SELECTED_PER_PLAN", 3):
+            plan, failed = discover.make_plan(source, fetch)
+            self.assertFalse(failed)
+            self.assertEqual([[v["tag"] for v in m["versions"]] for m in plan["modules"]],
+                             [["v1.0.3", "v1.0.2"], ["v1.0.3"]])
+            self.assertEqual([m["selection"]["deferred"] for m in plan["modules"]], [2, 3])
+            discover.select_plan_versions(plan)
+            self.assertEqual([m["selection"]["total"] for m in plan["modules"]], [4, 4])
+        with mock.patch.object(discover, "MAX_SELECTED_PER_MODULE", 2), \
+             mock.patch.object(discover, "MAX_SELECTED_PER_PLAN", 1):
+            discover.select_plan_versions(plan)
+            self.assertEqual(plan["modules"][1]["versions"], [])
+            self.assertIsNone(plan["modules"][1]["latest"])
+            self.assertEqual(plan["modules"][1]["selection"]["deferred"], 4)
 
 
 if __name__ == "__main__":

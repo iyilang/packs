@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from docs_discover import SHA as COMMIT_SHA, parse_module, parse_version
+from docs_discover import SHA as COMMIT_SHA, parse_module, parse_version, select_plan_versions
 from docs_catalog_build import result_id
 
 SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -67,6 +67,7 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
         plan = json.loads(plan_path.read_text())
         if plan.get("schema") != 1 or not isinstance(plan.get("modules"), list):
             raise ValueError("invalid discovery plan")
+        select_plan_versions(plan)
         results_dir = results_dir.resolve(strict=True)
         seen_modules = set()
         for source in plan["modules"]:
@@ -75,7 +76,7 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
             if module in seen_modules or source.get("discovery", {}).get("status") != "complete":
                 raise ValueError("duplicate module or incomplete discovery")
             seen_modules.add(module)
-            package = {key: source.get(key) for key in ("module", "repo", "name", "description", "latest")}
+            package = {key: source.get(key) for key in ("module", "repo", "name", "description", "latest", "selection")}
             if not package["repo"] or not package["name"]:
                 raise ValueError("module has no repository identity or name")
             package["description"] = package["description"] or ""

@@ -180,8 +180,8 @@ def fetch_failure_reason(status, err, module, tag, discovered):
 
     Exit 43 with git's tag-not-found text is recorded for any module. Exit 43 with
     the credential prompt is recorded only when discovery listed the module, which
-    the catalog guarantees for every planned module. Exit 45 with iyi's requirement
-    error is recorded for any module.
+    the catalog guarantees for every planned module. Exit 45 records a missing
+    requirement or a nested GitHub clone failure with a known package-specific cause.
     """
     lines = [line for line in err.decode("utf-8", "replace").splitlines()
              if line and not line.startswith("IYI_DOCS_")]
@@ -195,8 +195,30 @@ def fetch_failure_reason(status, err, module, tag, discovered):
     if status == 45:
         requirement = re.compile(rf"Error: get: {re.escape(module)} has no {re.escape(tag)}; its versions are .+")
         errors = [line for line in lines if line.startswith("Error:")]
-        if len(errors) == 1 and requirement.fullmatch(errors[0]):
-            return errors[0]
+        if len(errors) == 1 and not any(line.startswith(("fatal:", "error:")) for line in lines):
+            if requirement.fullmatch(errors[0]):
+                return errors[0]
+        if len(errors) == 1:
+            header = re.fullmatch(r"Error: get: cannot fetch (\S+) (v\S+) from (https://\S+):", errors[0])
+            if header:
+                dependency, version, remote = header.groups()
+                try:
+                    owner, repo, _ = parse_module(dependency)
+                except ValueError:
+                    return None
+                if not parse_version(version) or remote != f"https://github.com/{owner}/{repo}.git":
+                    return None
+                index = lines.index(errors[0])
+                if any(line.startswith(("fatal:", "error:", "Error:")) for line in lines[:index]):
+                    return None
+                footer = f"A version is a git tag, `{version}`, on the repository the path names."
+                details = lines[index + 1:]
+                if details == [*UNAVAILABLE_TEXT, footer]:
+                    return f"dependency unavailable or private: {dependency}@{version}"
+                missing = f"fatal: Remote branch {version} not found in upstream origin"
+                warning = f"warning: Could not find remote branch {version} to clone."
+                if details in ([missing, footer], [warning, missing, footer]):
+                    return f"dependency version unavailable: {dependency}@{version}"
     return None
 
 
@@ -246,6 +268,8 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
             if status == 42 and missing:
                 record["date"] = missing.group(1).decode("ascii")
                 return fail("fetch", f"{module}@{tag} has no iyi.mod at its root")
+            if status and b"IYI_DOCS_OOM_KILLED\n" in err:
+                return fail("budget", "dependency fetch exceeded its memory budget")
             if status == 124:
                 return fail("budget", status_reason(err, "fetch exceeded its budget"))
             if status:

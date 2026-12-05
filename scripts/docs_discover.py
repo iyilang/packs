@@ -6,6 +6,7 @@ refs; no repository is checked out and no package code runs here. Each failed
 lookup is recorded, and the command exits nonzero if any lookup is incomplete.
 """
 import argparse
+import heapq
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,8 @@ VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 MAX_REF_BYTES = 16 * 1024 * 1024
 MAX_TAGS = 50000
+MAX_SELECTED_PER_MODULE = 8
+MAX_SELECTED_PER_PLAN = 10000
 
 
 def parse_module(path):
@@ -51,6 +54,53 @@ def parse_version(tag):
             else:
                 parts.append((1, part))
     return numbers, tuple(parts), bool(prerelease)
+
+def version_sort_key(tag):
+    numbers, prerelease, is_prerelease = parse_version(tag)
+    # iyi get chooses a stable release whenever at least one exists.
+    return not is_prerelease, numbers, prerelease, tag
+
+
+def select_plan_versions(plan):
+    """Admit a bounded, fair set of versions and record how many were deferred."""
+    modules = plan.get("modules")
+    if plan.get("schema") != 1 or not isinstance(modules, list):
+        raise ValueError("invalid discovery plan")
+    candidates = []
+    for package in modules:
+        versions = package.get("versions")
+        if not isinstance(versions, list) or len(versions) > MAX_TAGS:
+            raise ValueError("invalid or oversized version list")
+        tags = set()
+        for item in versions:
+            tag, commit = item["tag"], item["object"]
+            if not parse_version(tag) or not SHA.fullmatch(commit) or tag in tags:
+                raise ValueError("invalid or duplicate discovered tag or commit")
+            tags.add(tag)
+        prior = package.get("selection", {})
+        total = prior.get("total", len(versions))
+        if type(total) is not int or total < len(versions):
+            raise ValueError("invalid version selection total")
+        newest = heapq.nlargest(MAX_SELECTED_PER_MODULE, versions, key=lambda item: version_sort_key(item["tag"]))
+        candidates.append((package, newest, total))
+
+    selected = [[] for _ in candidates]
+    remaining = MAX_SELECTED_PER_PLAN
+    for index in range(MAX_SELECTED_PER_MODULE):
+        for slot, (_, versions, _) in enumerate(candidates):
+            if remaining and index < len(versions):
+                selected[slot].append(versions[index])
+                remaining -= 1
+    for (package, _, total), admitted in zip(candidates, selected):
+        package["versions"] = admitted
+        if "latest" in package:
+            package["latest"] = admitted[0]["tag"] if admitted else None
+        package["selection"] = {
+            "total": total, "deferred": total - len(admitted),
+            "per_module_limit": MAX_SELECTED_PER_MODULE,
+        }
+    return plan
+
 
 
 def refs_from_output(output, module):
@@ -83,12 +133,8 @@ def refs_from_output(output, module):
             raise ValueError("repository has too many version tags")
     if any(tag not in refs for tag in peeled):
         raise ValueError("git returned a peeled tag without its tag ref")
-    def sort_key(tag):
-        numbers, prerelease, is_prerelease = parse_version(tag)
-        # iyi get chooses a stable release whenever at least one exists.
-        return (not is_prerelease, numbers, prerelease, tag)
     return [{"tag": tag, "object": peeled.get(tag, refs[tag]), "docs": {"status": "pending"}}
-            for tag in sorted(refs, key=sort_key, reverse=True)]
+            for tag in sorted(refs, key=version_sort_key, reverse=True)]
 
 
 def list_remote(module, home):
@@ -147,6 +193,7 @@ def make_plan(catalog, fetch):
             entry["latest"] = None
             entry["discovery"] = {"status": "failed", "reason": str(error)}
             failed = True
+    select_plan_versions(result)
     return result, failed
 
 

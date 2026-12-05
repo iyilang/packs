@@ -10,6 +10,7 @@ Redirects: GitHub does not redirect to another host, and the proxy refuses every
 """
 import argparse
 from dataclasses import dataclass
+import hashlib
 import ipaddress
 import json
 import os
@@ -24,7 +25,11 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
+import docs_build
+import docs_catalog_build
+import docs_publication
 import docs_egress
 import docs_sandbox as sandbox
 
@@ -626,6 +631,121 @@ def deterministic_fetch(proof, h):
         require(text, f"{label} printed no message")
         print(f"PASS deterministic {label}: status {status}: {' | '.join(text)}", flush=True)
     require(h.endpoint.requests == [f"/{h.token}"], "a deterministic fetch failure reached the inert endpoint")
+def nested_dependency_failure(proof, h):
+    """Exercise the real resolver with an unavailable dependency at the allowed GitHub origin."""
+    missing = f"github.com/iyilang/iyi-proof-missing-{uuid.uuid4().hex[:12]}"
+
+    def add_dependency(script):
+        require(script.count(PRODUCTION_RESOLVE) == 1, "the production resolve line changed")
+        setup = (
+            'fixture="/work/cache/mod/$2@$3"; mkdir -p "$fixture"; '
+            'cp -RP /work/source/. "$fixture/"; '
+            f'printf "\\nrequire {missing} v1.0.0\\n" >> "$fixture/iyi.mod"; '
+        )
+        return script.replace(PRODUCTION_RESOLVE, setup + PRODUCTION_RESOLVE)
+
+    proof.fetch_transform = add_dependency
+    try:
+        status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
+    finally:
+        proof.fetch_transform = None
+    print(f"RESOLVER nested dependency exit {status}: {error.decode(errors='replace')[-5000:]}", flush=True)
+    require(status == 45 and FETCH_MARKER in error and missing.encode() in error,
+            f"the nested dependency fixture did not reach the real resolver: exit {status}")
+    reason = docs_build.fetch_failure_reason(status, error, PACKAGE, PACKAGE_TAG, True)
+    require(reason == f"dependency unavailable or private: {missing}@v1.0.0",
+            f"the real nested dependency failure was not classified: {reason}")
+    prove_catalog_publication(proof, h, status, error)
+    print("PASS resolver: real nested dependency failure was classified per tag", flush=True)
+
+def prove_catalog_publication(proof, h, status, error):
+    """Publish one real fetched package beside the actual nested-resolution failure."""
+    good_module, good_tag = "github.com/iyilang/db", "v0.6.0"
+    good_commit = "eb3d9d756a86fff17237b0e8c95347e13eacb473"
+    root = Path(tempfile.mkdtemp(prefix="catalog-proof-", dir=h.workspace.parent))
+    try:
+        plan = {"schema": 1, "modules": [
+            {"module": PACKAGE, "repo": "iyilang/miyrate", "name": "miyrate", "description": "",
+             "latest": PACKAGE_TAG, "discovery": {"status": "complete"},
+             "versions": [{"tag": PACKAGE_TAG, "object": PACKAGE_COMMIT}]},
+            {"module": good_module, "repo": "iyilang/db", "name": "db", "description": "",
+             "latest": good_tag, "discovery": {"status": "complete"},
+             "versions": [{"tag": good_tag, "object": good_commit}]},
+        ]}
+        helper = root / "lines"
+        helper.write_text('#!/usr/bin/python3\nimport json\nprint(json.dumps({"alias":"p","imports":[]}))\n')
+        helper.chmod(0o755)
+        results = root / "results"
+        actual_run = sandbox.run
+
+        def fetch_with_observed_failure(image, workspace, action, module="", *args, **kwargs):
+            if action == "fetch" and module == PACKAGE:
+                return status, b"", error
+            return actual_run(image, workspace, action, module, *args, **kwargs)
+
+        with mock.patch.object(sandbox, "run", side_effect=fetch_with_observed_failure):
+            docs_catalog_build.build_plan(plan, results, proof.image, COMPILER, helper)
+        records = {}
+        for package in plan["modules"]:
+            version = package["versions"][0]
+            path = results / docs_catalog_build.result_id(
+                package["module"], version["tag"], version["object"], COMPILER, proof.image)
+            records[package["module"]] = json.loads((path / "record.json").read_text())
+        require(records[PACKAGE]["docs"]["kind"] == "fetch", "nested failure did not become a fetch record")
+        require(records[good_module]["docs"]["status"] == "built", "unrelated package did not build")
+
+        std = root / "std"
+        std.mkdir()
+        raw = b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":{}}]}\n'
+        (std / "exports.json").write_bytes(raw)
+        (std / "std.json").write_text(json.dumps({
+            "compiler": {"version": COMPILER, "sha256": "a" * 64},
+            "export": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)},
+            "modules": [{"module": "std/json", "status": "built", "summary": "JSON.", "imports": []}],
+        }))
+        plan_path = root / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+        publication = root / "publication"
+        docs_publication.make_std_publication(std, "local-fixture", "proof-target", publication,
+                                              plan_path, results, proof.image)
+        name = "iyi-docs-catalog-" + uuid.uuid4().hex
+        proof.names.append(name)
+        source = Path(__file__).resolve().parent.parent
+        published = proof.docker_cli(
+            "run", "--rm", "--pull=never", "--name", name, "--network", "none", "--read-only",
+            "--tmpfs", "/tmp:rw,exec,nosuid,size=768m,mode=1777",
+            "--user", f"{os.getuid()}:{os.getgid()}",
+            "--mount", f"type=bind,source={source},destination=/source,readonly",
+            "--mount", f"type=bind,source={root},destination=/proof",
+            "--workdir", "/source", "--env", "HOME=/tmp", "--env", "IYI_CACHE_DIR=/tmp/cache",
+            "--env", "DOCS_DIR=/proof/store", "--env", "DOCS_PUBLICATION=/proof/publication",
+            proof.image, "iyi", "run", "scripts/docs_publish.iyi", check=False, timeout=300)
+        require(published.returncode == 0, f"local store publication failed: {published.stderr[-2000:]!r}")
+        current = root / "store" / "current"
+        before = current.read_bytes()
+        index_path = before.decode().split()[0]
+        index = json.loads((root / "store" / index_path).read_text())
+        packages = {package["module"]: package for package in index["modules"]}
+        require(packages[PACKAGE]["versions"][0]["docs"]["kind"] == "fetch",
+                "published index omitted the nested failure")
+        require(packages[good_module]["versions"][0]["docs"]["status"] == "built",
+                "published index omitted the unrelated built package")
+        print("PASS publication: nested failure recorded and unrelated GitHub package published", flush=True)
+
+        with mock.patch.object(sandbox, "run", return_value=(125, b"", b"docs sandbox: egress isolation failed\n")):
+            try:
+                docs_catalog_build.build_plan(plan, root / "failed-results", proof.image, COMPILER, helper)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("sandbox infrastructure failure was accepted")
+        require(current.read_bytes() == before, "infrastructure failure advanced the current pointer")
+        print("PASS publication: sandbox infrastructure failure left current unchanged", flush=True)
+    finally:
+        shutil.rmtree(root)
+
+
+
 
 
 def mismatch_transform(script):
@@ -706,6 +826,7 @@ def main():
                                 prepare_workspace(scratch, canary))
                     run_step("control", controls, proof, h)
                     run_step("deterministic fetch", deterministic_fetch, proof, h)
+                    run_step("nested dependency failure", nested_dependency_failure, proof, h)
                     run_step("standalone diagnosis", diagnose_standalone, proof, h)
                     run_step("compile", compilation, proof, h)
                     run_step("ceilings", budgets, proof, h)

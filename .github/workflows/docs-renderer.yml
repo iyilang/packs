@@ -25,6 +25,8 @@ on:
       - scripts/test_docs_*
       - docker/docs-sandbox.Dockerfile
       - scripts/proof_docs_sandbox.py
+      - scripts/proof_docs_reads.py
+      - scripts/proof_docs_interrupt.py
       - spec/fixtures/docs-sandbox/**
       - markdown_test.iyi
       - docs_test.iyi
@@ -60,6 +62,8 @@ on:
       - scripts/test_docs_*
       - docker/docs-sandbox.Dockerfile
       - scripts/proof_docs_sandbox.py
+      - scripts/proof_docs_reads.py
+      - scripts/proof_docs_interrupt.py
       - spec/fixtures/docs-sandbox/**
       - markdown_test.iyi
       - docs_test.iyi
