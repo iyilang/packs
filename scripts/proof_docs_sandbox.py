@@ -150,7 +150,7 @@ class Proof:
 
     def container_gone(self, name):
         result = self.docker_cli("inspect", name, check=False)
-        require(result.returncode != 0 and b"No such" in result.stderr, f"container {name} was not removed")
+        require(result.returncode != 0 and b"no such" in result.stderr.lower(), f"container {name} was not removed")
 
     def launch(self, workspace, action, *args, **kwargs):
         before = len(self.names)
@@ -158,7 +158,7 @@ class Proof:
         require(len(self.names) == before + 1, f"launcher did not name its {action} container")
         name = self.names[-1]
         inspected = self.docker_cli("inspect", "--format", "{{json .State}}", name, check=False)
-        if inspected.returncode == 0 or b"No such" not in inspected.stderr:
+        if inspected.returncode == 0 or b"no such" not in inspected.stderr.lower():
             raise AssertionError(
                 f"container {name} was not removed after the {action} launch: "
                 f"launcher status {status}, launcher stderr tail {error[-400:]!r}, "
