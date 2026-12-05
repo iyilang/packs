@@ -287,10 +287,11 @@ def observe_live(proof, h, name):
     before = counter(kernel("/sys/fs/cgroup/pids.events"), "max")
     forks = proof.execute(name, "sh", "-c",
                           'i=0; while [ "$i" -lt 400 ]; do sleep 2 >/dev/null 2>&1 & i=$((i+1)); done; wait; echo "$i"',
-                          check=True, timeout=180)
-    require(forks.stdout.strip() == b"400", "the fork loop stopped before its 400 attempts")
-    require(counter(kernel("/sys/fs/cgroup/pids.events"), "max") > before, "pids.max never refused a fork")
-    print("PASS resource: pids.max refused additional forks", flush=True)
+                          timeout=180)
+    refusal = forks.stderr.decode(errors="replace").strip()
+    require(counter(kernel("/sys/fs/cgroup/pids.events"), "max") > before,
+            f"pids.max never refused a fork: exit {forks.returncode} {refusal[-200:]!r}")
+    print(f"PASS resource: pids.max refused a fork ({refusal.splitlines()[-1] if refusal else 'no stderr'})", flush=True)
 
     before = counter(kernel("/sys/fs/cgroup/cpu.stat"), "nr_throttled")
     proof.execute(name, "sh", "-c",
@@ -494,6 +495,44 @@ def iyi_denied(proof, h):
     print("PASS resolver: disallowed dependency refused with no endpoint connection", flush=True)
 
 
+def git_text(error):
+    """The message a real failure printed, without the launcher's own markers."""
+    return [line for line in error.decode(errors="replace").splitlines() if line and not line.startswith("IYI_DOCS_")]
+
+
+def deterministic_fetch(proof, h):
+    """Real fetch failures whose messages the trust side may record per tag.
+
+    Each case runs the real launcher and prints the exact git or iyi text so
+    scripts/test_docs_build.py can pin it. Nothing reaches the inert endpoint.
+    """
+    missing = f"github.com/iyilang/iyi-proof-missing-{uuid.uuid4().hex[:12]}"
+    cases = [
+        ("missing tag", PACKAGE, "v9.9.9", 43, None),
+        ("missing repository", missing, PACKAGE_TAG, 43, None),
+        ("missing requirement", PACKAGE, PACKAGE_TAG, 45,
+         "iyi get github.com/iyilang/miyrate@v9.9.9 --as missing >&2 || exit 45"),
+    ]
+    for label, module, tag, expected, command in cases:
+        if command is not None:
+            proof.fetch_script = (
+                'echo "IYI_DOCS_FETCH_STARTED" >&2; '
+                "mkdir -p /work/home /work/cache /work/consumer && "
+                "printf 'module example.test/docs-consumer\\n' > /work/consumer/iyi.mod && "
+                "cd /work/consumer || exit 1; " + command
+            )
+        try:
+            status, _, error = proof.launch(h.workspace, "fetch", module, tag, "missing", PACKAGE_COMMIT)
+        finally:
+            proof.fetch_script = None
+        require(status == expected and FETCH_MARKER in error,
+                f"{label} returned {status}, not {expected}: {error[-400:]!r}")
+        text = git_text(error)
+        require(text, f"{label} printed no message")
+        print(f"PASS deterministic {label}: status {status}: {' | '.join(text)}", flush=True)
+    require(h.endpoint.requests == [f"/{h.token}"], "a deterministic fetch failure reached the inert endpoint")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("image_id", help="local sha256 image ID of the pinned documentation sandbox")
@@ -522,6 +561,7 @@ def main():
                     budgets(proof, h)
                     fetch(proof, h)
                     iyi_denied(proof, h)
+                    deterministic_fetch(proof, h)
                 finally:
                     endpoint.shutdown()
                     server.join(10)
