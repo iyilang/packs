@@ -576,12 +576,12 @@ def main():
                     h = Harness(gateway, endpoint.server_port, uuid.uuid4().hex, endpoint, canary,
                                 prepare_workspace(scratch, canary))
                     controls(proof, h)
+                    deterministic_fetch(proof, h)
                     compilation(proof, h)
                     budgets(proof, h)
                     memory_ceiling(proof)
                     fetch(proof, h)
                     iyi_denied(proof, h)
-                    deterministic_fetch(proof, h)
                 finally:
                     endpoint.shutdown()
                     server.join(10)
