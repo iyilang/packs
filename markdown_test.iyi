@@ -56,3 +56,42 @@ attacks.each do |attack|
   assert !html.includes?("<img") && !html.includes?("<svg") && !html.includes?("<b>") && !html.includes?("<i>")
   assert !html.includes?("\" onmouseover")
 end
+
+# Delimiter scans share a work budget. Once it is spent, the remainder stays
+# visible as escaped text rather than being interpreted as HTML.
+unmatched_brackets = "[" * 20_000
+assert inline(unmatched_brackets + "<script>x</script>", BASE) == unmatched_brackets + "&lt;script&gt;x&lt;/script&gt;"
+unfinished_links = "[x](" * 4_000
+assert inline(unfinished_links + "<img src=x>", BASE) == unfinished_links + "&lt;img src=x&gt;"
+unclosed_tags = "<" * 4_000
+assert inline(unclosed_tags + "<script>x</script>", BASE) == "&lt;" * 4_000 + "&lt;script&gt;x&lt;/script&gt;"
+
+# The depth limit applies even when the search budget would permit more
+# nested links, and the unparsed suffix is escaped.
+nested = "<script>x</script>"
+32.times { nested = "[" + nested + "](x)" }
+nested_html = inline(nested, BASE)
+assert nested_html.split("<a href=").size == 25
+assert nested_html.includes?("&lt;script&gt;x&lt;/script&gt;")
+assert !nested_html.includes?("<script>")
+
+# Blockquotes have their own depth bound; deeply nested content cannot escape
+# the fallback through raw HTML.
+quoted_html = md(">" * 32 + "<script>x</script>")
+assert quoted_html.split("<blockquote>").size == 25
+assert quoted_html.includes?("&lt;script&gt;x&lt;/script&gt;")
+assert !quoted_html.includes?("<script>")
+
+# Representative valid syntax and long continuation lists still render.
+assert inline("**bold** *italic* [docs](docs/a.md) `code`", BASE) == "<strong>bold</strong> <em>italic</em> <a href=\"https://github.com/o/r/blob/main/docs/a.md\" rel=\"nofollow ugc\">docs</a> <code>code</code>"
+assert inline("[a\\]b](docs/a.md)", BASE) == "<a href=\"https://github.com/o/r/blob/main/docs/a.md\" rel=\"nofollow ugc\">a]b</a>"
+assert md("- item" + "\n  part" * 2_000) == "<ul>\n<li>item" + " part" * 2_000 + "</li>\n</ul>\n"
+assert inline("café **naïve** [雪](doc.md)", BASE) == "café <strong>naïve</strong> <a href=\"https://github.com/o/r/blob/main/doc.md\" rel=\"nofollow ugc\">雪</a>"
+assert inline("[" * 100 + "雪<script>x</script>", BASE) == "[" * 100 + "雪&lt;script&gt;x&lt;/script&gt;"
+assert md("# café\n\n> 雪\n\n- naïve") == "<h2>café</h2>\n<blockquote>\n<p>雪</p>\n</blockquote>\n<ul>\n<li>naïve</li>\n</ul>\n"
+assert md("    🚀") == "<pre><code>🚀</code></pre>\n"
+assert md("| café |\n| --- |").includes?("<th>café</th>")
+assert resolve("./雪", BASE) == BASE + "雪"
+assert md("a" * 199_998 + "🚀tail") == "<p>" + "a" * 199_998 + "</p>\n"
+assert md("[a](./雪)") == "<p><a href=\"" + BASE + "雪\" rel=\"nofollow ugc\">a</a></p>\n"
+assert inline("`" * 6_000 + "x", BASE) == "`" * 6_000 + "x"
