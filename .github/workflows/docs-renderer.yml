@@ -36,7 +36,7 @@ on:
       - iyi.mod
       - iyi.sum
   push:
-    branches: [master]
+    branches: [master, docs/build-and-catalog]
     paths:
       - .github/workflows/docs-renderer.yml
       - src/docs_renderer.iyi
