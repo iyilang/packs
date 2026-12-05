@@ -1,0 +1,84 @@
+module src/docs_links
+
+import std/json::{Any}
+import std/text
+import std/uri::{URI}
+import src/docs_store::{DocsStore, DocsStoreError}
+
+pub struct DocsLink
+  getter tag : String
+  getter status : String
+  getter url : String
+  getter reason : String
+
+  def initialize(@tag : String, @status : String, @url : String, @reason : String)
+  end
+end
+
+pub struct DocsDetails
+  getter status : String
+  getter versions : Array(DocsLink)
+  getter get_line : String
+  getter get_status : String
+  getter import_line : String
+  getter import_status : String
+
+  def initialize(@status : String, @versions : Array(DocsLink), @get_line : String = "", @get_status : String = "", @import_line : String = "", @import_status : String = "")
+  end
+end
+
+def field(value : Any?, name : String) : Any?
+  value ? value[name]? : nil
+end
+
+def text(value : Any?, name : String) : String
+  item = field(value, name)
+  item ? (item.as_s? || "") : ""
+end
+
+def entries(value : Any?, name : String) : Array(Any)
+  item = field(value, name)
+  item ? (item.as_a? || [] of Any) : ([] of Any)
+end
+
+def status(value : Any?) : String
+  item = field(value, "ok")
+  return "Not checked" unless item
+  answer = item.as_bool?
+  answer == true ? "Check passed" : (answer == false ? "Check failed" : "Not checked")
+end
+
+pub def docs_details(root : String, base : String, repo : String) : DocsDetails?
+  return nil if root.empty?
+  store = DocsStore.new(root)
+  snapshot = store.read_current_metadata
+  return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) if snapshot.is_a?(DocsStoreError)
+  package = entries(snapshot.index, "modules").find { |item| text(item, "repo").downcase == repo.downcase }
+  return DocsDetails.new("Documentation has not been built yet.", [] of DocsLink) unless package
+  module_path = text(package, "module")
+  versions = entries(package, "versions")
+  record_paths = versions.map { |version| text(version, "record") }
+  verified = store.read_selected(snapshot, record_paths)
+  return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) if verified.is_a?(DocsStoreError)
+  return DocsDetails.new("No tagged release.", [] of DocsLink) if versions.empty?
+  links = versions.map do |version|
+    tag = text(version, "tag")
+    docs = field(version, "docs")
+    state = text(docs, "status")
+    path = module_path.split('/').map { |part| URI.encode_path_segment(part) }.join('/')
+    url = base + "/" + path + "@" + URI.encode_path_segment(tag)
+    DocsLink.new(tag, state, url, text(docs, "reason"))
+  end
+  latest_tag = text(package, "latest")
+  latest = versions.find { |version| text(version, "tag") == latest_tag }
+  return DocsDetails.new("Documentation status is unavailable.", links) unless latest
+  docs = field(latest, "docs")
+  state = text(docs, "status")
+  return DocsDetails.new("Latest documentation: " + state + ".", links) unless state == "built"
+  install = field(latest, "install")
+  get = field(install, "get")
+  line = text(get, "command")
+  imports = entries(latest, "imports")
+  example = imports.find { |entry| text(entry, "kind") == "root" } || imports.find { |entry| text(entry, "kind") == "example" }
+  DocsDetails.new("Documentation is available.", links, line, status(get), text(example, "line"), status(example))
+end

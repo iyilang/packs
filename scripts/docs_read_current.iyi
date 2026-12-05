@@ -1,0 +1,12 @@
+module scripts/docs_read_current
+
+import std/env::{ENV}
+import std/json::{JSON}
+import src/docs_store::{DocsStore, DocsSnapshot, DocsStoreError}
+
+root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
+result = DocsStore.new(root).read_current
+raise result.message if result.is_a?(DocsStoreError)
+snapshot = result.as(DocsSnapshot)
+puts snapshot.index.to_json
+puts snapshot.exports.to_json

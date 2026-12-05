@@ -13,7 +13,7 @@ import src/catalog::{Category, Package}
 # The address the site is served at, without a trailing slash.
 pub SITE_URL = (ENV["PACKS_URL"]? || "https://packs.iyi.dev").rstrip('/')
 pub SITE_NAME = "iyipacks"
-pub SITE_DESCRIPTION = "Find iyi packages: the iyi standard library and every iyi module on GitHub, with stars, versions, dependencies and install commands."
+pub SITE_DESCRIPTION = "Find community iyi modules on GitHub, with their topics, stars, versions, dependencies and install commands."
 # The card link previews show, 1200 by 630.
 pub SOCIAL_IMAGE = "/og.png"
 
@@ -169,9 +169,8 @@ end
 pub def llms_txt(categories : Array(Category), packages : Array(Package)) : String
   String.build do |md|
     md << "# " << SITE_NAME << "\n\n"
-    md << "> The directory of the iyi programming language's packages: the iyi standard library and every iyi module on GitHub, with stars, versions, dependencies and install commands.\n\n"
+    md << "> Community iyi modules on GitHub, with topics, stars, versions, dependencies and install commands.\n\n"
     md << "An iyi module is a GitHub repository whose iyi.mod names it `github.com/OWNER/REPO` (or `.../vN` for major version N). "
-    md << "`iyi get <module path>` adds it to a project's iyi.mod; a standard module needs no installation and is imported as `std/<name>`. "
     md << "Numbers come from GitHub as of the last import; downloads are not counted.\n\n"
     md << "## Catalog\n\n"
     md << "- [All packages as JSON](" << SITE_URL << "/packages.json): every category and package with every field\n"
@@ -180,9 +179,7 @@ pub def llms_txt(categories : Array(Category), packages : Array(Package)) : Stri
       md << "- [" << one_line(c.name) << "](" << SITE_URL << "/categories/" << c.slug << "): " << one_line(c.description) << " " << c.count << " packages\n"
     end
     md << "\n## Modules on GitHub\n\n"
-    packages.each { |pack| llms_package(md, pack) unless pack.std? }
-    md << "\n## Standard library\n\n"
-    packages.each { |pack| llms_package(md, pack) if pack.std? }
+    packages.each { |pack| llms_package(md, pack) }
     md << "\n## Optional\n\n"
     md << "- [About iyipacks](" << SITE_URL << "/about): what is listed, how a module gets listed, where the numbers come from\n"
     md << "- [The iyi language](https://iyi.dev/)\n"
@@ -192,14 +189,12 @@ end
 def llms_package(md : String::Builder, pack : Package) : Nil
   md << "- [" << one_line(pack.name) << "](" << SITE_URL << "/packages/" << pack.slug << "): "
   md << one_line(pack.description).rstrip('.') << ". " unless pack.description.empty?
-  if pack.std?
-    md << "Use with `"
-  elsif pack.version.empty?
-    md << "Install with `"
+  md << "Latest " << one_line(pack.version) << ". " unless pack.version.empty?
+  if pack.usage.empty?
+    md << "Install command unavailable: no manifest path is recorded.\n"
   else
-    md << "Latest " << pack.version << ", install with `"
+    md << "Install command (not checked): `" << one_line(pack.usage) << "`\n"
   end
-  md << one_line(pack.usage) << "`\n"
 end
 
 # *text* on one line, with nothing that would end a Markdown link.
