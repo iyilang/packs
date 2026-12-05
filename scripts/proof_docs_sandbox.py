@@ -390,6 +390,31 @@ def diagnose_helper(proof, name):
     print(f"DIAG direct helper exit {status}; stdout {output[-1500:]!r}; stderr {errors[-1500:]!r}", flush=True)
 
 
+def diagnose_standalone(proof, h):
+    """Build the helper with iyi build, then run it in a throwaway container, and print its own exit status and stderr.
+
+    Diagnostic only: it never changes an observation, because the held compile and its probes run separately.
+    """
+    name = "iyi-docs-diagnose-" + uuid.uuid4().hex
+    proof.names.append(name)
+    script = ("mkdir -p /work/home /work/cache /work/no-mirror && cp -RP /input/. /work/ && cd /work/source && "
+              "iyi build observe.cr -o /work/observe >/work/build.out 2>/work/build.err; echo BUILD $?; "
+              "tail -c 1500 /work/build.err; echo; "
+              "touch /work/probe-direct && /work/observe >/work/run.out 2>/work/run.err; echo RUN $?; "
+              "tail -c 1500 /work/run.out; echo; echo STDERR; tail -c 1500 /work/run.err")
+    result = proof.docker_cli(
+        "run", "--rm", "--pull=never", "--name", name, "--network", "none", "--read-only",
+        "--tmpfs", "/work:rw,exec,nosuid,size=768m,mode=1777",
+        "--tmpfs", "/tmp:rw,exec,nosuid,size=128m,mode=1777",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", UNPRIVILEGED,
+        "--env", "HOME=/work/home", "--env", "IYI_CACHE_DIR=/work/cache", "--env", "IYI_MOD_MIRROR=/work/no-mirror",
+        "--env", "PATH=/opt/iyi/bin:/usr/bin:/bin",
+        "--mount", f"type=bind,source={h.workspace},destination=/input,readonly",
+        proof.image, "/bin/sh", "-c", script, check=False, timeout=300)
+    print(f"DIAG standalone exit {result.returncode}: {result.stdout.decode(errors='replace')[-2500:]}", flush=True)
+    print(f"DIAG standalone stderr: {result.stderr.decode(errors='replace')[-1500:]}", flush=True)
+
+
 def compilation(proof, h):
     h.workspace.chmod(0o700)
     try:
@@ -681,6 +706,7 @@ def main():
                                 prepare_workspace(scratch, canary))
                     run_step("control", controls, proof, h)
                     run_step("deterministic fetch", deterministic_fetch, proof, h)
+                    run_step("standalone diagnosis", diagnose_standalone, proof, h)
                     run_step("compile", compilation, proof, h)
                     run_step("ceilings", budgets, proof, h)
                     run_step("memory ceiling", memory_ceiling, proof)

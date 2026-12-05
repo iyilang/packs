@@ -83,7 +83,7 @@ def command(docker, image, workspace, action, name, module="", tag="", alias="",
             'printf "module example.test/docs-consumer\\n" > /work/consumer/iyi.mod; '
             'cd /work/consumer; iyi get "$2@$3" --as "$4" >&2 || exit 45; '
             'resolved="/work/cache/mod/$2@$3"; test -d "$resolved" || exit 45; '
-            'diff -qr /work/source "$resolved" >/dev/null || { diff -qr /work/source "$resolved" >&2; echo "tag changed during dependency fetch" >&2; exit 46; }; '
+            'diff -qr /work/source "$resolved" >/dev/null || { diff -qr /work/source "$resolved" >&2 || :; echo "tag changed during dependency fetch" >&2; exit 46; }; '
             'tar -C /work -czf - source cache consumer tag-date || exit 47'
         )
     else:

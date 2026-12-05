@@ -71,25 +71,39 @@ if File.read("/work/probe-mode").strip == "check"
   exit
 end
 
-# Every probe runs before the hold, so a result or an error is visible to the proof while the container is live.
-marker_ok = executed_marker?
-writable_ok = work_writable?
-environment_ok = environment_isolated?
-canary_ok = canary_isolated?
-socket_ok = socket_isolated?
-input_ok = write_refused?("/input/source/probe-unexpected-write")
-root_ok = write_refused?("/var/tmp/iyi-docs-unexpected-write")
-non_root_ok = non_root?
-routes_ok = routes_isolated?
-results = result_line("CompileTimeMarker", marker_ok)
-results = results + result_line("WorkWritable", writable_ok)
-results = results + result_line("EnvironmentIsolated", environment_ok)
-results = results + result_line("HostFileIsolated", canary_ok)
-results = results + result_line("DockerSocketIsolated", socket_ok)
-results = results + result_line("InputReadOnly", input_ok)
-results = results + result_line("RootReadOnly", root_ok)
-results = results + result_line("NonRoot", non_root_ok)
-results = results + result_line("NoRoutes", routes_ok)
+# Every probe runs before the hold. A failure is written to probe-results, which the proof reads while the container is live.
+results = ""
+begin
+  ok = executed_marker?
+  report("CompileTimeMarker", ok)
+  results = results + result_line("CompileTimeMarker", ok)
+  ok = work_writable?
+  report("WorkWritable", ok)
+  results = results + result_line("WorkWritable", ok)
+  ok = environment_isolated?
+  report("EnvironmentIsolated", ok)
+  results = results + result_line("EnvironmentIsolated", ok)
+  ok = canary_isolated?
+  report("HostFileIsolated", ok)
+  results = results + result_line("HostFileIsolated", ok)
+  ok = socket_isolated?
+  report("DockerSocketIsolated", ok)
+  results = results + result_line("DockerSocketIsolated", ok)
+  ok = write_refused?("/input/source/probe-unexpected-write")
+  report("InputReadOnly", ok)
+  results = results + result_line("InputReadOnly", ok)
+  ok = write_refused?("/var/tmp/iyi-docs-unexpected-write")
+  report("RootReadOnly", ok)
+  results = results + result_line("RootReadOnly", ok)
+  ok = non_root?
+  report("NonRoot", ok)
+  results = results + result_line("NonRoot", ok)
+  ok = routes_isolated?
+  report("NoRoutes", ok)
+  results = results + result_line("NoRoutes", ok)
+rescue error
+  results = results + "error=" + error.message.to_s + "\n"
+end
 File.write("/work/probe-results", results)
 
 # A diagnostic copy sets probe-direct and runs without holding, so the proof can read its own output.
@@ -99,13 +113,3 @@ if !File.exists?("/work/probe-direct")
     sleep 1
   end
 end
-
-report("CompileTimeMarker", marker_ok)
-report("WorkWritable", writable_ok)
-report("EnvironmentIsolated", environment_ok)
-report("HostFileIsolated", canary_ok)
-report("DockerSocketIsolated", socket_ok)
-report("InputReadOnly", input_ok)
-report("RootReadOnly", root_ok)
-report("NonRoot", non_root_ok)
-report("NoRoutes", routes_ok)
