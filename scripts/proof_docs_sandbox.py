@@ -5,6 +5,8 @@ Run only from an isolated Linux CI job without credentials. The proof starts a
 loopback endpoint on the Docker bridge gateway, observes each live container
 while the real launcher runs, and removes every container it names. A missing
 observation fails the proof; nothing is recorded as passing by default.
+
+Redirects: GitHub does not redirect to another host, and the proxy refuses every CONNECT except github.com:443. The only redirect coverage is the proxy unit test in scripts/test_docs_egress.py, which uses a fake upstream. The iyi-driven denial replaces only the fetch script after -c; the launcher's argv, environment, git config, markers and cleanup still run.
 """
 import argparse
 from dataclasses import dataclass
@@ -105,6 +107,7 @@ class Proof:
         if os.environ.get("DOCKER_HOST"):
             self.env["DOCKER_HOST"] = os.environ["DOCKER_HOST"]
         self.names = []
+        self.fetch_script = None
         self._original_command = sandbox.command
 
     def __enter__(self):
@@ -121,8 +124,13 @@ class Proof:
         shutil.rmtree(self.home, ignore_errors=True)
 
     def _recording_command(self, docker, image, workspace, action, name, *args, **kwargs):
+        argv = self._original_command(docker, image, workspace, action, name, *args, **kwargs)
+        if action == "fetch" and self.fetch_script is not None:
+            shell = argv.index("/bin/sh")
+            require(argv[shell + 1:shell + 3] == ["-eu", "-c"], "unexpected launcher argv shape")
+            argv[shell + 3] = self.fetch_script
         self.names.append(name)
-        return self._original_command(docker, image, workspace, action, name, *args, **kwargs)
+        return argv
 
     def docker_cli(self, *args, check=True, timeout=60):
         result = subprocess.run([self.docker, *args], env=self.env, stdin=subprocess.DEVNULL,
@@ -433,6 +441,29 @@ def fetch(proof, h):
     require(h.endpoint.requests == [f"/{h.token}"], "the fetch reached the disallowed inert endpoint")
 
 
+def iyi_denied(proof, h):
+    """iyi's own resolver refuses a non-GitHub origin inside the real fetch container config.
+
+    Only the script after -c is replaced. The launcher's argv, environment, git
+    config, markers and cleanup still run, and nothing is fetched from GitHub.
+    """
+    before = list(h.endpoint.requests)
+    proof.fetch_script = (
+        'echo "IYI_DOCS_FETCH_STARTED" >&2; '
+        "mkdir -p /work/home /work/cache /work/consumer && "
+        "printf 'module example.test/docs-consumer\\n' > /work/consumer/iyi.mod && "
+        "cd /work/consumer && iyi get 127.0.0.1/denied/fixture@v0.0.1 --as denied"
+    )
+    try:
+        status, _, error = proof.launch(h.workspace, "fetch", PACKAGE, PACKAGE_TAG, "miyrate", PACKAGE_COMMIT)
+    finally:
+        proof.fetch_script = None
+    require(status != 0, f"iyi accepted a denied origin: {status} {error[-400:]!r}")
+    require(b"transport 'iyi-denied' not allowed" in error and DENIED_MARKER in error,
+            f"iyi did not refuse the denied origin through its transport: {error[-600:]!r}")
+    require(h.endpoint.requests == before, "the denied origin reached the inert endpoint")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("image_id", help="local sha256 image ID of the pinned documentation sandbox")
@@ -460,6 +491,7 @@ def main():
                     compilation(proof, h)
                     budgets(proof, h)
                     fetch(proof, h)
+                    iyi_denied(proof, h)
                 finally:
                     endpoint.shutdown()
                     server.join(10)
@@ -468,7 +500,7 @@ def main():
             require(not leftover.stdout.split(), f"containers left behind: {leftover.stdout.decode().split()}")
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        print("Real Linux documentation sandbox proof passed: fetch, compile, import, ceilings, confinement and cleanup.")
+        print("Real Linux documentation sandbox proof passed: fetch, compile, import, ceilings, confinement, iyi-driven denial and cleanup. Redirect denial is covered only by scripts/test_docs_egress.py, with a fake upstream.")
     finally:
         canary.unlink(missing_ok=True)
         if previous_dummy is None:
