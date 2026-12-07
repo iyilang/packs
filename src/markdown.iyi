@@ -279,6 +279,120 @@ pub def inline(text : String, base : String) : String
   inline_with_budget(text, base, MarkdownBudget.new(text.bytesize), 0)
 end
 
+# Catalog labels and request text are plain text, never Markdown syntax. Keep
+# them on one line so they cannot create blocks in a Markdown response.
+pub def markdown_text(text : String) : String
+  String.build do |buffer|
+    i = 0
+    space = false
+    while i < text.bytesize
+      c = text[i]
+      if c.ord >= 128
+        start = i
+        i += 1
+        while i < text.bytesize && text[i].ord >= 128
+          i += 1
+        end
+        buffer << text[start, i - start]
+        space = false
+        next
+      elsif c.ord <= 32 || c.ord == 127
+        buffer << " " unless space
+        space = true
+      else
+        space = false
+        case c
+        when '&' then buffer << "&amp;"
+        when '<' then buffer << "&lt;"
+        when '>' then buffer << "&gt;"
+        when '\\', '`', '*', '_', '[', ']', '!', '#', '+', '-', '|', '~'
+          buffer << '\\' << c
+        when '.', ')'
+          if i > 0 && text[i - 1].ord >= 48 && text[i - 1].ord <= 57 && (i + 1 == text.bytesize || text[i + 1].ord <= 32)
+            buffer << '\\'
+          end
+          buffer << c
+        else
+          buffer << c
+        end
+      end
+      i += 1
+    end
+  end
+end
+
+# Serialize the same constrained inline tree as HTML, so images and unsafe or
+# unresolved links have exactly the same policy in both representations.
+pub def inline_markdown(text : String, base : String) : String
+  normalized = text.gsub('\r', " ").gsub('\n', " ").gsub('\t', " ")
+  rendered = inline(normalized, base)
+  String.build do |buffer|
+    links = [] of String
+    i = 0
+    while i < rendered.bytesize
+      tag = rendered.index('<', i) || rendered.bytesize
+      if tag > i
+        buffer << markdown_text(HTML.unescape(rendered[i, tag - i]))
+        i = tag
+        next
+      end
+      break if i >= rendered.bytesize
+      if rendered[i, 8] == "<strong>"
+        buffer << "**"
+        i += 8
+      elsif rendered[i, 9] == "</strong>"
+        buffer << "**"
+        i += 9
+      elsif rendered[i, 4] == "<em>"
+        buffer << "*"
+        i += 4
+      elsif rendered[i, 5] == "</em>"
+        buffer << "*"
+        i += 5
+      elsif rendered[i, 6] == "<code>"
+        close = rendered.index("</code>", i + 6)
+        if close
+          code = HTML.unescape(rendered[i + 6, close - i - 6])
+          run = 0
+          longest = 0
+          code.each_byte do |byte|
+            if byte == 96_u8
+              run += 1
+              longest = run if run > longest
+            else
+              run = 0
+            end
+          end
+          ticks = "`" * (longest + 1)
+          pad = code.starts_with?("`") || code.ends_with?("`") ? " " : ""
+          buffer << ticks << pad << code << pad << ticks
+          i = close + 7
+        else
+          buffer << "&lt;"
+          i += 1
+        end
+      elsif rendered[i, 9] == "<a href=\""
+        ending = "\" rel=\"nofollow ugc\">"
+        close = rendered.index(ending, i + 9)
+        if close
+          links << rendered[i + 9, close - i - 9].gsub("\\", "%5C")
+          buffer << "["
+          i = close + ending.bytesize
+        else
+          buffer << "&lt;"
+          i += 1
+        end
+      elsif rendered[i, 4] == "</a>" && !links.empty?
+        buffer << "](<" << links.pop << ">)"
+        i += 4
+      else
+        buffer << "&lt;"
+        i += 1
+      end
+    end
+  end
+end
+
 # Search only as far as the shared budget permits. A missing delimiter must
 # not rescan the rest of the input once for every possible opener.
 def find_run(text : String, marker : Char, length : Int32, start : Int32, budget : MarkdownBudget) : Int32?
@@ -430,8 +544,23 @@ def link_at(text : String, start : Int32, budget : MarkdownBudget) : {String, St
     i += 1
   end
   return nil unless i < text.bytesize && i + 1 < text.bytesize && text[i + 1] == '('
-  close = find_run(text, ')', 1, i + 2, budget)
-  return nil unless close
+  close = i + 2
+  parens = 1
+  while close < text.bytesize
+    return nil unless budget.spend
+    c = text[close]
+    if c == '\\' && close + 1 < text.bytesize
+      close += 2
+      next
+    end
+    parens += 1 if c == '('
+    if c == ')'
+      parens -= 1
+      break if parens == 0
+    end
+    close += 1
+  end
+  return nil unless parens == 0
   label = text[start + 1, i - start - 1]
   destination = text[i + 2, close - i - 2].strip
   destination = destination.split(' ')[0]? || ""

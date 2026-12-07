@@ -28,8 +28,16 @@ def std_categories(path, modules):
     or else a curated one. A curated summary for a module whose doc comment
     already gives one is refused, so the two can never disagree.
     """
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("schema") != 1:
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"std categories: duplicate JSON key {key!r}")
+            result[key] = value
+        return result
+
+    data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != 1:
         raise ValueError("std categories: unsupported schema")
     groups, curated = data.get("categories"), data.get("summaries", {})
     if not isinstance(groups, list) or not groups or not isinstance(curated, dict):
@@ -39,25 +47,35 @@ def std_categories(path, modules):
     for number, group in enumerate(groups, 1):
         slug, title, description, names = (group.get(key) if isinstance(group, dict) else None
                                            for key in ("slug", "title", "description", "modules"))
-        if not (isinstance(slug, str) and SLUG.fullmatch(slug) and isinstance(title, str) and title.strip()
-                and isinstance(description, str) and description.strip() and isinstance(names, list) and names
-                and all(isinstance(name, str) for name in names)):
+        valid_slug = isinstance(slug, str) and bool(SLUG.fullmatch(slug))
+        valid_title = isinstance(title, str) and bool(title.strip())
+        valid_description = isinstance(description, str) and bool(description.strip())
+        valid_members = isinstance(names, list) and bool(names) and all(isinstance(name, str) for name in names)
+        valid_metadata = valid_slug and valid_title and valid_description
+        if not (valid_metadata and valid_members):
             errors.append(f"category {number} needs a slug, a title, a description and a list of modules")
-            continue
-        if slug in slugs:
-            errors.append(f"category slug {slug} is used twice")
-        if title in titles:
-            errors.append(f"category title {title!r} is used twice")
-        slugs.add(slug)
-        titles.add(title)
-        for name in names:
-            if name not in shipped:
-                errors.append(f"category {slug} lists {name}, which this compiler's standard library does not have")
-            elif name in placed:
-                errors.append(f"{name} is listed twice: in {placed[name]} and in {slug}")
-            else:
-                placed[name] = slug
-        result.append({"slug": slug, "title": title, "description": description, "modules": list(names)})
+        if valid_slug:
+            if slug in slugs:
+                errors.append(f"category slug {slug} is used twice")
+            slugs.add(slug)
+        if valid_title:
+            if title in titles:
+                errors.append(f"category title {title!r} is used twice")
+            titles.add(title)
+        label = slug if valid_metadata else f"category {number}"
+        category = f"category {slug}" if valid_metadata else label
+        if isinstance(names, list):
+            for member_number, name in enumerate(names, 1):
+                if not isinstance(name, str):
+                    errors.append(f"{category} module {member_number} must be a string")
+                elif name not in shipped:
+                    errors.append(f"{category} lists {name}, which this compiler's standard library does not have")
+                elif name in placed:
+                    errors.append(f"{name} is listed twice: in {placed[name]} and in {label}")
+                else:
+                    placed[name] = label
+        if valid_metadata and valid_members:
+            result.append({"slug": slug, "title": title, "description": description, "modules": list(names)})
     errors.extend(f"{name} is in no category" for name in shipped if name not in placed)
     summaries = {}
     for name, text in curated.items():

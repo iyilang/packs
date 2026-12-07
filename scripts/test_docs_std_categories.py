@@ -109,6 +109,44 @@ class CategoryCheckTest(unittest.TestCase):
         self.data = {"schema": 2}
         self.refused(r"unsupported schema")
 
+    def test_duplicate_keys_are_refused_at_every_depth(self):
+        path = self.root / "duplicates.json"
+        cases = [
+            '{"schema":1,"schema":1,"categories":[],"summaries":{}}',
+            '{"schema":1,"categories":[{"slug":"a","slug":"b"}],"summaries":{}}',
+            '{"schema":1,"categories":[],"summaries":{"std/math":"first","std/math":"second"}}',
+            '{"schema":1,"categories":[],"summaries":{"std/json":"conflict"},"summaries":{}}',
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                path.write_text(text)
+                with self.assertRaisesRegex(ValueError, "duplicate.*key"):
+                    pub.std_categories(path, self.modules)
+
+    def test_schema_requires_an_integer_not_a_boolean_or_float(self):
+        for version in (True, 1.0):
+            with self.subTest(version=version):
+                self.data["schema"] = version
+                self.refused("unsupported schema")
+
+    def test_malformed_metadata_does_not_skip_member_diagnostics(self):
+        self.data["categories"][0] = {
+            "slug": None, "title": "Text", "description": None,
+            "modules": ["std/gone", "std/json", "std/json", 42],
+        }
+        with self.assertRaises(ValueError) as caught:
+            self.check()
+        message = str(caught.exception)
+        self.assertIn("category 1 needs", message)
+        self.assertIn("category 1 lists std/gone", message)
+        self.assertIn("std/json is listed twice: in category 1 and in category 1", message)
+        self.assertIn("category 1 module 4 must be a string", message)
+        self.assertIn("std/regex is in no category", message)
+        self.data["categories"][0]["slug"] = "text"
+        with self.assertRaises(ValueError) as caught:
+            self.check()
+        self.assertIn("category 1 lists std/gone", str(caught.exception))
+
     def test_publication_carries_the_groups_and_stays_reproducible(self):
         std_dir = self.root / "std"
         std_dir.mkdir()

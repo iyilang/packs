@@ -5,6 +5,7 @@ set -euo pipefail
 : "${WASI_CLANG:?Set WASI_CLANG to the wasi-sdk clang executable}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+python3 -m unittest scripts.test_docs_wasm
 
 "$IYI" run docs_test.iyi --no-color
 "$IYI" build docs_wasm_test.iyi --target wasm32-wasi --cross-compile -o "$work/docs" --no-color

@@ -284,7 +284,7 @@ assert std_index.includes?("The 5 modules that ship with iyi 0.22.0, in 4 groups
 assert std_index.split("<span class=\"std-group-name\">Text</span>")[0].includes?("<span class=\"std-group-name\">&lt;script&gt;alert(1)&lt;/script&gt; &amp; co</span>")
 assert std_index.split("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co")[0].includes?("Data formats")
 assert std_index.includes?("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
-assert std_index.includes?("id=\"std-group-2\"")
+assert std_index.includes?("id=\"std-section-2-group\"")
 assert std_index.includes?("Other modules")
 assert !std_index.includes?("std/missing")
 assert !std_index.includes?("Nothing left")
@@ -352,9 +352,69 @@ assert packages_page.includes?("<span class=\"badge\">v1.0.0</span>")
 assert packages_page.includes?("Documentation built")
 assert !packages_page.includes?("<img src=x")
 assert JSON.parse(listed.page("/packages/-/exports.json").body)["modules"].as_a.size == 2
-assert listed.page("/packages/-/index.md").body.includes?("- [github.com/b/beta](/github.com/b/beta): <img src=x onerror=alert(1)> (v1.0.0, Documentation built)")
+unsafe_package_markdown = listed.page("/packages/-/index.md").body
+assert !unsafe_package_markdown.includes?("<img src=x")
+assert unsafe_package_markdown.includes?("&lt;img src=x onerror=alert(1)&gt;")
 listed_home = listed.page("/").body
 assert listed_home.includes?(">Packages</h2>")
 assert listed_home.includes?("No standard library modules are documented in this build.")
 assert listed.page("/browse").body.includes?("2 community packages documented here.")
+# Markdown is a text response, not a way for catalog text or request paths to
+# introduce blocks or markup. Summary links have the same policy as HTML.
+adversarial_catalog = JSON.parse(%({"compiler":{"version":"0.22.0\\n\\n# version"},"modules":[{"module":"github.com/a/package","description":"Press <kbd>Enter</kbd>\\n\\n# injected","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"evil"}}]}],"std":{"modules":[
+  {"module":"std/a","status":"empty","summary":"Read [guide](https://example.org/guide_(appendix)/start), **bold**, [bad](javascript:alert(1)), [relative](../local), <kbd>Enter</kbd> and `code`."},
+  {"module":"std/b","status":"empty","summary":"Second."},
+  {"module":"std/c","status":"empty","summary":"Third."},
+  {"module":"std/d","status":"empty","summary":"Unlisted."}
+],"exports":{},"categories":[
+  {"slug":"formats","title":"Formats\\n\\n# forged","description":"Description\\n\\n# forged <kbd>Enter</kbd>","modules":["std/a"]},
+  {"slug":"formats-title","title":"Formats title","description":"Second.","modules":["std/b"]},
+  {"slug":"other","title":"Other","description":"Third.","modules":["std/c"]}
+]}}))
+adversarial = DocsRenderer.new(adversarial_catalog, JSON.parse(%({"evil":{"package":"github.com/a/package","modules":[{"module":"package"}]}})))
+adversarial_html = adversarial.page("/std").body
+adversarial_md = adversarial.page("/std/-/index.md").body
+adversarial_search = adversarial.page("/search/-/index.md", "std/a").body
+adversarial_packages = adversarial.page("/packages/-/index.md").body
+adversarial_detail = adversarial.page("/github.com/a/package/-/index.md")
+adversarial_query = adversarial.page("/search/-/index.md", "needle\n\n# forged").body
+adversarial_404 = adversarial.page("/std/not-found\n\n# forged/-/index.md")
+ids = {} of String => Bool
+adversarial_html.split("id=\"").each_with_index do |fragment, index|
+  next if index == 0
+  id = fragment.split("\"", 2)[0]
+  assert !ids.has_key?(id)
+  ids[id] = true
+end
+assert adversarial_html.includes?("href=\"https://example.org/guide_(appendix)/start\"")
+assert adversarial_html.split("id=\"std-section-1-formats\"").size == 2
+assert adversarial_html.split("id=\"std-heading-1-formats\"").size == 2
+assert adversarial_html.split("id=\"std-section-2-formats-title\"").size == 2
+assert adversarial_html.split("id=\"std-section-3-other\"").size == 2
+assert adversarial_html.split("id=\"std-section-4-other\"").size == 2
+assert adversarial_html.includes?("href=\"#std-section-2-formats-title\"")
+assert adversarial_md.includes?("## Formats \\# forged")
+assert adversarial_md.includes?("0.22.0 \\# version")
+assert adversarial_md.includes?("Description \\# forged &lt;kbd&gt;Enter&lt;/kbd&gt;")
+assert adversarial_md.includes?("[guide](<https://example.org/guide_(appendix)/start>)")
+assert adversarial_md.includes?("**bold**")
+assert adversarial_md.includes?("`code`")
+assert !adversarial_md.includes?("javascript:")
+assert !adversarial_md.includes?("](../local)")
+assert !adversarial_md.includes?("<kbd>")
+assert adversarial_search.includes?("Formats \\# forged")
+assert adversarial_search.includes?("[guide](<https://example.org/guide_(appendix)/start>)")
+assert adversarial_packages.includes?("Press &lt;kbd&gt;Enter&lt;/kbd&gt; \\# injected")
+assert adversarial_detail.status == 200
+assert adversarial_detail.body.includes?("Press &lt;kbd&gt;Enter&lt;/kbd&gt; \\# injected")
+assert !adversarial_query.includes?("\n\n# forged")
+assert adversarial_query.includes?("needle \\# forged")
+assert adversarial_404.status == 404
+assert !adversarial_404.body.includes?("\n\n# forged")
+assert adversarial_404.body.includes?("not\\-found \\# forged")
+function_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/search","status":"built","exports":"functions"}],"exports":{"std/search":"functions"}}}))
+function_exports = JSON.parse(%({"functions":{"package":"std","modules":[{"module":"search","api":{"functions":[{"name":"find_sample","visibility":"pub"}]}}]}}))
+function_search = DocsRenderer.new(function_catalog, function_exports).page("/search/-/index.md", "find_sample").body
+assert function_search.includes?("](/std/search#functions-0)")
+
 puts "docs renderer: exports, recorded checks, release selection and build states passed"

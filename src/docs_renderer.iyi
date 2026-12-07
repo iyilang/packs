@@ -5,7 +5,7 @@ import std/json::{JSON, Any}
 import std/semantic_version::{SemanticVersion}
 import std/text
 import std/uri::{URI}
-import src/markdown::{render_markdown, inline}
+import src/markdown::{render_markdown, inline, markdown_text, inline_markdown}
 import src/imports::{get_line, import_line, example_module, root_name}
 
 # The caller supplies the catalog and exports. No filesystem, network or
@@ -242,7 +242,11 @@ def anchor_slug(slug : String) : String
 end
 
 def group_anchor(group : StdGroup, index : Int32) : String
-  "std-" + (group.slug.empty? ? "group-#{index + 1}" : group.slug)
+  "std-section-#{index + 1}-" + (group.slug.empty? ? "group" : group.slug)
+end
+
+def group_heading_anchor(group : StdGroup, index : Int32) : String
+  "std-heading-#{index + 1}-" + (group.slug.empty? ? "group" : group.slug)
 end
 
 # A standard module's one-line summary: its doc comment's, or the catalog's
@@ -307,9 +311,10 @@ def std_index(std : Any?, groups : Array(StdGroup), level : Int32) : String
     html << "</ol></nav><div class=\"std-groups\">"
     groups.each_with_index do |group, index|
       anchor = group_anchor(group, index)
+      heading_anchor = group_heading_anchor(group, index)
       number = index + 1
-      html << "<section class=\"std-group\" id=\"" << escaped(anchor) << "\" aria-labelledby=\"" << escaped(anchor + "-title") << "\"><header class=\"std-group-head\">"
-      html << "<h#{level} class=\"std-group-title\" id=\"" << escaped(anchor + "-title") << "\"><span class=\"std-group-number\" aria-hidden=\"true\">" << (number < 10 ? "0" : "") << number.to_s << "</span><span class=\"std-group-name\">" << escaped(group.title) << "</span></h#{level}>"
+      html << "<section class=\"std-group\" id=\"" << escaped(anchor) << "\" aria-labelledby=\"" << escaped(heading_anchor) << "\"><header class=\"std-group-head\">"
+      html << "<h#{level} class=\"std-group-title\" id=\"" << escaped(heading_anchor) << "\"><span class=\"std-group-number\" aria-hidden=\"true\">" << (number < 10 ? "0" : "") << number.to_s << "</span><span class=\"std-group-name\">" << escaped(group.title) << "</span></h#{level}>"
       html << "<p class=\"std-group-description\">" << escaped(group.description) << "</p>" unless group.description.strip.empty?
       html << "</header><ul class=\"std-modules\">"
       group.modules.each do |mod|
@@ -327,13 +332,13 @@ end
 
 def std_index_markdown(std : Any?, groups : Array(StdGroup), level : Int32, md : String::Builder) : Nil
   groups.each do |group|
-    md << (level == 2 ? "## " : "### ") << group.title << "\n\n"
-    md << group.description << "\n\n" unless group.description.strip.empty?
+    md << (level == 2 ? "## " : "### ") << markdown_text(group.title) << "\n\n"
+    md << markdown_text(group.description) << "\n\n" unless group.description.strip.empty?
     group.modules.each do |mod|
       name = string(mod, "module")
       summary = std_summary(std, mod)
-      md << "- [" << name << "](/" << name << ")"
-      md << ": " << summary unless summary.strip.empty?
+      md << "- [" << markdown_text(name) << "](" << URI.encode_path("/" + name) << ")"
+      md << ": " << inline_markdown(summary, "") unless summary.strip.empty?
       md << "\n"
     end
     md << "\n"
@@ -374,9 +379,9 @@ def packages_markdown(packages : Array(Any), md : String::Builder) : Nil
     name = string(pack, "module")
     tag = string(latest_version(pack), "tag")
     description = string(pack, "description")
-    md << "- [" << name << "](/" << name << ")"
-    md << ": " << description unless description.strip.empty?
-    md << " (" << (tag.empty? ? "" : tag + ", ") << package_state(pack) << ")\n"
+    md << "- [" << markdown_text(name) << "](" << URI.encode_path("/" + name) << ")"
+    md << ": " << markdown_text(description) unless description.strip.empty?
+    md << " (" << (tag.empty? ? "" : markdown_text(tag) + ", ") << package_state(pack) << ")\n"
   end
 end
 
@@ -540,11 +545,11 @@ end
 def markdown_for(package : String, tag : String, exp : Any, mod : Any?, entry : Any?, names : Array(String), pack : Any?, record : Any?) : String
   String.build do |buffer|
     title = entry ? names.join("::") : (mod ? doc_module_name(mod, package == "std") : package)
-    buffer << "# " << title << "\n\n"
-    buffer << "Version: " << tag << "\n\n" unless tag.empty?
+    buffer << "# " << markdown_text(title) << "\n\n"
+    buffer << "Version: " << markdown_text(tag) << "\n\n" unless tag.empty?
     if !mod
       description = string(pack, "description")
-      buffer << description << "\n\n" unless description.empty?
+      buffer << markdown_text(description) << "\n\n" unless description.empty?
     end
     unless package == "std"
       buffer << "## Get (" << install_status(record) << ")\n\n```sh\n" << install_command(package, tag, record) << "\n```\n\n"
@@ -757,7 +762,7 @@ pub class DocsRenderer
     show_packages = path != "/std" && (path != "/" || !packages.empty?)
     level = path == "/std" ? 2 : 3
     text = String.build do |md|
-      md << "# " << title << "\n\n" << lede << "\n\n"
+      md << "# " << title << "\n\n" << markdown_text(lede) << "\n\n"
       md << "## Standard library\n\n" unless path == "/std"
       if groups.empty?
         md << "No standard library modules are documented in this build.\n\n"
@@ -815,7 +820,7 @@ pub class DocsRenderer
     title = "Search documentation"
     lede = count == 0 ? "Nothing matches “#{query}”." : (count == 1 ? "1 result for “#{query}”." : "#{count} results for “#{query}”.")
     text = String.build do |md|
-      md << "# " << title << "\n\n" << lede << "\n\n"
+      md << "# " << title << "\n\n" << markdown_text(lede) << "\n\n"
       unless packages.empty?
         md << "## Packages\n\n"
         packages_markdown(packages, md)
@@ -826,15 +831,24 @@ pub class DocsRenderer
         std_hits.each do |hit|
           name = string(hit[0], "module")
           summary = std_summary(std, hit[0])
-          md << "- [" << name << "](/" << name << ")"
-          md << ": " << summary unless summary.strip.empty?
-          md << " (" << hit[1] << ")\n"
+          md << "- [" << markdown_text(name) << "](" << URI.encode_path("/" + name) << ")"
+          md << ": " << inline_markdown(summary, "") unless summary.strip.empty?
+          md << " (" << markdown_text(hit[1]) << ")\n"
         end
         md << "\n"
       end
       unless symbols.empty?
         md << "## Types and functions\n\n"
-        symbols.each { |hit| md << "- [" << hit[0] << "](" << hit[1] << ") (" << hit[2] << ")\n" }
+        symbols.each do |hit|
+          path = hit[1]
+          fragment = hit[2] == "function" ? path.rindex('#') : nil
+          destination = if fragment
+                          URI.encode_path(path[0, fragment]) + "#" + URI.encode_path_segment(path[fragment + 1, path.bytesize - fragment - 1])
+                        else
+                          URI.encode_path(path)
+                        end
+          md << "- [" << markdown_text(hit[0]) << "](" << destination << ") (" << markdown_text(hit[2]) << ")\n"
+        end
       end
       if count == 0
         md << "Search matches module names and summaries, and the names of types and functions. [Browse the standard library](/std).\n"
@@ -1046,8 +1060,8 @@ pub class DocsRenderer
   private def versions_page(path : String, format : String, pack : Any, versions : Array(Any)) : DocsPage
     package = string(pack, "module")
     markdown = String.build do |buffer|
-      buffer << "# " << package << " versions\n\n"
-      versions.each { |v| buffer << "- " << string(v, "tag") << ": " << string(field(v, "docs"), "status") << "\n" }
+      buffer << "# " << markdown_text(package) << " versions\n\n"
+      versions.each { |v| buffer << "- " << markdown_text(string(v, "tag")) << ": " << markdown_text(string(field(v, "docs"), "status")) << "\n" }
     end
     html = String.build do |buffer|
       buffer << "<section class=\"docs-page\">" << title_block("module", package + " versions") << "<ul class=\"dependency-list\">"
@@ -1072,7 +1086,7 @@ pub class DocsRenderer
     end
     heading = title_block("documentation", title)
     html = "<section class=\"docs-page build-state\">#{heading}<p class=\"build-state-copy\">#{escaped(detail)}</p></section>"
-    respond(title, path, format, html, "# #{title}\n\n#{detail}\n", @catalog, false, status)
+    respond(title, path, format, html, "# #{markdown_text(title)}\n\n#{markdown_text(detail)}\n", @catalog, false, status)
   end
 
   private def content_page(path : String, format : String, package : String, tag : String, base : String, exp : Any, versions : Array(Any), inner : String, pack : Any?, record : Any?, scope_module : String = "") : DocsPage

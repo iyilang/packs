@@ -29,6 +29,7 @@ assert md("[docs](docs/a.md)") == "<p><a href=\"https://github.com/o/r/blob/main
 assert md("[root](/LICENSE)") == "<p><a href=\"https://github.com/o/r/blob/main/LICENSE\" rel=\"nofollow ugc\">root</a></p>\n"
 assert md("[web](https://iyi.dev \"title\")") == "<p><a href=\"https://iyi.dev\" rel=\"nofollow ugc\">web</a></p>\n"
 assert md("<https://iyi.dev>") == "<p><a href=\"https://iyi.dev\" rel=\"nofollow ugc\">https://iyi.dev</a></p>\n"
+assert md("[guide](https://example.org/guide_(appendix)/start)") == "<p><a href=\"https://example.org/guide_(appendix)/start\" rel=\"nofollow ugc\">guide</a></p>\n"
 assert md("[up](#install)") == "<p>up</p>\n"
 assert resolve("docs/x.md", "") == nil
 
@@ -87,6 +88,13 @@ assert inline("**bold** *italic* [docs](docs/a.md) `code`", BASE) == "<strong>bo
 assert inline("[a\\]b](docs/a.md)", BASE) == "<a href=\"https://github.com/o/r/blob/main/docs/a.md\" rel=\"nofollow ugc\">a]b</a>"
 assert md("- item" + "\n  part" * 2_000) == "<ul>\n<li>item" + " part" * 2_000 + "</li>\n</ul>\n"
 assert inline("café **naïve** [雪](doc.md)", BASE) == "café <strong>naïve</strong> <a href=\"https://github.com/o/r/blob/main/doc.md\" rel=\"nofollow ugc\">雪</a>"
+assert markdown_text("café\n\n# Hi & <kbd>Enter</kbd>") == "café \\# Hi &amp; &lt;kbd&gt;Enter&lt;/kbd&gt;"
+assert markdown_text("1. item") == "1\\. item"
+assert inline_markdown("Use **bold**, *italic*, `code` and [guide](https://example.org/guide_(appendix)/start).", "") == "Use **bold**, *italic*, `code` and [guide](<https://example.org/guide_(appendix)/start>)."
+assert inline_markdown("[bad](javascript:alert(1)) and [relative](../where) <kbd>Enter</kbd> ![image](https://example.org/image)", "") == "bad and relative Enter "
+assert inline_markdown("```a``b```", "") == "```a``b```"
+assert inline_markdown("``a`b``", "") == "``a`b``"
+assert inline_markdown("[snow](https://example.org/?a=1&b=2)", "") == "[snow](<https://example.org/?a=1&amp;b=2>)"
 assert inline("[" * 100 + "雪<script>x</script>", BASE) == "[" * 100 + "雪&lt;script&gt;x&lt;/script&gt;"
 assert md("# café\n\n> 雪\n\n- naïve") == "<h2>café</h2>\n<blockquote>\n<p>雪</p>\n</blockquote>\n<ul>\n<li>naïve</li>\n</ul>\n"
 assert md("    🚀") == "<pre><code>🚀</code></pre>\n"

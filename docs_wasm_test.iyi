@@ -38,3 +38,12 @@ shared = DocsRenderer.new(shared_catalog, shared_exports)
 assert shared.page("/std/a").body.includes?("Alpha")
 assert !shared.page("/std/a").body.includes?("Beta")
 assert shared.page("/search", "Alpha").body.split("/std/a/Alpha").size == 2
+hostile_catalog = JSON.parse(%({"modules":[{"module":"github.com/a/package","description":"Press <kbd>Enter</kbd>","versions":[]}],"std":{"modules":[{"module":"std/a","status":"empty","summary":"[guide](https://example.org/guide_(appendix)/start) [bad](javascript:alert(1))"}],"exports":{},"categories":[{"slug":"a","title":"Group\\n\\n# forged","description":"A.","modules":["std/a"]}]}}))
+hostile = DocsRenderer.new(hostile_catalog, JSON.parse(%({})))
+hostile_md = hostile.page("/std/-/index.md").body
+assert hostile_md.includes?("## Group \\# forged")
+assert hostile_md.includes?("[guide](<https://example.org/guide_(appendix)/start>)")
+assert !hostile_md.includes?("javascript:")
+assert hostile.page("/packages/-/index.md").body.includes?("&lt;kbd&gt;Enter&lt;/kbd&gt;")
+assert hostile.page("/search/-/index.md", "needle\n\n# forged").body.includes?("needle \\# forged")
+assert hostile.page("/std/missing\n\n# forged/-/index.md").body.includes?("missing \\# forged")
