@@ -5,7 +5,7 @@ import std/json::{JSON, Any}
 import std/semantic_version::{SemanticVersion}
 import std/text
 import std/uri::{URI}
-import src/markdown::{render_markdown}
+import src/markdown::{render_markdown, inline}
 import src/imports::{get_line, import_line, example_module, root_name}
 
 # The caller supplies the catalog and exports. No filesystem, network or
@@ -178,15 +178,20 @@ def use_block(package : String, version : String, mod : Any?, type_name : String
 end
 
 
-def header(shell : Bool) : String
+def nav_link(href : String, label : String, current : String) : String
+  "<a class=\"nav-link\" href=\"#{href}\"#{current == href ? " aria-current=\"page\"" : ""}>#{label}</a>"
+end
+
+def header(shell : Bool, current : String = "") : String
   "<header class=\"site-header\"><nav class=\"navbar#{shell ? " navbar-shell" : ""}\" aria-label=\"Primary\">" +
     "<div class=\"navbar-brand\"><a class=\"wordmark\" href=\"/\" aria-label=\"iyi docs, home\" data-astro-cid-ybatimd6>" +
     "<img src=\"/docs-assets/mascot-28.webp\" srcset=\"/docs-assets/mascot-28.webp 1x, /docs-assets/mascot-28@2x.webp 2x\" alt=\"\" width=\"28\" height=\"26\" data-astro-cid-ybatimd6><span data-astro-cid-ybatimd6>iyi</span><span class=\"wordmark-site\">docs</span></a></div>" +
     "<form class=\"search-form search-form-compact\" action=\"/search\" method=\"get\"><label class=\"visually-hidden\" for=\"docs-search\">Search documentation</label><input class=\"search-input\" id=\"docs-search\" name=\"q\" type=\"search\" placeholder=\"Search documentation\"><button class=\"search-button\" type=\"submit\" aria-label=\"Search\">Search</button></form>" +
-    "<div class=\"navbar-menu\"><a class=\"nav-link\" href=\"/browse\">Browse docs</a><a class=\"nav-link\" href=\"/std\">Standard library</a><a class=\"nav-link\" href=\"https://packs.iyi.dev/\">Packages</a><button class=\"nav-link theme-toggle\" type=\"button\" aria-label=\"Switch color scheme\" data-theme-toggle><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"3\"></circle><path d=\"M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.5 1.5M11.5 11.5L13 13M3 13l1.5-1.5M11.5 4.5L13 3\"></path></svg></button></div></nav></header>"
+    "<div class=\"navbar-menu\">" + nav_link("/browse", "Browse docs", current) + nav_link("/std", "Standard library", current) + nav_link("/packages", "Packages", current) +
+    "<button class=\"nav-link theme-toggle\" type=\"button\" aria-label=\"Switch color scheme\" data-theme-toggle><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"3\"></circle><path d=\"M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.5 1.5M11.5 11.5L13 13M3 13l1.5-1.5M11.5 4.5L13 3\"></path></svg></button></div></nav></header>"
 end
 
-def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "") : String
+def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "", current : String = "") : String
   twins = String.build do |html|
     unless markdown.empty?
       html << "<a href=\"" << escaped(markdown) << "\">Markdown</a>"
@@ -196,7 +201,7 @@ def frame(title : String, body : String, shell : Bool, markdown : String = "", j
     end
   end
   content = shell ? body : "<div class=\"docs-wrap\">#{body}</div>"
-  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title><link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\"><a class=\"skip\" href=\"#main\" data-astro-cid-ybatimd6>Skip to content</a>#{header(shell)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{footer(twins)}</div></body></html>"
+  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title><link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\"><a class=\"skip\" href=\"#main\" data-astro-cid-ybatimd6>Skip to content</a>#{header(shell, current)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{footer(twins)}</div></body></html>"
 end
 
 def footer(twins : String) : String
@@ -204,12 +209,188 @@ def footer(twins : String) : String
     "<div class=\"colophon-brand\" data-astro-cid-ybatimd6><a class=\"wordmark wordmark--large\" href=\"/\" data-astro-cid-ybatimd6><img src=\"/docs-assets/mascot-40.webp\" srcset=\"/docs-assets/mascot-40.webp 1x, /docs-assets/mascot-40@2x.webp 2x\" alt=\"The iyi mascot, a waving heart\" width=\"40\" height=\"37\" data-astro-cid-ybatimd6><span data-astro-cid-ybatimd6>iyi</span></a>" +
     "<p data-astro-cid-ybatimd6><strong data-astro-cid-ybatimd6>iyi is Turkish for good.</strong> The API reference for the iyi standard library and community modules.</p></div>" +
     "<nav class=\"colophon-links\" aria-label=\"Footer\" data-astro-cid-ybatimd6><ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/why/\" data-astro-cid-ybatimd6>Why iyi</a></li><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/learn/\" data-astro-cid-ybatimd6>Learn</a></li><li data-astro-cid-ybatimd6><a href=\"/\" data-astro-cid-ybatimd6>Docs</a></li></ul>" +
-    "<ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"https://packs.iyi.dev/\" data-astro-cid-ybatimd6>Packages</a></li><li data-astro-cid-ybatimd6><a href=\"https://github.com/iyilang/iyi\" data-astro-cid-ybatimd6>Source on GitHub</a></li><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/install/\" data-astro-cid-ybatimd6>Install iyi</a></li></ul></nav></div>" +
+    "<ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"/packages\" data-astro-cid-ybatimd6>Packages</a></li><li data-astro-cid-ybatimd6><a href=\"https://github.com/iyilang/iyi\" data-astro-cid-ybatimd6>Source on GitHub</a></li><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/install/\" data-astro-cid-ybatimd6>Install iyi</a></li></ul></nav></div>" +
     "<div class=\"docs-footer\">#{twins}</div></div></footer>"
 end
 
 def title_block(kind : String, title : String, description : String = "") : String
   "<header class=\"docs-type-header\"><span class=\"docs-kind\">#{escaped(kind)}</span><h1 class=\"docs-type-name\">#{escaped(title)}</h1>#{description.empty? ? "" : "<p class=\"docs-summary\">#{escaped(description)}</p>"}</header>"
+end
+
+PACKAGES_LISTING = "https://github.com/iyilang/packs#importing-the-modules-on-github"
+PACKAGES_DIRECTORY = "https://packs.iyi.dev/"
+
+# One of the standard library's groups: the slug its anchor is made from, its
+# title and description, and the catalog's modules in it.
+struct StdGroup
+  getter slug : String
+  getter title : String
+  getter description : String
+  getter modules : Array(Any)
+
+  def initialize(@slug : String, @title : String, @description : String, @modules : Array(Any))
+  end
+end
+
+# A slug fit for an id and a fragment: lower-case letters, digits and hyphens
+# only, or nothing.
+def anchor_slug(slug : String) : String
+  slug.each_byte do |b|
+    return "" unless (b >= 97_u8 && b <= 122_u8) || (b >= 48_u8 && b <= 57_u8) || b == 45_u8
+  end
+  slug
+end
+
+def group_anchor(group : StdGroup, index : Int32) : String
+  "std-" + (group.slug.empty? ? "group-#{index + 1}" : group.slug)
+end
+
+# A standard module's one-line summary: its doc comment's, or the catalog's
+# curated one where the doc comment gives none.
+def std_summary(std : Any?, mod : Any) : String
+  summary = string(mod, "summary")
+  return summary unless summary.strip.empty?
+  string(field(std, "summaries"), string(mod, "module"))
+end
+
+# The standard library in the catalog's groups, in their order. A group keeps
+# the modules it names that the catalog has, and a module named twice stays in
+# the first group that names it. A group left with no modules is left out.
+# The modules no group names come last, in a group of their own, so an index
+# published without groups still lists every module.
+def std_groups(std : Any?) : Array(StdGroup)
+  by_name = {} of String => Any
+  order = [] of String
+  items(std, "modules").each do |mod|
+    name = string(mod, "module")
+    next if name.empty? || by_name.has_key?(name)
+    by_name[name] = mod
+    order << name
+  end
+  placed = {} of String => Bool
+  groups = [] of StdGroup
+  items(std, "categories").each do |group|
+    title = string(group, "title")
+    next if title.strip.empty?
+    members = [] of Any
+    items(group, "modules").each do |value|
+      name = value.as_s? || ""
+      mod = by_name[name]?
+      if mod && !placed.has_key?(name)
+        placed[name] = true
+        members << mod
+      end
+    end
+    groups << StdGroup.new(anchor_slug(string(group, "slug")), title, string(group, "description"), members) unless members.empty?
+  end
+  rest = [] of Any
+  order.each { |name| rest << by_name[name] unless placed.has_key?(name) }
+  unless rest.empty?
+    groups << StdGroup.new(groups.empty? ? "all" : "other", groups.empty? ? "All modules" : "Other modules", "", rest)
+  end
+  groups
+end
+
+def module_count(count : Int32) : String
+  count == 1 ? "1 module" : "#{count} modules"
+end
+
+# The groups as a list to jump from, then each group with its modules and
+# their summaries. *level* is the groups' heading level: 2 where the standard
+# library is the page, 3 under the page's own heading for it.
+def std_index(std : Any?, groups : Array(StdGroup), level : Int32) : String
+  String.build do |html|
+    html << "<div class=\"std-index\"><nav class=\"std-index-nav\" aria-label=\"Standard library groups\"><ol class=\"std-index-groups\">"
+    groups.each_with_index do |group, index|
+      html << "<li><a class=\"std-index-link\" href=\"#" << escaped(group_anchor(group, index)) << "\"><span class=\"std-index-title\">" << escaped(group.title) << "</span><span class=\"std-index-count\">" << group.modules.size.to_s << "<span class=\"visually-hidden\">" << (group.modules.size == 1 ? " module" : " modules") << "</span></span></a></li>"
+    end
+    html << "</ol></nav><div class=\"std-groups\">"
+    groups.each_with_index do |group, index|
+      anchor = group_anchor(group, index)
+      number = index + 1
+      html << "<section class=\"std-group\" id=\"" << escaped(anchor) << "\" aria-labelledby=\"" << escaped(anchor + "-title") << "\"><header class=\"std-group-head\">"
+      html << "<h#{level} class=\"std-group-title\" id=\"" << escaped(anchor + "-title") << "\"><span class=\"std-group-number\" aria-hidden=\"true\">" << (number < 10 ? "0" : "") << number.to_s << "</span><span class=\"std-group-name\">" << escaped(group.title) << "</span></h#{level}>"
+      html << "<p class=\"std-group-description\">" << escaped(group.description) << "</p>" unless group.description.strip.empty?
+      html << "</header><ul class=\"std-modules\">"
+      group.modules.each do |mod|
+        name = string(mod, "module")
+        summary = std_summary(std, mod)
+        html << "<li class=\"std-module\"><a class=\"std-module-name\" href=\"" << escaped("/" + name) << "\">" << escaped(name) << "</a>"
+        html << "<p class=\"std-module-summary\">" << inline(summary, "") << "</p>" unless summary.strip.empty?
+        html << "</li>"
+      end
+      html << "</ul></section>"
+    end
+    html << "</div></div>"
+  end
+end
+
+def std_index_markdown(std : Any?, groups : Array(StdGroup), level : Int32, md : String::Builder) : Nil
+  groups.each do |group|
+    md << (level == 2 ? "## " : "### ") << group.title << "\n\n"
+    md << group.description << "\n\n" unless group.description.strip.empty?
+    group.modules.each do |mod|
+      name = string(mod, "module")
+      summary = std_summary(std, mod)
+      md << "- [" << name << "](/" << name << ")"
+      md << ": " << summary unless summary.strip.empty?
+      md << "\n"
+    end
+    md << "\n"
+  end
+end
+
+# Where a community package's latest documentation stands.
+def package_state(pack : Any) : String
+  version = latest_version(pack)
+  return "No release yet" unless version
+  state = string(field(version, "docs"), "status")
+  return "Documentation built" if state == "built"
+  return "No documentation in this version" if state == "empty"
+  return "Documentation could not be built" if state == "failed"
+  return "Documentation pending" if state == "pending"
+  "Documentation unavailable"
+end
+
+def packages_list(packages : Array(Any)) : String
+  String.build do |html|
+    html << "<ul class=\"package-list\">"
+    packages.each do |pack|
+      name = string(pack, "module")
+      tag = string(latest_version(pack), "tag")
+      description = string(pack, "description")
+      html << "<li class=\"package-entry\"><p class=\"package-line\"><a class=\"package-name\" href=\"" << escaped("/" + name) << "\">" << escaped(name) << "</a>"
+      html << "<span class=\"badge\">" << escaped(tag) << "</span>" unless tag.empty?
+      html << "</p>"
+      html << "<p class=\"package-description\">" << escaped(description) << "</p>" unless description.strip.empty?
+      html << "<p class=\"package-state\">" << escaped(package_state(pack)) << "</p></li>"
+    end
+    html << "</ul>"
+  end
+end
+
+def packages_markdown(packages : Array(Any), md : String::Builder) : Nil
+  packages.each do |pack|
+    name = string(pack, "module")
+    tag = string(latest_version(pack), "tag")
+    description = string(pack, "description")
+    md << "- [" << name << "](/" << name << ")"
+    md << ": " << description unless description.strip.empty?
+    md << " (" << (tag.empty? ? "" : tag + ", ") << package_state(pack) << ")\n"
+  end
+end
+
+PACKAGES_NONE = "No community packages are documented here yet."
+PACKAGES_NONE_DETAIL = "This site publishes the standard library's documentation only, for now. When community packages are published, each one is listed here with its latest version and the state of its documentation."
+
+def packages_empty : String
+  "<div class=\"empty-state packages-empty\"><p class=\"packages-empty-title\">#{PACKAGES_NONE}</p><p>#{PACKAGES_NONE_DETAIL}</p>" +
+    "<ul class=\"packages-empty-links\"><li><a href=\"/std\">Browse the standard library</a></li><li><a href=\"#{PACKAGES_LISTING}\">How packages get listed</a></li><li><a href=\"#{PACKAGES_DIRECTORY}\">Find packages on packs.iyi.dev</a></li></ul></div>"
+end
+
+def packages_empty_markdown(md : String::Builder) : Nil
+  md << PACKAGES_NONE << " " << PACKAGES_NONE_DETAIL << "\n\n"
+  md << "- [Browse the standard library](/std)\n- [How packages get listed](" << PACKAGES_LISTING << ")\n- [Find packages on packs.iyi.dev](" << PACKAGES_DIRECTORY << ")\n"
 end
 
 def module_tree(mod : Any, base : String, selected : String, standard : Bool) : String
@@ -451,7 +632,7 @@ pub class DocsRenderer
       end
       return needed
     end
-    return needed if path == "/" || path == "/browse" || path == "/std" || path == "/search"
+    return needed if path == "/" || path == "/browse" || path == "/std" || path == "/search" || path == "/packages"
     if path.starts_with?("/std/")
       std = field(@catalog, "std")
       selected : Any? = nil
@@ -519,80 +700,193 @@ pub class DocsRenderer
     if path == "/" || path == "/browse" || path == "/std" || path == "/search"
       return index_page(path, query, format)
     end
+    return packages_page(format) if path == "/packages"
     if path.starts_with?("/std/")
       return standard_page(path, format)
     end
     package_page(path, format)
   end
 
-  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "") : DocsPage
+  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "", current : String = "") : DocsPage
     return DocsPage.new(status, "text/markdown; charset=utf-8", markdown) if format == "markdown"
     return DocsPage.new(status, "application/json; charset=utf-8", json.to_json) if format == "json"
     prefix = path == "/" ? "" : path
     suffix = path == "/search" && !query.empty? ? "?q=" + URI.encode_www_form(query) : ""
-    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix))
+    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix, current))
   end
 
+  private def compiler_version : String
+    version = string(field(@catalog, "compiler"), "version")
+    version.empty? ? string(field(@catalog, "std"), "compiler") : version
+  end
+
+  private def community_packages : Array(Any)
+    items(@catalog, "modules").sorted_by { |pack| string(pack, "module") }
+  end
+
+  # The standard library index on its own page and on the home, browse and
+  # empty search pages; packages beside it wherever there are any, and on
+  # browse and search as an explicit empty state when there are none.
   private def index_page(path : String, query : String, format : String) : DocsPage
-    packages = items(@catalog, "modules")
+    return search_page(query, format) if path == "/search" && !query.empty?
     std = field(@catalog, "std")
-    std_modules = items(std, "modules")
-    symbols = path == "/search" && !query.empty? ? search_symbols(query) : ([] of Tuple(String, String, String))
-    title = path == "/std" ? "Standard library" : (path == "/search" ? "Search documentation" : (path == "/browse" ? "Browse documentation" : "Documentation for every iyi module"))
+    groups = std_groups(std)
+    packages = community_packages
+    total = 0
+    groups.each { |group| total += group.modules.size }
+    version = compiler_version
+    grouped = groups.size > 1 ? ", in #{groups.size} groups" : ""
+    community = packages.size == 1 ? "1 community package" : "#{packages.size} community packages"
+    title = path == "/std" ? "Standard library" : (path == "/search" ? "Search documentation" : (path == "/browse" ? "Browse documentation" : "iyi documentation"))
+    lede = if path == "/std"
+             if total == 0
+               ""
+             elsif version.empty?
+               module_count(total) + grouped + "."
+             else
+               (total == 1 ? "The one module that ships with iyi #{version}" : "The #{total} modules that ship with iyi #{version}") + grouped + "."
+             end
+           elsif path == "/"
+             (version.empty? ? "The API reference for the iyi standard library" : "The API reference for the standard library that ships with iyi #{version}") +
+               (packages.empty? ? ". Community packages are not published here yet." : ", and for #{community}.")
+           elsif total == 0
+             packages.empty? ? "" : "#{community} documented here."
+           else
+             "The standard library's #{module_count(total)}#{grouped}" + (packages.empty? ? ". Community packages are not published here yet." : ", and #{community}.")
+           end
+    show_packages = path != "/std" && (path != "/" || !packages.empty?)
+    level = path == "/std" ? 2 : 3
     text = String.build do |md|
-      md << "# " << title << "\n\n"
-      unless path == "/std"
-        md << "## Modules\n\n"
-        packages.each do |pack|
-          name = string(pack, "module")
-          next if path == "/search" && !query.empty? && !name.downcase.includes?(query.downcase) && !string(pack, "description").downcase.includes?(query.downcase)
-          md << "- [" << name << "](/" << name << ")\n"
-        end
+      md << "# " << title << "\n\n" << lede << "\n\n"
+      md << "## Standard library\n\n" unless path == "/std"
+      if groups.empty?
+        md << "No standard library modules are documented in this build.\n\n"
+      else
+        std_index_markdown(std, groups, level, md)
       end
-      unless path == "/browse"
-        md << "\n## Standard library\n\n"
-        std_modules.each do |mod|
-          name = string(mod, "module")
-          next if path == "/search" && !query.empty? && !name.downcase.includes?(query.downcase) && !string(mod, "summary").downcase.includes?(query.downcase)
-          md << "- [" << name << "](/" << name << ")\n"
+      if show_packages
+        md << "## Packages\n\n"
+        if packages.empty?
+          packages_empty_markdown(md)
+        else
+          packages_markdown(packages, md)
         end
-      end
-      unless symbols.empty?
-        md << "\n## Types and functions\n\n"
-        symbols.each { |hit| md << "- [" << hit[0] << "](" << hit[1] << ") (" << hit[2] << ")\n" }
       end
     end
     content = String.build do |html|
-      html << "<section class=\"docs-page\">" << title_block(path == "/std" ? "standard library" : "documentation", title)
-      if path == "/" 
-        html << "<p class=\"intro-lede\">API documentation for the standard library and modules on packs.iyi.dev.</p>"
+      html << "<section class=\"docs-page docs-index\">" << title_block(path == "/std" ? "standard library" : "documentation", title, lede)
+      html << "<section class=\"docs-section std-section\"><h2 class=\"docs-section-heading\">Standard library</h2>" unless path == "/std"
+      if groups.empty?
+        html << "<p class=\"empty-state\">No standard library modules are documented in this build.</p>"
+      else
+        html << std_index(std, groups, level)
       end
-      unless path == "/std"
-        html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Modules</h2><ul class=\"docs-toc\">"
-        packages.each do |pack|
-          name = string(pack, "module")
-          next if path == "/search" && !query.empty? && !name.downcase.includes?(query.downcase) && !string(pack, "description").downcase.includes?(query.downcase)
-          html << "<li>" << link("/" + name, name) << "<span class=\"docs-toc-meta\">" << escaped(string(pack, "description")) << "</span></li>"
+      html << "</section>" unless path == "/std"
+      if show_packages
+        html << "<section class=\"docs-section packages-section\"><h2 class=\"docs-section-heading\">Packages</h2>" << (packages.empty? ? packages_empty : packages_list(packages)) << "</section>"
+      end
+      html << "</section>"
+    end
+    current = path == "/browse" || path == "/std" ? path : ""
+    respond(title, path, format, content, text, @catalog, false, 200, query, current)
+  end
+
+  # Results in three kinds, each shown only when it has any: community
+  # packages by path or description, standard modules by name or summary
+  # (names first), and types and functions by name.
+  private def search_page(query : String, format : String) : DocsPage
+    needle = query.downcase
+    std = field(@catalog, "std")
+    packages = community_packages.select { |pack| string(pack, "module").downcase.includes?(needle) || string(pack, "description").downcase.includes?(needle) }
+    by_name = [] of Tuple(Any, String)
+    by_summary = [] of Tuple(Any, String)
+    std_groups(std).each do |group|
+      group.modules.each do |mod|
+        if string(mod, "module").downcase.includes?(needle)
+          by_name << {mod, group.title}
+        elsif std_summary(std, mod).downcase.includes?(needle)
+          by_summary << {mod, group.title}
+        end
+      end
+    end
+    std_hits = by_name + by_summary
+    symbols = search_symbols(query)
+    count = packages.size + std_hits.size + symbols.size
+    title = "Search documentation"
+    lede = count == 0 ? "Nothing matches “#{query}”." : (count == 1 ? "1 result for “#{query}”." : "#{count} results for “#{query}”.")
+    text = String.build do |md|
+      md << "# " << title << "\n\n" << lede << "\n\n"
+      unless packages.empty?
+        md << "## Packages\n\n"
+        packages_markdown(packages, md)
+        md << "\n"
+      end
+      unless std_hits.empty?
+        md << "## Standard library\n\n"
+        std_hits.each do |hit|
+          name = string(hit[0], "module")
+          summary = std_summary(std, hit[0])
+          md << "- [" << name << "](/" << name << ")"
+          md << ": " << summary unless summary.strip.empty?
+          md << " (" << hit[1] << ")\n"
+        end
+        md << "\n"
+      end
+      unless symbols.empty?
+        md << "## Types and functions\n\n"
+        symbols.each { |hit| md << "- [" << hit[0] << "](" << hit[1] << ") (" << hit[2] << ")\n" }
+      end
+      if count == 0
+        md << "Search matches module names and summaries, and the names of types and functions. [Browse the standard library](/std).\n"
+      end
+    end
+    content = String.build do |html|
+      html << "<section class=\"docs-page docs-search\">" << title_block("documentation", title, lede)
+      unless packages.empty?
+        html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Packages</h2>" << packages_list(packages) << "</section>"
+      end
+      unless std_hits.empty?
+        html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Standard library</h2><ul class=\"std-modules std-results\">"
+        std_hits.each do |hit|
+          name = string(hit[0], "module")
+          summary = std_summary(std, hit[0])
+          html << "<li class=\"std-module\"><a class=\"std-module-name\" href=\"" << escaped("/" + name) << "\">" << escaped(name) << "</a>"
+          html << "<p class=\"std-module-summary\">" << inline(summary, "") << "</p>" unless summary.strip.empty?
+          html << "<p class=\"std-module-group\">" << escaped(hit[1]) << "</p></li>"
         end
         html << "</ul></section>"
       end
-      unless path == "/browse"
-        html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Standard library</h2><ul class=\"std-list\">"
-        std_modules.each do |mod|
-          name = string(mod, "module")
-          next if path == "/search" && !query.empty? && !name.downcase.includes?(query.downcase) && !string(mod, "summary").downcase.includes?(query.downcase)
-          html << "<li>" << link("/" + name, name) << "<p>" << escaped(string(mod, "summary")) << "</p></li>"
-        end
-        html << "</ul></section>"
-      end
-      if path == "/search" && !query.empty?
+      unless symbols.empty?
         html << "<section class=\"docs-section\"><h2 class=\"docs-section-heading\">Types and functions</h2><ul class=\"docs-toc\">"
         symbols.each { |hit| html << "<li>" << link(hit[1], hit[0]) << "<span class=\"docs-toc-meta\">" << escaped(hit[2]) << "</span></li>" }
         html << "</ul></section>"
       end
+      if count == 0
+        html << "<div class=\"empty-state search-empty\"><p>Search matches module names and summaries, and the names of types and functions.</p><p><a href=\"/std\">Browse the standard library</a></p></div>"
+      end
       html << "</section>"
     end
-    respond(title, path, format, content, text, @catalog, false, 200, query)
+    respond(title, "/search", format, content, text, @catalog, false, 200, query)
+  end
+
+  # The community packages this catalog documents, or an explicit empty state
+  # with the ways on: the standard library, how packages get listed, and the
+  # package directory.
+  private def packages_page(format : String) : DocsPage
+    packages = community_packages
+    title = "Packages"
+    lede = packages.empty? ? "" : (packages.size == 1 ? "1 community package documented here." : "#{packages.size} community packages documented here.")
+    text = String.build do |md|
+      md << "# " << title << "\n\n"
+      md << lede << "\n\n" unless lede.empty?
+      if packages.empty?
+        packages_empty_markdown(md)
+      else
+        packages_markdown(packages, md)
+      end
+    end
+    content = "<section class=\"docs-page docs-packages\">" + title_block("packages", title, lede) + (packages.empty? ? packages_empty : packages_list(packages)) + "</section>"
+    respond(title, "/packages", format, content, text, Any.new({"modules" => Any.new(packages)}), false, 200, "", "/packages")
   end
 
   private def search_symbols(query : String) : Array(Tuple(String, String, String))
@@ -763,7 +1057,7 @@ pub class DocsRenderer
       end
       buffer << "</ul></section>"
     end
-    respond(package + " versions", path, format, html, markdown, pack)
+    respond(package + " versions", path, format, html, markdown, pack, false, 200, "", "/packages")
   end
 
   private def error_page(path : String, format : String, title : String, detail : String, status : Int32) : DocsPage
@@ -819,7 +1113,7 @@ pub class DocsRenderer
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
     html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected, tag, module_name)}<div class=\"docs-main\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div>"
-    respond(title, path, format, html, markdown, exp, true)
+    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages")
   end
 
   private def package_content(package : String, import_package : String, tag : String, exp : Any, base : String, pack : Any?, record : Any?) : String

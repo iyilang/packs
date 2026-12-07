@@ -71,11 +71,25 @@ It documents only the compiler's standard library; it does not build
 documentation for community packages. Serve the result from the project root
 with `DOCS_DIR=/app/docs-store IYI_WEB_ENV=production bin/docs`.
 
+The standard library index groups the modules:
+`scripts/docs_std_categories.json` names each group, says in one sentence what
+it holds and lists its modules. A module's line in the index is the first
+sentence of its own doc comment; the file's `summaries` give one only to a
+module whose doc comment has none. The bake refuses a store in which a module
+of that compiler's standard library is in no group or in two, a group names a
+module the compiler does not ship, a module has no summary, or a curated
+summary would hide a doc comment's, and it names every such module at once. A
+new standard module therefore ships only once it has a group.
+
+`/std`, `/` and `/browse` show the groups; `/packages` lists the community
+packages this store documents, and says plainly that there are none in a
+std-only store.
+
 The std-only generation is content-addressed. `SOURCE_DATE_EPOCH` sets its
 `generated_at` field and defaults to zero, the reproducible-build epoch
 sentinel, rather than a claimed build time. Use the same value to reproduce a
-generation. Compiler output, compiler bytes, target, catalog source, or
-standard-library content changes produce a different generation.
+generation. Compiler output, compiler bytes, target, catalog source,
+standard-library content or group changes produce a different generation.
 
 ## Routes
 

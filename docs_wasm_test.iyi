@@ -7,7 +7,17 @@ catalog = JSON.parse(%({"modules":[],"std":{"modules":[],"exports":{}}}))
 exports = JSON.parse(%({}))
 page = DocsRenderer.new(catalog, exports).page("/")
 assert page.status == 200
-assert page.body.includes?("Documentation for every iyi module")
+assert page.body.includes?("iyi documentation")
+assert page.body.includes?("No standard library modules are documented in this build.")
+packages = DocsRenderer.new(catalog, exports).page("/packages")
+assert packages.status == 200
+assert packages.body.includes?("No community packages are documented here yet.")
+grouped = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/a","status":"empty","summary":"A `thing`."},{"module":"std/b","status":"empty","summary":""}],"exports":{},"categories":[{"slug":"one","title":"First group","description":"The first.","modules":["std/a"]}],"summaries":{"std/b":"B, curated."}}}))
+index = DocsRenderer.new(grouped, exports).page("/std").body
+assert index.includes?("First group")
+assert index.includes?("A <code>thing</code>.")
+assert index.includes?("B, curated.")
+assert index.includes?("Other modules")
 catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/json","status":"built","exports":"json","imports":[{"kind":"type","module":"std/json","line":"import std/json::{Any}","ok":true}]},{"module":"std/empty","status":"empty"}],"exports":{"std/json":"json"}}}))
 exports = JSON.parse(%({"json":{"package":"json","compiler":"0.22.0","modules":[{"module":"json","api":{"types":[{"name":"Any","kind":"struct","visibility":"pub","doc":"One JSON value.","methods":[{"name":"as_bool","rendered":"def as_bool : Bool"}]}],"functions":[]}}]}}))
 page = DocsRenderer.new(catalog, exports).page("/std/json/Any")

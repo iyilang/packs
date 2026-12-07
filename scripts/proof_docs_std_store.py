@@ -160,6 +160,21 @@ def main():
                 require(headers.get('x-content-type-options', '').lower() == 'nosniff', '/std missing nosniff')
                 require(b'std/json' in std, '/std does not list std/json')
                 print('PASS C10 /std 200 HTML exact CSP and nosniff', flush=True)
+                groups = index['std'].get('categories', [])
+                placed = [name for group in groups for name in group['modules']]
+                require(groups and sorted(placed) == sorted(module['module'] for module in modules),
+                        'the std groups do not place every module exactly once')
+                for module in modules:
+                    link = f'href="/{module["module"]}"'.encode()
+                    require(std.count(link) == 1, f'/std lists {module["module"]} {std.count(link)} times')
+                print(f'PASS /std lists {len(modules)} modules once each in {len(groups)} groups', flush=True)
+                _, browse = checked(port, '/browse', 'text/html')
+                require(b'>Modules</h2>' not in browse and b'href="/std/json"' in browse, '/browse lacks the grouped modules')
+                _, packages = checked(port, '/packages', 'text/html')
+                require(b'No community packages are documented here yet.' in packages, '/packages lacks its empty state')
+                _, packages_json = checked(port, '/packages/-/exports.json', 'application/json')
+                require(json.loads(packages_json) == {'modules': []}, '/packages JSON is not the empty package list')
+                print('PASS /browse grouped, /packages empty state in HTML and JSON', flush=True)
                 _, module = checked(port, '/std/json', 'text/html')
                 require(b'std/json' in module and b'Any' in module, '/std/json lacks its API')
                 _, type_page = checked(port, '/std/json/Any', 'text/html')

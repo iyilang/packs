@@ -254,4 +254,107 @@ assert !shared_search.includes?("RogueMarker")
 assert shared_std.page("/std/json/rogue/RogueMarker").status == 404
 shared_json = shared_std.page("/std/json/-/exports.json")
 assert JSON.parse(shared_json.body)["modules"].as_a.size == 4
+
+# The standard library index follows the catalog's groups. Group text and
+# summaries come from the catalog, so every piece of it is escaped: titles and
+# descriptions as plain text, slugs only as an anchor made of safe characters,
+# summaries through the inline Markdown renderer.
+grouped_catalog = JSON.parse(%({
+  "compiler":{"version":"0.22.0"},
+  "modules":[],
+  "std":{"compiler":"0.22.0","modules":[
+    {"module":"std/json","status":"built","exports":"g","summary":"JSON values as `Any`."},
+    {"module":"std/math","status":"built","exports":"g","summary":""},
+    {"module":"std/regex","status":"empty","summary":"Regular expressions."},
+    {"module":"std/orphan","status":"empty","summary":"Not grouped."},
+    {"module":"std/hostile","status":"empty","summary":"[click](javascript:alert(1)) <script>alert(1)</script> `<b>code</b>`"}
+  ],"exports":{"std/json":"g","std/math":"g"},
+  "categories":[
+    {"slug":"data","title":"Data formats","description":"Values read and written.","modules":["std/json","std/missing"]},
+    {"slug":"x\\" onmouseover=\\"alert(1)","title":"<script>alert(1)</script> & co","description":"\\"><img src=x onerror=alert(1)>","modules":["std/math","std/hostile","std/json"]},
+    {"slug":"text","title":"Text","description":"","modules":["std/regex"]},
+    {"slug":"taken","title":"Nothing left","description":"Every module here sits in an earlier group.","modules":["std/json"]}
+  ],
+  "summaries":{"std/math":"`Math`: the functions.","std/json":"Curated, never shown."}
+}}))
+grouped = DocsRenderer.new(grouped_catalog, JSON.parse(%({"g":{"package":"std","compiler":"0.22.0","modules":[{"module":"json","types":[]},{"module":"math","types":[]}]}})))
+std_index = grouped.page("/std").body
+["json", "math", "regex", "orphan", "hostile"].each { |name| assert std_index.split("href=\"/std/#{name}\"").size == 2 }
+assert std_index.includes?("The 5 modules that ship with iyi 0.22.0, in 4 groups.")
+assert std_index.split("<span class=\"std-group-name\">Text</span>")[0].includes?("<span class=\"std-group-name\">&lt;script&gt;alert(1)&lt;/script&gt; &amp; co</span>")
+assert std_index.split("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co")[0].includes?("Data formats")
+assert std_index.includes?("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
+assert std_index.includes?("id=\"std-group-2\"")
+assert std_index.includes?("Other modules")
+assert !std_index.includes?("std/missing")
+assert !std_index.includes?("Nothing left")
+assert !std_index.includes?("onmouseover")
+assert !std_index.includes?("javascript:")
+assert !std_index.includes?("<script>alert")
+assert !std_index.includes?("<img src=x")
+assert std_index.includes?("<code>&lt;b&gt;code&lt;/b&gt;</code>")
+assert std_index.includes?("JSON values as <code>Any</code>.")
+assert std_index.includes?("<code>Math</code>: the functions.")
+assert !std_index.includes?("Curated, never shown.")
+assert std_index.includes?("href=\"/std\" aria-current=\"page\"")
+assert grouped.page("/std/-/index.md").body.includes?("## Data formats\n\nValues read and written.\n\n- [std/json](/std/json): JSON values as `Any`.\n")
+assert JSON.parse(grouped.page("/std/-/exports.json").body)["std"]["categories"].as_a.size == 4
+
+# Browse and home list the same groups, and never an empty section: no
+# community packages is an explicit state, not a bare heading.
+browse = grouped.page("/browse").body
+assert browse.split("href=\"/std/json\"").size == 2
+assert !browse.includes?(">Modules</h2>")
+assert browse.includes?(">Packages</h2>")
+assert browse.includes?("No community packages are documented here yet.")
+assert browse.includes?("href=\"/browse\" aria-current=\"page\"")
+grouped_home = grouped.page("/").body
+assert grouped_home.includes?("Community packages are not published here yet.")
+assert !grouped_home.includes?(">Packages</h2>")
+assert grouped_home.includes?("href=\"/std/regex\"")
+assert grouped.page("/browse/-/index.md").body.includes?("## Packages\n\nNo community packages are documented here yet.")
+
+# /packages answers whether or not packages exist, and the navigation leads to it.
+no_packages = grouped.page("/packages")
+assert no_packages.status == 200
+assert no_packages.body.includes?("No community packages are documented here yet.")
+assert no_packages.body.includes?("href=\"/std\">Browse the standard library</a>")
+assert no_packages.body.includes?("https://github.com/iyilang/packs#importing-the-modules-on-github")
+assert no_packages.body.includes?("<a class=\"nav-link\" href=\"/packages\" aria-current=\"page\">Packages</a>")
+assert !no_packages.body.includes?("https://packs.iyi.dev/\" data-astro-cid-ybatimd6>Packages")
+assert JSON.parse(grouped.page("/packages/-/exports.json").body)["modules"].as_a.empty?
+assert grouped.page("/packages/-/index.md").body.starts_with?("# Packages\n\nNo community packages are documented here yet.")
+assert grouped.page("/packages/anything").status == 404
+
+# Search shows only the kinds that matched, an explicit state when nothing
+# did, and finds a module by its curated summary.
+nothing = grouped.page("/search", "zzzz").body
+assert nothing.includes?("Nothing matches “zzzz”.")
+assert !nothing.includes?("docs-section-heading")
+by_summary = grouped.page("/search", "the functions").body
+assert by_summary.includes?("href=\"/std/math\"")
+assert by_summary.includes?("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co")
+hostile_search = grouped.page("/search", "<script>").body
+assert hostile_search.includes?("href=\"/std/hostile\"")
+assert hostile_search.includes?("1 result for “&lt;script&gt;”.")
+assert !hostile_search.includes?("<script>alert")
+
+listed_catalog = JSON.parse(%({"modules":[
+  {"module":"github.com/b/beta","description":"<img src=x onerror=alert(1)>","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},
+  {"module":"github.com/a/alpha","description":"Alpha.","versions":[]}
+],"std":{"modules":[],"exports":{}}}))
+listed = DocsRenderer.new(listed_catalog, JSON.parse(%({})))
+packages_page = listed.page("/packages").body
+assert packages_page.includes?("2 community packages documented here.")
+assert packages_page.split("github.com/b/beta")[0].includes?("github.com/a/alpha")
+assert packages_page.includes?("No release yet")
+assert packages_page.includes?("<span class=\"badge\">v1.0.0</span>")
+assert packages_page.includes?("Documentation built")
+assert !packages_page.includes?("<img src=x")
+assert JSON.parse(listed.page("/packages/-/exports.json").body)["modules"].as_a.size == 2
+assert listed.page("/packages/-/index.md").body.includes?("- [github.com/b/beta](/github.com/b/beta): <img src=x onerror=alert(1)> (v1.0.0, Documentation built)")
+listed_home = listed.page("/").body
+assert listed_home.includes?(">Packages</h2>")
+assert listed_home.includes?("No standard library modules are documented in this build.")
+assert listed.page("/browse").body.includes?("2 community packages documented here.")
 puts "docs renderer: exports, recorded checks, release selection and build states passed"

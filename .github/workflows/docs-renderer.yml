@@ -42,7 +42,7 @@ on:
       - iyi.mod
       - iyi.sum
   push:
-    branches: [master, docs/build-and-catalog, docs/std-store]
+    branches: [master, docs/build-and-catalog, docs/std-store, docs/browse-categories]
     paths:
       - .github/workflows/docs-renderer.yml
       - Makefile
@@ -129,7 +129,7 @@ jobs:
           stoop run -- "$IYI" run markdown_test.iyi --no-color
           stoop run -- "$IYI" build scripts/docs_markdown_timing.iyi --no-color -o "$RUNNER_TEMP/docs-markdown-timing"
           time stoop run -- timeout 5 "$RUNNER_TEMP/docs-markdown-timing"
-          stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
+          stoop run -- python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_std_categories scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
       - name: Trace store reads and interrupted publication
         env:
           IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi

@@ -17,9 +17,66 @@ from docs_discover import SHA as COMMIT_SHA, parse_module, parse_version, select
 from docs_catalog_build import result_id
 
 SHA = re.compile(r"[0-9a-f]{64}\Z")
+SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
 
 
-def make_std_publication(std_dir, catalog_source, target, output, plan_path=None, results_dir=None, image=None, reproducible=False):
+def std_categories(path, modules):
+    """Read the curated std groups and check them against the modules this compiler ships.
+
+    Every shipped module sits in exactly one group, a group names only shipped
+    modules, and every module has a summary: its doc comment's first sentence,
+    or else a curated one. A curated summary for a module whose doc comment
+    already gives one is refused, so the two can never disagree.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != 1:
+        raise ValueError("std categories: unsupported schema")
+    groups, curated = data.get("categories"), data.get("summaries", {})
+    if not isinstance(groups, list) or not groups or not isinstance(curated, dict):
+        raise ValueError("std categories: categories must be a non-empty list and summaries an object")
+    shipped = {entry["module"]: entry for entry in modules}
+    errors, placed, slugs, titles, result = [], {}, set(), set(), []
+    for number, group in enumerate(groups, 1):
+        slug, title, description, names = (group.get(key) if isinstance(group, dict) else None
+                                           for key in ("slug", "title", "description", "modules"))
+        if not (isinstance(slug, str) and SLUG.fullmatch(slug) and isinstance(title, str) and title.strip()
+                and isinstance(description, str) and description.strip() and isinstance(names, list) and names
+                and all(isinstance(name, str) for name in names)):
+            errors.append(f"category {number} needs a slug, a title, a description and a list of modules")
+            continue
+        if slug in slugs:
+            errors.append(f"category slug {slug} is used twice")
+        if title in titles:
+            errors.append(f"category title {title!r} is used twice")
+        slugs.add(slug)
+        titles.add(title)
+        for name in names:
+            if name not in shipped:
+                errors.append(f"category {slug} lists {name}, which this compiler's standard library does not have")
+            elif name in placed:
+                errors.append(f"{name} is listed twice: in {placed[name]} and in {slug}")
+            else:
+                placed[name] = slug
+        result.append({"slug": slug, "title": title, "description": description, "modules": list(names)})
+    errors.extend(f"{name} is in no category" for name in shipped if name not in placed)
+    summaries = {}
+    for name, text in curated.items():
+        if name not in shipped:
+            errors.append(f"summaries names {name}, which this compiler's standard library does not have")
+        elif not isinstance(text, str) or not text.strip():
+            errors.append(f"the curated summary for {name} is empty")
+        elif shipped[name].get("summary", "").strip():
+            errors.append(f"{name} has a summary in its doc comment; remove its curated summary")
+        else:
+            summaries[name] = text
+    errors.extend(f"{name} has no summary: its doc comment gives none, so add one to summaries"
+                  for name, entry in shipped.items() if not entry.get("summary", "").strip() and name not in curated)
+    if errors:
+        raise ValueError("std categories: " + "; ".join(errors))
+    return result, summaries
+
+
+def make_std_publication(std_dir, catalog_source, target, output, plan_path=None, results_dir=None, image=None, reproducible=False, categories=None):
     std_dir = std_dir.resolve(strict=True)
     manifest = json.loads((std_dir / "std.json").read_text())
     raw_path = std_dir / "exports.json"
@@ -59,6 +116,8 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
              "compiler": {"version": version, "sha256": compiler["sha256"], "target": target},
              "catalog": {"source": catalog_source}, "modules": [],
              "std": {"compiler": version, "modules": modules, "exports": mapping}}
+    if categories is not None:
+        index["std"]["categories"], index["std"]["summaries"] = std_categories(categories, modules)
     packages = []
     community_exports = []
     if (plan_path is None) != (results_dir is None) or (plan_path is not None and not image):
@@ -163,9 +222,11 @@ def main():
     parser.add_argument("--image")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--reproducible", action="store_true", help="derive a std-only generation from its contents")
+    parser.add_argument("--categories", type=Path, required=True,
+                        help="the curated std groups and summaries every shipped module must appear in")
     args = parser.parse_args()
     try:
-        modules, records = make_std_publication(args.std_dir, args.catalog_source, args.target, args.output, args.plan, args.results_dir, args.image, args.reproducible)
+        modules, records = make_std_publication(args.std_dir, args.catalog_source, args.target, args.output, args.plan, args.results_dir, args.image, args.reproducible, args.categories)
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
         parser.exit(1, f"docs publication: {error}\n")
     print(f"docs publication: {modules} std modules, {records} records")

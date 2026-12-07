@@ -92,7 +92,8 @@ run_step build make build-docs "IYI=$IYI"
 run_step std python3 scripts/docs_std.py --iyi "$IYI" --std-dir "$std_dir" \
   --compiler-version "$version" --lines-command "$root/bin/docs_lines" --output "$work/std"
 run_step publication python3 scripts/docs_publication.py --std-dir "$work/std" \
-  --catalog-source "$DOCS_CATALOG_SOURCE" --target "$target" --reproducible --output "$work/publication"
+  --catalog-source "$DOCS_CATALOG_SOURCE" --target "$target" --reproducible \
+  --categories "$root/scripts/docs_std_categories.json" --output "$work/publication"
 export DOCS_PUBLICATION="$work/publication"
 run_step publish "$root/bin/docs_publish"
 start=$SECONDS
@@ -118,4 +119,7 @@ failed = sum(not ok for ok in imports.values())
 print(f"std store: generation={index['generation']} built={built} empty={empty} "
       f"export_bytes={manifest['export']['bytes']} index_bytes={(store / expected).stat().st_size}")
 print(f'std store: import_checks={len(imports)} passed={len(imports) - failed} failed={failed}')
+groups = index['std'].get('categories', [])
+print(f"std store: groups={len(groups)} grouped_modules={sum(len(group['modules']) for group in groups)} "
+      f"curated_summaries={len(index['std'].get('summaries', {}))}")
 PY
