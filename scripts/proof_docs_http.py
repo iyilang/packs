@@ -60,7 +60,8 @@ def build_fixture(root, canary):
     digest = hashlib.sha256(raw).hexdigest()
     std = root / "std"
     std.mkdir()
-    std_raw = b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":{}}]}\n'
+    std_raw = (b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":'
+               b'{"types":[{"name":"A&B","kind":"class","visibility":"pub"}]}}]}\n')
     (std / "exports.json").write_bytes(std_raw)
     write_json(std / "std.json", {
         "compiler": {"version": COMPILER, "sha256": "a" * 64},
@@ -171,9 +172,15 @@ def prove_indexable(port):
         for request_headers in (canonical, proxied):
             status, h, raw = request(port, path, request_headers)
             check(status == 200, f"{path}: expected indexable HTTP 200, got {status}")
+            headers(h, {"text/html"}, path)
             check("x-robots-tag" not in h, f"{path}: eligible HTML retains X-Robots-Tag {h.get('x-robots-tag')!r}")
             expected = f'<link rel="canonical" href="{origin}{path}">'.encode()
             check(expected in raw, f"{path}: missing canonical link {expected!r}")
+
+    status, h, raw = request(port, "/std/json/A%26B", canonical)
+    check(status == 200 and "x-robots-tag" not in h, f"escaped symbol: HTTP {status}")
+    check(f'<link rel="canonical" href="{origin}/std/json/A%26B">'.encode() in raw,
+          "escaped symbol has the wrong canonical URL")
 
     excluded = (
         ("/search?q=Widget", 200), (base + "@" + TAG, 200),
@@ -187,9 +194,12 @@ def prove_indexable(port):
         check(status == expected_status, f"{path}: HTTP {status}, expected {expected_status}")
         check_robots(h, path)
         check(b'rel="canonical"' not in raw, f"{path}: ineligible response has a canonical link")
+        if path == "/std/empty":
+            check(b"No documentation in this module" in raw, "empty build placeholder not exercised")
 
     poisoned = (
         {"Host": "docs.iyi.dev.evil"},
+        {"Host": "docs.iyi.dev:443"},
         {"Host": "service.run.app"},
         {"Host": "docs.iyi.dev", "X-Forwarded-Host": "evil.example"},
         {"Host": "service.run.app", "X-Forwarded-Host": "docs.iyi.dev.evil"},
@@ -217,6 +227,11 @@ def prove_indexable(port):
     check(origin + "/std/empty" not in urls, "sitemap includes empty documentation")
     check(all(url and url.startswith(origin + "/") and "@" not in url for url in urls),
           f"sitemap contains a noncanonical or versioned URL: {urls!r}")
+    for url in urls:
+        path = url.removeprefix(origin)
+        status, h, raw = request(port, path, canonical)
+        check(status == 200 and "x-robots-tag" not in h and b'rel="canonical"' in raw,
+              f"sitemap advertises ineligible route {url!r}")
     print("docs HTTP proof: canonical HTML, noindex exclusions, host poisoning and sitemap passed")
 
 
@@ -224,6 +239,8 @@ def headers(headers, content_type, path):
     actual = headers.get("content-type", "").split(";", 1)[0].strip().lower()
     check(actual in content_type, f"{path}: unexpected Content-Type {actual!r}")
     check(headers.get("x-content-type-options", "").lower() == "nosniff", f"{path}: missing nosniff")
+    check(headers.get("referrer-policy", "").lower() == "strict-origin-when-cross-origin",
+          f"{path}: missing Referrer-Policy")
     directives = {}
     for directive in headers.get("content-security-policy", "").split(";"):
         words = directive.split()
@@ -296,6 +313,13 @@ def main(headers_only=False):
             run_checked([iyi, "build", "docs.iyi", "--no-color", "-o", str(docs)], env)
             port = free_port()
             env["PORT"] = str(port)
+            for invalid in ("http://docs.iyi.dev", "https://docs.iyi.dev:8443",
+                            "https://docs.iyi.dev/path", "https://evil@docs.iyi.dev",
+                            "https://docs.iyi.dev?query=x"):
+                bad_env = dict(env, DOCS_CANONICAL_ORIGIN=invalid)
+                rejected = subprocess.run([str(docs)], cwd=ROOT, env=bad_env, capture_output=True, timeout=5)
+                check(rejected.returncode != 0 and b"DOCS_CANONICAL_ORIGIN" in rejected.stderr,
+                      f"invalid canonical origin was accepted: {invalid!r}")
             with (root / "server.log").open("w+") as log:
                 server = subprocess.Popen([str(docs)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
                                           start_new_session=True)

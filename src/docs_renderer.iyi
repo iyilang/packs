@@ -14,8 +14,9 @@ pub struct DocsPage
   getter status : Int32
   getter content_type : String
   getter body : String
+  getter indexable : Bool
 
-  def initialize(@status : Int32, @content_type : String, @body : String)
+  def initialize(@status : Int32, @content_type : String, @body : String, @indexable : Bool = false)
   end
 end
 
@@ -191,7 +192,7 @@ def header(shell : Bool, current : String = "") : String
     "<button class=\"nav-link theme-toggle\" type=\"button\" aria-label=\"Switch color scheme\" data-theme-toggle><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"3\"></circle><path d=\"M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.5 1.5M11.5 11.5L13 13M3 13l1.5-1.5M11.5 4.5L13 3\"></path></svg></button></div></nav></header>"
 end
 
-def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "", current : String = "") : String
+def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "", current : String = "", canonical : String = "") : String
   twins = String.build do |html|
     unless markdown.empty?
       html << "<a href=\"" << escaped(markdown) << "\">Markdown</a>"
@@ -201,7 +202,8 @@ def frame(title : String, body : String, shell : Bool, markdown : String = "", j
     end
   end
   content = shell ? body : "<div class=\"docs-wrap\">#{body}</div>"
-  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title><link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\"><a class=\"skip\" href=\"#main\" data-astro-cid-ybatimd6>Skip to content</a>#{header(shell, current)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{footer(twins)}</div></body></html>"
+  canonical_link = canonical.empty? ? "" : "<link rel=\"canonical\" href=\"#{escaped(canonical)}\">"
+  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title>#{canonical_link}<link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\"><a class=\"skip\" href=\"#main\" data-astro-cid-ybatimd6>Skip to content</a>#{header(shell, current)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{footer(twins)}</div></body></html>"
 end
 
 def footer(twins : String) : String
@@ -604,7 +606,33 @@ def markdown_member(member : Any, buffer : String::Builder) : Nil
 end
 
 pub class DocsRenderer
-  def initialize(@catalog : Any, @exports : Any)
+  def initialize(@catalog : Any, @exports : Any, @canonical_origin : String = "")
+  end
+
+  # Only catalog entries with built documentation are advertised. The
+  # request path still validates the selected store objects before rendering.
+  def sitemap(origin : String) : String
+    paths = ["/", "/browse", "/std", "/packages"]
+    standard = field(@catalog, "std")
+    items(standard, "modules").each do |entry|
+      name = string(entry, "module")
+      next if name.empty? || string(entry, "status") != "built"
+      paths << "/" + name
+    end
+    items(@catalog, "modules").each do |pack|
+      version = latest_version(pack)
+      next unless version && string(field(version, "docs"), "status") == "built"
+      name = string(pack, "module")
+      paths << "/" + name unless name.empty?
+    end
+    String.build do |xml|
+      xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      xml << "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"
+      paths.uniq.each do |path|
+        xml << "<url><loc>" << escaped(origin + URI.encode_path(path)) << "</loc></url>"
+      end
+      xml << "</urlset>\n"
+    end
   end
 
   # Select the immutable objects that this route can render.
@@ -712,12 +740,13 @@ pub class DocsRenderer
     package_page(path, format)
   end
 
-  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "", current : String = "") : DocsPage
+  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "", current : String = "", indexable : Bool = false) : DocsPage
     return DocsPage.new(status, "text/markdown; charset=utf-8", markdown) if format == "markdown"
     return DocsPage.new(status, "application/json; charset=utf-8", json.to_json) if format == "json"
     prefix = path == "/" ? "" : path
     suffix = path == "/search" && !query.empty? ? "?q=" + URI.encode_www_form(query) : ""
-    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix, current))
+    canonical = indexable && !@canonical_origin.empty? ? @canonical_origin + URI.encode_path(path) : ""
+    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix, current, canonical), indexable)
   end
 
   private def compiler_version : String
@@ -793,7 +822,7 @@ pub class DocsRenderer
       html << "</section>"
     end
     current = path == "/browse" || path == "/std" ? path : ""
-    respond(title, path, format, content, text, @catalog, false, 200, query, current)
+    respond(title, path, format, content, text, @catalog, false, 200, query, current, path != "/search")
   end
 
   # Results in three kinds, each shown only when it has any: community
@@ -900,7 +929,7 @@ pub class DocsRenderer
       end
     end
     content = "<section class=\"docs-page docs-packages\">" + title_block("packages", title, lede) + (packages.empty? ? packages_empty : packages_list(packages)) + "</section>"
-    respond(title, "/packages", format, content, text, Any.new({"modules" => Any.new(packages)}), false, 200, "", "/packages")
+    respond(title, "/packages", format, content, text, Any.new({"modules" => Any.new(packages)}), false, 200, "", "/packages", true)
   end
 
   private def search_symbols(query : String) : Array(Tuple(String, String, String))
@@ -1127,7 +1156,7 @@ pub class DocsRenderer
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
     html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected, tag, module_name)}<div class=\"docs-main\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div>"
-    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages")
+    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages", package == "std" || base == "/" + package)
   end
 
   private def package_content(package : String, import_package : String, tag : String, exp : Any, base : String, pack : Any?, record : Any?) : String
