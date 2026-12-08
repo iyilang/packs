@@ -617,13 +617,17 @@ pub class DocsRenderer
     items(standard, "modules").each do |entry|
       name = string(entry, "module")
       next if name.empty? || string(entry, "status") != "built"
-      paths << "/" + name
+      path = "/" + name
+      paths << path unless machine_path?(path)
     end
     items(@catalog, "modules").each do |pack|
       version = latest_version(pack)
       next unless version && string(field(version, "docs"), "status") == "built"
       name = string(pack, "module")
-      paths << "/" + name unless name.empty?
+      path = "/" + name
+      next if name.empty? || path == "/search" || path == "/health" || path == "/robots.txt" || path == "/sitemap.xml"
+      next if path.starts_with?("/std/") || path.starts_with?("/docs-assets/") || machine_path?(path)
+      paths << path
     end
     String.build do |xml|
       xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -633,6 +637,10 @@ pub class DocsRenderer
       end
       xml << "</urlset>\n"
     end
+  end
+
+  private def machine_path?(path : String) : Bool
+    path.ends_with?("/-/index.md") || path.ends_with?("/-/exports.json")
   end
 
   # Select the immutable objects that this route can render.

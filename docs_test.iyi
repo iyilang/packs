@@ -444,4 +444,22 @@ assert unsafe_page.status == 200 && unsafe_page.indexable
 assert unsafe_page.body.includes?("href=\"https://docs.iyi.dev/std/x/%3Cimg%20onerror%3D%27bad%27%3E\"")
 assert !unsafe_page.body.includes?("href=\"https://docs.iyi.dev/std/x/<img")
 
+# Catalog names that collide with reserved routes do not enter the sitemap.
+collision_catalog = JSON.parse(%({"modules":[
+  {"module":"search","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"health","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"robots.txt","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"sitemap.xml","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"std/not-a-standard-module","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"docs-assets/docs.css","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"github.com/example/pkg/-/index.md","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"github.com/example/pkg","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]}
+],"std":{"modules":[{"module":"std/-/index.md","status":"built"}]}}))
+collision_sitemap = DocsRenderer.new(collision_catalog, bundle["exports"]).sitemap("https://docs.iyi.dev")
+assert collision_sitemap.includes?("<loc>https://docs.iyi.dev/github.com/example/pkg</loc>")
+["search", "health", "robots.txt", "sitemap.xml", "std/not-a-standard-module", "docs-assets/docs.css",
+ "github.com/example/pkg/-/index.md", "std/-/index.md"].each do |path|
+  assert !collision_sitemap.includes?("<loc>https://docs.iyi.dev/#{path}</loc>")
+end
+
 puts "docs renderer: exports, recorded checks, release selection and build states passed"
