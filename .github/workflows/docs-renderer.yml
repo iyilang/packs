@@ -43,7 +43,7 @@ on:
       - iyi.mod
       - iyi.sum
   push:
-    branches: [master, docs/build-and-catalog, docs/std-store, docs/browse-categories, 'fix/docs-*']
+    branches: [master]
     paths:
       - .github/workflows/docs-renderer.yml
       - Makefile
@@ -122,6 +122,10 @@ jobs:
           IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
           WASI_CLANG: ${{ runner.temp }}/docs-toolchain/wasi/bin/clang
         run: stoop run -- bash scripts/check-docs-renderer.sh
+      - name: Check and test the site
+        run: |
+          make check IYI="$RUNNER_TEMP/docs-toolchain/iyi/bin/iyi"
+          make test IYI="$RUNNER_TEMP/docs-toolchain/iyi/bin/iyi"
       - name: Check local store and documentation pipeline
         env:
           IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
