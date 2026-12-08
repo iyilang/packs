@@ -13,7 +13,7 @@ import src/storage::{open_database}
 import src/site::{site_routes}
 import src/docs::{module_content, doc_module}
 
-ENV["DOCS_DIR"] = "testdata/docs"
+ENV["PACKS_DOCS_DIR"] = "testdata/docs"
 Dir.mkdir_p(".cache")
 path = ".cache/docs_routes_test.db"
 File.delete(path) if File.exists?(path)

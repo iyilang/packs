@@ -46,7 +46,8 @@ unless set; canonical links, the sitemap and link previews use it.
 `DATABASE_URL` names another catalog, e.g.
 `DATABASE_URL='sqlite3:./other.db?foreign_keys=on'`. `IYI_WEB_ENV=production`
 hides error details from visitors.
-`DOCS_DIR` points to the generated API docs, defaulting to `./data/docs`.
+`PACKS_DOCS_DIR` points to the API docs the site serves itself, defaulting
+to `./data/docs`.
 It contains `packages.txt`, then each package's `@v/list` and versioned
 `.json` exports or `.error.txt` build failures. Without that data the
 directory behaves as before.
