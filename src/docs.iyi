@@ -1,0 +1,82 @@
+module src/docs
+
+import std/html::{HTML}
+import std/json::{JSON, Any}
+import std/text
+import src/markdown::{render_markdown}
+
+# Rendering is independent of the filesystem and the clock. The exports are
+# the compiler's output, not a second parser for iyi signatures.
+pub def doc_module(document : Any, name : String) : Any?
+  document["modules"].as_a.find { |m| m["module"].as_s == name }
+end
+
+pub def doc_text(node : Any, key : String) : String
+  value = node[key]?
+  value ? (value.as_s? || "") : ""
+end
+
+pub def first_sentence(text : String) : String
+  clean = text.gsub('\n', " ").strip
+  ending = clean.index(". ")
+  ending ? clean[0, ending + 1] : clean
+end
+
+pub def module_summary(mod : Any) : String
+  api = mod["api"]
+  (api["functions"].as_a + api["types"].as_a).each do |entry|
+    doc = doc_text(entry, "doc")
+    return first_sentence(doc) unless doc.empty?
+  end
+  ""
+end
+
+pub def module_overview(document : Any, package : String, version : String) : String
+  String.build do |html|
+    html << "<ul class=\"docs-module-list\">"
+    document["modules"].as_a.each do |mod|
+      name = mod["module"].as_s
+      api = mod["api"]
+      html << "<li><h3><a href=\"/" << HTML.escape(package) << "@" << HTML.escape(version) << "/" << HTML.escape(name) << "\">" << HTML.escape(name) << "</a></h3>"
+      html << "<p>" << HTML.escape(module_summary(mod)) << "</p>"
+      html << "<small>" << api["types"].as_a.size << " types · " << api["functions"].as_a.size << " defs · " << api["impls"].as_a.size << " impls</small></li>"
+    end
+    html << "</ul>"
+  end
+end
+
+pub def module_content(mod : Any, package : String) : String
+  String.build do |html|
+    api = mod["api"]
+    [{"Types", "types"}, {"Functions", "functions"}, {"Implementations", "impls"}].each do |section|
+      html << "<h2>" << section[0] << "</h2>"
+      api[section[1]].as_a.each { |item| render_entry(html, item, package) }
+    end
+  end
+end
+
+def render_entry(html : String::Builder, node : Any, package : String) : Nil
+  if object = node.as_h?
+    private_entry = doc_text(node, "visibility") == "private"
+    unless private_entry
+      name = doc_text(node, "name")
+      rendered = doc_text(node, "rendered")
+      doc = doc_text(node, "doc")
+      html << "<article class=\"docs-entry\">"
+      html << "<h3>" << HTML.escape(name) << "</h3>" unless name.empty? || !rendered.empty?
+      html << "<span class=\"badge\">Protected</span>" if doc_text(node, "visibility") == "protected"
+      html << "<pre><code>" << HTML.escape(rendered) << "</code></pre>" unless rendered.empty?
+      unless doc.empty?
+        escaped_tags = doc.gsub("<", "&lt;").gsub(">", "&gt;")
+        html << render_markdown(escaped_tags, "https://" + package + "/").gsub("&amp;lt;", "&lt;").gsub("&amp;gt;", "&gt;")
+      end
+      html << "</article>"
+    end
+    object.each do |key, value|
+      next if key == "doc" || key == "rendered"
+      render_entry(html, value, package) if value.as_a? || value.as_h?
+    end
+  elsif array = node.as_a?
+    array.each { |item| render_entry(html, item, package) }
+  end
+end
