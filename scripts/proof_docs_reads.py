@@ -20,7 +20,7 @@ from docs_catalog_build import result_id
 from docs_publication import make_std_publication
 from proof_docs_http import (
     COMMIT, COMPILER, IMAGE, ROOT, TAG, build_fixture, check, free_port,
-    request, run_checked, stop_group, write_json,
+    prove_robots, request, run_checked, stop_group, write_json,
 )
 
 # -yy annotates each returned file descriptor with its resolved path. Trace
@@ -292,6 +292,19 @@ def main():
         print(f"unrelated package={identity['unrelated_package']} export={identity['unrelated_export']} "
               f"record={identity['unrelated_record']}", flush=True)
         run_checked([iyi, "build", "docs.iyi", "--no-color", "-o", str(server)], env)
+
+        port = free_port()
+        headers_log = root / "headers-server.log"
+        with headers_log.open("w") as log:
+            process = subprocess.Popen(
+                [str(server)], cwd=ROOT, env=dict(env, PORT=str(port)),
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            try:
+                wait_for_server(process, port, headers_log)
+                prove_robots(port)
+            finally:
+                stop_group(process)
 
         def observe(label, url):
             return trace_request(root, server, strace, env, store, identity["index"], label, url)

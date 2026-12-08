@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
 import socket
@@ -117,6 +118,46 @@ def request(port, path):
     finally:
         connection.close()
 
+def check_robots(headers, path):
+    value = headers.get("x-robots-tag", "")
+    directives = {part.strip().lower() for part in value.split(",")}
+    check({"noindex", "nofollow"} <= directives,
+          f"{path}: missing unscoped X-Robots-Tag noindex, nofollow: {value!r}")
+
+
+def prove_robots(port):
+    missing = "/docs-proof-" + secrets.token_hex(12)
+    cases = (
+        (missing, 404, {"text/html"}),
+        ("/health", 200, {"text/plain"}),
+        ("/", 200, {"text/html"}),
+        ("/docs-assets/docs.js", 200, {"text/javascript", "application/javascript"}),
+        ("/docs-assets/docs.css", 200, {"text/css"}),
+    )
+    for path, expected_status, content_types in cases:
+        status, response_headers, body = request(port, path)
+        check(status == expected_status, f"{path}: HTTP {status}, expected {expected_status}")
+        actual = response_headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        check(actual in content_types, f"{path}: unexpected Content-Type {actual!r}")
+        if path == missing:
+            check(b"<title>Page not found | iyi docs</title>" in body and
+                  missing[1:].encode() in body, f"{path}: expected renderer 404 title and path")
+        elif path == "/health":
+            check(body == b"ok", "/health: unexpected response body")
+        elif path == "/":
+            check(b"<html" in body, "/: expected rendered HTML")
+        check_robots(response_headers, path)
+        if path == missing:
+            without_header = dict(response_headers)
+            without_header.pop("x-robots-tag")
+            try:
+                check_robots(without_header, path)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"{path}: missing-header control was accepted")
+    print("docs HTTP proof: noindex and nofollow on renderer, health and static responses; removal rejected")
+
 
 def headers(headers, content_type, path):
     actual = headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -156,10 +197,11 @@ def run_checked(command, env, timeout=180):
     subprocess.run(command, cwd=ROOT, env=env, check=True, timeout=timeout)
 
 
-def main():
+def main(headers_only=False):
     iyi = os.environ.get("IYI") or shutil.which("iyi")
     check(iyi and Path(iyi).is_file(), "set IYI to the compiler executable")
-    check(shutil.which("node"), "node with WebSocket support is required")
+    if not headers_only:
+        check(shutil.which("node"), "node with WebSocket support is required")
     server = browser = None
     with tempfile.TemporaryDirectory(prefix="docs-http-proof-") as temporary:
         root = Path(temporary)
@@ -209,6 +251,9 @@ def main():
                     time.sleep(0.1)
                 else:
                     raise RuntimeError("docs server did not become ready")
+                prove_robots(port)
+                if headers_only:
+                    return
 
                 base = f"/{MODULE}@{TAG}"
                 pages = ["/", base, base + "/proof", base + "/proof/Widget"]
@@ -275,7 +320,8 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        check(sys.argv[1:] in ([], ["--headers-only"]), "usage: proof_docs_http.py [--headers-only]")
+        main(headers_only=bool(sys.argv[1:]))
     except (AssertionError, OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
         print(f"docs HTTP proof: {error}", file=sys.stderr)
         sys.exit(1)
