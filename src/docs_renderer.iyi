@@ -705,14 +705,18 @@ pub class DocsRenderer
     end
     return needed unless found
     versions = items(found, "versions")
-    versions.each { |version| needed << string(version, "record") }
     rest = raw[name.size, raw.size - name.size]
-    return needed if rest == "/versions"
+    if rest == "/versions"
+      versions.each { |version| needed << string(version, "record") }
+      return needed
+    end
     tag = ""
     if rest.starts_with?("@")
       rest = rest[1, rest.size - 1]
       tag = rest.split('/', 2)[0]
+      return needed if tag.empty?
     end
+    versions.each { |version| needed << string(version, "record") }
     version = tag.empty? ? latest_version(found) : versions.find { |entry| string(entry, "tag") == tag }
     if version
       docs = field(version, "docs")
@@ -748,12 +752,12 @@ pub class DocsRenderer
     package_page(path, format)
   end
 
-  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "", current : String = "", indexable : Bool = false) : DocsPage
+  private def respond(title : String, path : String, format : String, html : String, markdown : String, json : Any, shell : Bool = false, status : Int32 = 200, query : String = "", current : String = "", indexable : Bool = false, canonical_path : String = "") : DocsPage
     return DocsPage.new(status, "text/markdown; charset=utf-8", markdown) if format == "markdown"
     return DocsPage.new(status, "application/json; charset=utf-8", json.to_json) if format == "json"
     prefix = path == "/" ? "" : path
     suffix = path == "/search" && !query.empty? ? "?q=" + URI.encode_www_form(query) : ""
-    canonical = indexable && !@canonical_origin.empty? ? @canonical_origin + URI.encode_path(path) : ""
+    canonical = indexable && !@canonical_origin.empty? ? @canonical_origin + URI.encode_path(canonical_path.empty? ? path : canonical_path) : ""
     DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix, current, canonical), indexable)
   end
 
@@ -1059,6 +1063,7 @@ pub class DocsRenderer
       rest = rest[1, rest.size - 1]
       parts = rest.split('/', 2)
       tag = parts[0]
+      return error_page(path, format, "Version not found", "A version is required.", 404) if tag.empty?
       rest = parts.size > 1 ? "/" + parts[1] : ""
     end
     if versions.empty?
@@ -1164,7 +1169,7 @@ pub class DocsRenderer
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
     html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected, tag, module_name)}<div class=\"docs-main\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div>"
-    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages", package == "std" || base == "/" + package)
+    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages", package == "std" || base == "/" + package, selected)
   end
 
   private def package_content(package : String, import_package : String, tag : String, exp : Any, base : String, pack : Any?, record : Any?) : String

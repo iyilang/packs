@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -234,6 +235,27 @@ def prove_indexable(port):
               f"sitemap advertises ineligible route {url!r}")
     print("docs HTTP proof: canonical HTML, noindex exclusions, host poisoning and sitemap passed")
 
+def prove_route_identity(port):
+    origin = "https://docs.iyi.dev"
+    canonical = {"Host": "docs.iyi.dev"}
+    base = "/" + MODULE
+    failures = []
+    for suffix in ("@", "@/proof", "@/-/index.md", "@/-/exports.json"):
+        path = base + suffix
+        status, h, raw = request(port, path, canonical)
+        directives = {part.strip().lower() for part in h.get("x-robots-tag", "").split(",")}
+        if status != 404 or not {"noindex", "nofollow"} <= directives or b'rel="canonical"' in raw:
+            failures.append(f"{path}: empty version selector HTTP {status}, robots={directives}")
+    expected = (origin + base).encode()
+    for suffix in ("", "/", "//"):
+        path = base + suffix
+        status, h, raw = request(port, path, canonical)
+        links = re.findall(rb'<link rel="canonical" href="([^"]+)">', raw)
+        if status != 200 or "x-robots-tag" in h or links != [expected]:
+            failures.append(f"{path}: HTTP {status}, robots={h.get('x-robots-tag')!r}, canonicals={links!r}")
+    check(not failures, "route identity: " + "; ".join(failures))
+    print("docs HTTP proof: empty selectors rejected and package root canonical converges")
+
 
 def headers(headers, content_type, path):
     actual = headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -357,6 +379,7 @@ def main(headers_only=False):
                 else:
                     raise RuntimeError("configured docs server did not become ready")
                 prove_indexable(port)
+                prove_route_identity(port)
                 if headers_only:
                     return
 

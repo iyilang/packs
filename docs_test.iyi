@@ -433,6 +433,17 @@ end
 assert renamed.page("/github.com/example/no-release").status == 200
 assert !renamed.page("/github.com/example/no-release").indexable
 assert !home.body.includes?("rel=\"canonical\"")
+["@", "@/miyrate/core", "@/-/index.md", "@/-/exports.json"].each do |suffix|
+  path = "/github.com/iyilang/miyrate" + suffix
+  page = index_renderer.page(path)
+  assert page.status == 404 && !page.indexable
+  assert !page.body.includes?("rel=\"canonical\"")
+  assert index_renderer.objects_for(path).empty?
+end
+root_alias = index_renderer.page("/github.com/iyilang/miyrate/")
+assert root_alias.status == 200 && root_alias.indexable
+assert root_alias.body.includes?("<link rel=\"canonical\" href=\"https://docs.iyi.dev/github.com/iyilang/miyrate\">")
+
 
 # Compiler-provided symbol names cannot break out of a canonical attribute.
 unsafe_name = "<img onerror='bad'>"
