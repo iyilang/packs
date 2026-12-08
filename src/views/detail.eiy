@@ -19,6 +19,16 @@
 <pre><code><%= pack.usage %></code></pre>
 <p>This install command has not been checked by iyipacks.</p>
 <% end -%>
+<% if docs_enabled -%>
+<h2>Docs</h2>
+<% if !docs_allowed -%>
+<p>Docs are not shown because the package licence is not on the redistribution allowlist.</p>
+<% elsif docs_built -%>
+<p><a href="/<%= pack.module %>">Read the API docs</a> (<%= docs_latest %>).</p>
+<% else -%>
+<p>Docs are not built for <%= pack.name %>.<% unless docs_reason.empty? %> <%= docs_reason %><% end %></p>
+<% end -%>
+<% end -%>
 <% unless pack.note.empty? -%>
 <h2>Notes</h2>
 <p><%= pack.note %></p>

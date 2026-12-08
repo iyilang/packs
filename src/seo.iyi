@@ -140,15 +140,29 @@ pub def package_data(pack : Package, category : Category?) : String
   end)
 end
 
+pub def docs_data(name : String, description : String, path : String) : String
+  script_safe(JSON.build do |json|
+    json.object do
+      json.field("@context", "https://schema.org")
+      json.field("@type", "APIReference")
+      json.field("name", name)
+      json.field("description", description)
+      json.field("url", SITE_URL + path)
+      json.field("programmingLanguage", "iyi")
+    end
+  end)
+end
+
 # The sitemap: the listing, the about page, every category and every listed
 # package, a module with its last push as its last change.
-pub def sitemap(categories : Array(Category), packages : Array(Package)) : String
+pub def sitemap(categories : Array(Category), packages : Array(Package), docs_paths : Array(String) = [] of String) : String
   String.build do |xml|
     xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     xml << "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
     sitemap_url(xml, "/", nil)
     categories.each { |c| sitemap_url(xml, "/categories/" + c.slug, nil) }
     packages.each { |pack| sitemap_url(xml, "/packages/" + pack.slug, pack.pushed) }
+    docs_paths.each { |path| sitemap_url(xml, path, nil) }
     sitemap_url(xml, "/about", nil)
     xml << "</urlset>\n"
   end
