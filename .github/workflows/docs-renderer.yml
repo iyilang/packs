@@ -20,7 +20,6 @@ on:
       - src/views/**
       - db/migrations/**
       - docs.iyi
-      - packs.iyi
       - docs_store_test.iyi
       - docs_links_test.iyi
       - site_test.iyi
@@ -62,7 +61,6 @@ on:
       - src/views/**
       - db/migrations/**
       - docs.iyi
-      - packs.iyi
       - docs_store_test.iyi
       - docs_links_test.iyi
       - site_test.iyi
