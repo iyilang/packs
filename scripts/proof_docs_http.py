@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from docs_catalog_build import result_id
@@ -64,7 +65,8 @@ def build_fixture(root, canary):
     write_json(std / "std.json", {
         "compiler": {"version": COMPILER, "sha256": "a" * 64},
         "export": {"sha256": hashlib.sha256(std_raw).hexdigest(), "bytes": len(std_raw)},
-        "modules": [{"module": "std/json", "status": "built", "summary": "JSON.", "imports": []}],
+        "modules": [{"module": "std/json", "status": "built", "summary": "JSON.", "imports": []},
+                    {"module": "std/empty", "status": "empty", "summary": "", "imports": []}],
     })
     plan = {"schema": 1, "modules": [{
         "module": MODULE, "repo": "example/proof", "name": "proof", "description": "DESC " + injection,
@@ -109,10 +111,10 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def request(port, path):
+def request(port, path, headers=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        connection.request("GET", path)
+        connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         return response.status, dict((k.lower(), v) for k, v in response.getheaders()), response.read()
     finally:
@@ -157,6 +159,65 @@ def prove_robots(port):
             else:
                 raise AssertionError(f"{path}: missing-header control was accepted")
     print("docs HTTP proof: noindex and nofollow on renderer, health and static responses; removal rejected")
+
+def prove_indexable(port):
+    origin = "https://docs.iyi.dev"
+    canonical = {"Host": "docs.iyi.dev"}
+    proxied = {"Host": "service.run.app", "X-Forwarded-Host": "docs.iyi.dev"}
+    base = "/" + MODULE
+    paths = ("/", "/browse", "/std", "/packages", "/std/json",
+             base, base + "/proof", base + "/proof/Widget")
+    for path in paths:
+        for request_headers in (canonical, proxied):
+            status, h, raw = request(port, path, request_headers)
+            check(status == 200, f"{path}: expected indexable HTTP 200, got {status}")
+            check("x-robots-tag" not in h, f"{path}: eligible HTML retains X-Robots-Tag {h.get('x-robots-tag')!r}")
+            expected = f'<link rel="canonical" href="{origin}{path}">'.encode()
+            check(expected in raw, f"{path}: missing canonical link {expected!r}")
+
+    excluded = (
+        ("/search?q=Widget", 200), (base + "@" + TAG, 200),
+        (base + "/versions", 200), ("/std/empty", 200),
+        (base + "/missing", 404), ("/health", 200),
+        (base + "/-/index.md", 200), (base + "/-/exports.json", 200),
+        ("/docs-assets/docs.css", 200), ("/docs-assets/docs.js", 200),
+    )
+    for path, expected_status in excluded:
+        status, h, raw = request(port, path, canonical)
+        check(status == expected_status, f"{path}: HTTP {status}, expected {expected_status}")
+        check_robots(h, path)
+        check(b'rel="canonical"' not in raw, f"{path}: ineligible response has a canonical link")
+
+    poisoned = (
+        {"Host": "docs.iyi.dev.evil"},
+        {"Host": "service.run.app"},
+        {"Host": "docs.iyi.dev", "X-Forwarded-Host": "evil.example"},
+        {"Host": "service.run.app", "X-Forwarded-Host": "docs.iyi.dev.evil"},
+        {"Host": "service.run.app", "X-Forwarded-Host": "docs.iyi.dev, evil.example"},
+    )
+    for request_headers in poisoned:
+        status, h, raw = request(port, base, request_headers)
+        check(status == 200, f"poisoned host {request_headers!r}: HTTP {status}")
+        check_robots(h, repr(request_headers))
+        check(b'rel="canonical"' not in raw, f"poisoned host {request_headers!r}: canonical leaked")
+
+    status, h, robots = request(port, "/robots.txt", canonical)
+    check(status == 200, f"/robots.txt: HTTP {status}")
+    check_robots(h, "/robots.txt")
+    check(b"User-agent: *" in robots and b"Allow: /" in robots and
+          f"Sitemap: {origin}/sitemap.xml".encode() in robots, "/robots.txt: missing sitemap policy")
+    status, h, sitemap = request(port, "/sitemap.xml", canonical)
+    check(status == 200, f"/sitemap.xml: HTTP {status}")
+    check_robots(h, "/sitemap.xml")
+    root = ET.fromstring(sitemap)
+    urls = {node.text for node in root.findall("{http://www.sitemaps.org/schemas/sitemap/0.9}url/"
+                                                "{http://www.sitemaps.org/schemas/sitemap/0.9}loc")}
+    expected = {origin + path for path in ("/", "/browse", "/std", "/packages", "/std/json", base)}
+    check(expected <= urls, f"sitemap is missing published routes: {expected - urls}")
+    check(origin + "/std/empty" not in urls, "sitemap includes empty documentation")
+    check(all(url and url.startswith(origin + "/") and "@" not in url for url in urls),
+          f"sitemap contains a noncanonical or versioned URL: {urls!r}")
+    print("docs HTTP proof: canonical HTML, noindex exclusions, host poisoning and sitemap passed")
 
 
 def headers(headers, content_type, path):
@@ -207,6 +268,7 @@ def main(headers_only=False):
         root = Path(temporary)
         env = os.environ.copy()
         env["TMPDIR"] = temporary
+        env.pop("DOCS_CANONICAL_ORIGIN", None)
         canary = ThreadingHTTPServer(("127.0.0.1", 0), CanaryHandler)
         canary.requests = []
         thread = threading.Thread(target=canary.serve_forever, daemon=True)
@@ -252,6 +314,25 @@ def main(headers_only=False):
                 else:
                     raise RuntimeError("docs server did not become ready")
                 prove_robots(port)
+                stop_group(server)
+                env["DOCS_CANONICAL_ORIGIN"] = "https://docs.iyi.dev"
+                server = subprocess.Popen([str(docs)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                          start_new_session=True)
+                for _ in range(200):
+                    if server.poll() is not None:
+                        log.flush()
+                        log.seek(0)
+                        raise RuntimeError(f"configured docs server exited {server.returncode}: {log.read()}")
+                    try:
+                        status, _headers, body = request(port, "/health")
+                        if status == 200 and body == b"ok":
+                            break
+                    except (OSError, http.client.HTTPException):
+                        pass
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("configured docs server did not become ready")
+                prove_indexable(port)
                 if headers_only:
                     return
 
