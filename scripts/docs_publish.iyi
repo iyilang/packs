@@ -1,0 +1,54 @@
+module scripts/docs_publish
+
+import std/digest::{SHA256}
+import std/dir::{Dir}
+import std/env::{ENV}
+import std/file::{File}
+import std/json::{JSON, Any}
+import std/text
+import src/docs_store::{DocsStore, DocsStoreError}
+
+root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
+input = ENV["DOCS_PUBLICATION"]? || raise "DOCS_PUBLICATION is required"
+Dir.mkdir_p(root)
+plan = JSON.parse(File.read(input + "/publication.json"))
+store = DocsStore.new(root)
+objects = [] of NamedTuple(path: String, sha256: String, bytes: Int64)
+seen = {} of String => Bool
+
+(plan["exports"].as_a).each do |entry|
+  filename = entry["file"].as_s
+  raise "unsafe export filename" unless filename.starts_with?("exports/") && !filename.includes?("..") && !filename.includes?("\\")
+  raw = File.read(input + "/" + filename)
+  written = store.put_export(raw)
+  raise written.message if written.is_a?(DocsStoreError)
+  expected = entry["path"].as_s
+  raise "export digest does not match publication" unless written == expected
+  unless seen.has_key?(expected)
+    objects << {path: expected, sha256: SHA256.hexdigest(raw), bytes: raw.bytesize.to_i64}
+    seen[expected] = true
+  end
+end
+
+(plan["records"].as_a).each do |entry|
+  path = entry["path"].as_s
+  content = entry["content"].to_json
+  result = store.put_record(path, content)
+  raise result.message if result.is_a?(DocsStoreError)
+  unless seen.has_key?(path)
+    objects << {path: path, sha256: SHA256.hexdigest(content), bytes: content.bytesize.to_i64}
+    seen[path] = true
+  end
+end
+
+index = plan["index"].as_h
+raise "publication must not supply objects" if index.has_key?("objects")
+object_entries = objects.map do |entry|
+  Any.new({"path" => Any.new(entry[:path]), "sha256" => Any.new(entry[:sha256]), "bytes" => Any.new(entry[:bytes])})
+end
+index["objects"] = Any.new(object_entries)
+result = store.publish(Any.new(index).to_json)
+raise result.message if result.is_a?(DocsStoreError)
+snapshot = store.read_current
+raise snapshot.message if snapshot.is_a?(DocsStoreError)
+puts "docs store: published " + snapshot.index["generation"].as_s + " with #{objects.size} verified objects"

@@ -6,11 +6,8 @@ import db/db/core::{Database}
 import db/db/errors::{DBError}
 import db/db/serializable::{db_serializable}
 
-# The catalog as the site reads it: rows of `categories` and of the `listed`
-# view, the packages with their overrides applied and hidden ones left out.
-# Nothing here knows about HTTP.
-
-pub STANDARD = "Standard library"
+# The community catalog as the site reads it: listed packages and the
+# categories derived from their GitHub topics. Hidden packages are omitted.
 
 # A category, with how many listed packages it holds.
 pub struct Category
@@ -50,12 +47,11 @@ pub struct Package
   getter requires : String
   getter dependents : Int64?
   getter topics : String
+  # "manifest" means fetched from iyi.mod, not that the command was tested.
+  getter module_status : String
   derive db_serializable
   derive serializable
 
-  def std? : Bool
-    distribution == STANDARD
-  end
 end
 
 # What /packages.json answers: every category and listed package.
@@ -69,13 +65,12 @@ pub struct Listing
 end
 
 COLUMNS = "slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
-          "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics"
+          "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, module_status"
 
-# Packages from GitHub first and the standard library after them, each by name.
-DEFAULT_ORDER = "distribution = 'Standard library', lower(name), slug"
+# The catalog contains community modules only.
+DEFAULT_ORDER = "lower(name), slug"
 
-# The ORDER BY of *sort*. The number orders put the highest first and a
-# standard module, which has no GitHub numbers, last; ties keep the default
+# The ORDER BY of *sort*. Missing numbers are last and ties keep the default
 # order. An unknown sort is the default.
 def order_by(sort : String) : String
   case sort
@@ -89,9 +84,12 @@ def order_by(sort : String) : String
 end
 
 pub def categories(db : Database) : Array(Category) | DBError
-  db.query_all("SELECT c.slug, c.name, c.description, c.icon, " +
-               "(SELECT count(*) FROM listed l WHERE l.category = c.slug) AS count " +
-               "FROM categories c ORDER BY c.position", as: Category)
+  db.query_all("SELECT slug, name, description, icon, count FROM (" +
+               "SELECT t.topic AS slug, t.topic AS name, 'GitHub topic: ' || t.topic || '.' AS description, '' AS icon, count(*) AS count " +
+               "FROM package_topics t JOIN listed l ON l.slug = t.slug GROUP BY t.topic " +
+               "UNION ALL SELECT '~uncategorized', 'Uncategorized', 'No specific GitHub topics.', '', count(*) FROM listed " +
+               "WHERE category = '~uncategorized' HAVING count(*) > 0) " +
+               "ORDER BY (slug = '~uncategorized'), name", as: Category)
 end
 
 pub def package_count(db : Database) : Int64 | DBError
@@ -103,7 +101,8 @@ end
 pub def packages(db : Database, query : String = "", category : String = "", sort : String = "packages") : Array(Package) | DBError
   needle = query.strip.downcase
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-               "WHERE (?1 = '' OR category = ?1) " +
+               "WHERE (?1 = '' OR (?1 = '~uncategorized' AND category = ?1) " +
+               "OR slug IN (SELECT slug FROM package_topics WHERE topic = ?1)) " +
                "AND (?2 = '' OR instr(lower(name || ' ' || slug || ' ' || description || ' ' || topics), ?2) > 0) " +
                "ORDER BY " + order_by(sort), category, needle, as: Package)
 end
@@ -122,7 +121,8 @@ end
 pub def used_by(db : Database, path : String) : Array(Package) | DBError
   return [] of Package if path.empty?
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-               "WHERE instr(' ' || lower(requires) || ' ', ' ' || lower(?) || ' ') > 0 " +
+               "WHERE instr(' ' || lower(requires) || ' ', ' ' || lower(?1) || ' ') > 0 " +
+               "AND EXISTS (SELECT 1 FROM listed known WHERE known.module_status = 'manifest' AND lower(known.module) = lower(?1)) " +
                "ORDER BY lower(name), slug", path, as: Package)
 end
 
@@ -130,7 +130,7 @@ end
 # page can link the modules it names.
 pub def slugs_by_module(db : Database) : Hash(String, String) | DBError
   slugs = {} of String => String
-  db.query_all("SELECT lower(module), slug FROM listed WHERE module <> ''", as: Tuple(String, String))!.each do |row|
+  db.query_all("SELECT lower(module), slug FROM listed WHERE module_status = 'manifest' AND module <> ''", as: Tuple(String, String))!.each do |row|
     slugs[row[0]] = row[1]
   end
   slugs

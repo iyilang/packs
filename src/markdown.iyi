@@ -15,12 +15,43 @@ import std/text
 # READMEs longer than this are cut.
 MAX_SIZE = 200_000
 
+# Limit both inline nesting and nested blockquotes before they can exhaust
+# the stack. Inline searches also share a work budget across nested labels.
+MAX_NESTING = 24
+WORK_PER_CHARACTER = 32
+
+class MarkdownBudget
+  @remaining : Int32
+
+  def initialize(size : Int32)
+    size = MAX_SIZE if size > MAX_SIZE
+    @remaining = size * WORK_PER_CHARACTER + 64
+  end
+
+  def spend : Bool
+    return false if @remaining <= 0
+    @remaining -= 1
+    true
+  end
+end
+
 pub def render_markdown(source : String, base : String) : String
-  source = source[0, MAX_SIZE] if source.size > MAX_SIZE
+  if source.bytesize > MAX_SIZE
+    # Iyi indexes strings by byte; do not cut a UTF-8 sequence in half.
+    size = MAX_SIZE
+    while size > 0 && source.byte_at(size) >= 0x80 && source.byte_at(size) < 0xC0
+      size -= 1
+    end
+    source = source[0, size]
+  end
   String.build { |html| blocks(source.gsub("\r\n", "\n").gsub('\t', "    ").split('\n'), base, html) }
 end
 
-def blocks(lines : Array(String), base : String, html : String::Builder) : Nil
+def blocks(lines : Array(String), base : String, html : String::Builder, depth : Int32 = 0) : Nil
+  if depth >= MAX_NESTING
+    html << "<p>" << HTML.escape(lines.join("\n")) << "</p>\n"
+    return
+  end
   paragraph = [] of String
   i = 0
   while i < lines.size
@@ -65,7 +96,7 @@ def blocks(lines : Array(String), base : String, html : String::Builder) : Nil
 
     if level = heading_level(stripped)
       flush(paragraph, base, html)
-      text = stripped[level, stripped.size].strip.rstrip('#').strip
+      text = stripped[level, stripped.bytesize].strip.rstrip('#').strip
       tag = level + 1 > 6 ? 6 : level + 1
       html << "<h#{tag}>" << inline(text, base) << "</h#{tag}>\n"
       i += 1
@@ -82,7 +113,7 @@ def blocks(lines : Array(String), base : String, html : String::Builder) : Nil
     if paragraph.empty? && line.starts_with?("    ")
       code = [] of String
       while i < lines.size && (lines[i].starts_with?("    ") || lines[i].strip.empty?)
-        code << (lines[i].size > 4 ? lines[i][4, lines[i].size] : "")
+        code << (lines[i].bytesize > 4 ? lines[i][4, lines[i].bytesize] : "")
         i += 1
       end
       while !code.empty? && code.last.strip.empty?
@@ -96,12 +127,13 @@ def blocks(lines : Array(String), base : String, html : String::Builder) : Nil
       flush(paragraph, base, html)
       quoted = [] of String
       while i < lines.size && lines[i].strip.starts_with?(">")
-        rest = lines[i].strip[1, lines[i].strip.size]
-        quoted << (rest.starts_with?(" ") ? rest[1, rest.size] : rest)
+        rest = lines[i].strip
+        rest = rest[1, rest.bytesize]
+        quoted << (rest.starts_with?(" ") ? rest[1, rest.bytesize] : rest)
         i += 1
       end
       html << "<blockquote>\n"
-      blocks(quoted, base, html)
+      blocks(quoted, base, html, depth + 1)
       html << "</blockquote>\n"
       next
     end
@@ -141,14 +173,14 @@ end
 # Whether *line* opens with an HTML tag, `<name`, `</` or `<!`; an autolink
 # such as `<https://...>` is not one.
 def html_line?(line : String) : Bool
-  return false unless line.starts_with?("<") && line.size > 1
+  return false unless line.starts_with?("<") && line.bytesize > 1
   return true if line[1] == '/' || line[1] == '!'
   return false unless line[1].ascii_letter?
   i = 1
-  while i < line.size && (line[i].ascii_alphanumeric? || line[i] == '-')
+  while i < line.bytesize && (line[i].ascii_alphanumeric? || line[i] == '-')
     i += 1
   end
-  i == line.size || line[i] == ' ' || line[i] == '>' || line[i] == '/'
+  i == line.bytesize || line[i] == ' ' || line[i] == '>' || line[i] == '/'
 end
 
 def underline?(line : String) : Bool
@@ -158,11 +190,11 @@ end
 # 1 to 6 for `# ` to `###### `, nil for any other line.
 def heading_level(line : String) : Int32?
   level = 0
-  while level < line.size && line[level] == '#'
+  while level < line.bytesize && line[level] == '#'
     level += 1
   end
   return nil if level == 0 || level > 6
-  return level if level == line.size || line[level] == ' '
+  return level if level == line.bytesize || line[level] == ' '
   nil
 end
 
@@ -174,15 +206,15 @@ end
 # The text after a list item's marker and whether the list is ordered, or
 # nil when *line* is not an item.
 def list_marker(line : String) : {String, Bool}?
-  if line.size >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' '
-    return {line[2, line.size].strip, false}
+  if line.bytesize >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+') && line[1] == ' '
+    return {line[2, line.bytesize].strip, false}
   end
   digits = 0
-  while digits < line.size && digits < 9 && line[digits].ascii_number?
+  while digits < line.bytesize && digits < 9 && line[digits].ascii_number?
     digits += 1
   end
-  if digits > 0 && digits + 1 < line.size && (line[digits] == '.' || line[digits] == ')') && line[digits + 1] == ' '
-    return {line[digits + 2, line.size].strip, true}
+  if digits > 0 && digits + 1 < line.bytesize && (line[digits] == '.' || line[digits] == ')') && line[digits + 1] == ' '
+    return {line[digits + 2, line.bytesize].strip, true}
   end
   nil
 end
@@ -192,17 +224,17 @@ end
 def list(lines : Array(String), start : Int32, base : String, html : String::Builder) : Int32
   first = list_marker(lines[start].strip)
   ordered = first ? first[1] : false
-  items = [] of String
+  items = [] of Array(String)
   i = start
   while i < lines.size
     stripped = lines[i].strip
     if item = list_marker(stripped)
-      items << item[0]
+      items << [item[0]]
     elsif stripped.empty?
       following = i + 1 < lines.size ? lines[i + 1] : ""
       break unless list_marker(following.strip) || following.starts_with?("  ")
     elsif lines[i].starts_with?("  ") && !items.empty?
-      items[-1] = items[-1] + " " + stripped
+      items[-1] << stripped
     else
       break
     end
@@ -210,7 +242,7 @@ def list(lines : Array(String), start : Int32, base : String, html : String::Bui
   end
   tag = ordered ? "ol" : "ul"
   html << "<#{tag}>\n"
-  items.each { |item| html << "<li>" << inline(item, base) << "</li>\n" }
+  items.each { |item| html << "<li>" << inline(item.join(" "), base) << "</li>\n" }
   html << "</#{tag}>\n"
   i
 end
@@ -222,8 +254,8 @@ end
 
 def cells(line : String) : Array(String)
   row = line.strip
-  row = row[1, row.size] if row.starts_with?("|")
-  row = row[0, row.size - 1] if row.ends_with?("|") && !row.ends_with?("\\|")
+  row = row[1, row.bytesize] if row.starts_with?("|")
+  row = row[0, row.bytesize - 1] if row.ends_with?("|") && !row.ends_with?("\\|")
   row.split('|').map(&.strip)
 end
 
@@ -244,20 +276,166 @@ end
 
 # *text* with its emphasis, code spans and links, everything else escaped.
 pub def inline(text : String, base : String) : String
+  inline_with_budget(text, base, MarkdownBudget.new(text.bytesize), 0)
+end
+
+# Catalog labels and request text are plain text, never Markdown syntax. Keep
+# them on one line so they cannot create blocks in a Markdown response.
+pub def markdown_text(text : String) : String
+  String.build do |buffer|
+    i = 0
+    space = false
+    while i < text.bytesize
+      c = text[i]
+      if c.ord >= 128
+        start = i
+        i += 1
+        while i < text.bytesize && text[i].ord >= 128
+          i += 1
+        end
+        buffer << text[start, i - start]
+        space = false
+        next
+      elsif c.ord <= 32 || c.ord == 127
+        buffer << " " unless space
+        space = true
+      else
+        space = false
+        case c
+        when '&' then buffer << "&amp;"
+        when '<' then buffer << "&lt;"
+        when '>' then buffer << "&gt;"
+        when '\\', '`', '*', '_', '[', ']', '!', '#', '+', '-', '|', '~'
+          buffer << '\\' << c
+        when '.', ')'
+          if i > 0 && text[i - 1].ord >= 48 && text[i - 1].ord <= 57 && (i + 1 == text.bytesize || text[i + 1].ord <= 32)
+            buffer << '\\'
+          end
+          buffer << c
+        else
+          buffer << c
+        end
+      end
+      i += 1
+    end
+  end
+end
+
+# Serialize the same constrained inline tree as HTML, so images and unsafe or
+# unresolved links have exactly the same policy in both representations.
+pub def inline_markdown(text : String, base : String) : String
+  normalized = text.gsub('\r', " ").gsub('\n', " ").gsub('\t', " ")
+  rendered = inline(normalized, base)
+  String.build do |buffer|
+    links = [] of String
+    i = 0
+    while i < rendered.bytesize
+      tag = rendered.index('<', i) || rendered.bytesize
+      if tag > i
+        buffer << markdown_text(HTML.unescape(rendered[i, tag - i]))
+        i = tag
+        next
+      end
+      break if i >= rendered.bytesize
+      if rendered[i, 8] == "<strong>"
+        buffer << "**"
+        i += 8
+      elsif rendered[i, 9] == "</strong>"
+        buffer << "**"
+        i += 9
+      elsif rendered[i, 4] == "<em>"
+        buffer << "*"
+        i += 4
+      elsif rendered[i, 5] == "</em>"
+        buffer << "*"
+        i += 5
+      elsif rendered[i, 6] == "<code>"
+        close = rendered.index("</code>", i + 6)
+        if close
+          code = HTML.unescape(rendered[i + 6, close - i - 6])
+          run = 0
+          longest = 0
+          code.each_byte do |byte|
+            if byte == 96_u8
+              run += 1
+              longest = run if run > longest
+            else
+              run = 0
+            end
+          end
+          ticks = "`" * (longest + 1)
+          pad = code.starts_with?("`") || code.ends_with?("`") ? " " : ""
+          buffer << ticks << pad << code << pad << ticks
+          i = close + 7
+        else
+          buffer << "&lt;"
+          i += 1
+        end
+      elsif rendered[i, 9] == "<a href=\""
+        ending = "\" rel=\"nofollow ugc\">"
+        close = rendered.index(ending, i + 9)
+        if close
+          links << rendered[i + 9, close - i - 9].gsub("\\", "%5C")
+          buffer << "["
+          i = close + ending.bytesize
+        else
+          buffer << "&lt;"
+          i += 1
+        end
+      elsif rendered[i, 4] == "</a>" && !links.empty?
+        buffer << "](<" << links.pop << ">)"
+        i += 4
+      else
+        buffer << "&lt;"
+        i += 1
+      end
+    end
+  end
+end
+
+# Search only as far as the shared budget permits. A missing delimiter must
+# not rescan the rest of the input once for every possible opener.
+def find_run(text : String, marker : Char, length : Int32, start : Int32, budget : MarkdownBudget) : Int32?
+  count = 0
+  i = start
+  while i < text.bytesize
+    return nil unless budget.spend
+    if text[i] == marker
+      count += 1
+      return i - length + 1 if count == length
+    else
+      count = 0
+    end
+    i += 1
+  end
+  nil
+end
+
+def inline_with_budget(text : String, base : String, budget : MarkdownBudget, depth : Int32) : String
+  return HTML.escape(text) if depth >= MAX_NESTING
+
   html = String::Builder.new
   i = 0
-  while i < text.size
+  while i < text.bytesize
+    unless budget.spend
+      html << HTML.escape(text[i, text.bytesize - i])
+      break
+    end
     c = text[i]
-    if c == '\\' && i + 1 < text.size && !text[i + 1].ascii_alphanumeric?
+    if c == '\\' && i + 1 < text.bytesize && text[i + 1].ord < 128 && !text[i + 1].ascii_alphanumeric?
       html << HTML.escape(text[i + 1].to_s)
       i += 2
     elsif c == '`'
       run = 0
-      while i + run < text.size && text[i + run] == '`'
+      while i + run < text.bytesize && text[i + run] == '`'
+        unless budget.spend
+          html << HTML.escape(text[i, text.bytesize - i])
+          return html.to_s
+        end
         run += 1
       end
       ticks = "`" * run
-      close = text.index(ticks, i + run)
+      close = find_run(text, '`', run, i + run, budget)
       if close
         html << "<code>" << HTML.escape(text[i + run, close - i - run].strip) << "</code>"
         i = close + run
@@ -265,9 +443,9 @@ pub def inline(text : String, base : String) : String
         html << HTML.escape(ticks)
         i += run
       end
-    elsif c == '!' && i + 1 < text.size && text[i + 1] == '['
+    elsif c == '!' && i + 1 < text.bytesize && text[i + 1] == '['
       # An image: left out, with its alt text.
-      parsed = link_at(text, i + 1)
+      parsed = link_at(text, i + 1, budget)
       if parsed
         i = parsed[2]
       else
@@ -275,9 +453,9 @@ pub def inline(text : String, base : String) : String
         i += 1
       end
     elsif c == '['
-      parsed = link_at(text, i)
+      parsed = link_at(text, i, budget)
       if parsed
-        label = inline(parsed[0], base)
+        label = inline_with_budget(parsed[0], base, budget, depth + 1)
         href = resolve(parsed[1], base)
         if label.strip.empty?
           # A link around an image alone, a badge: left out with it.
@@ -292,51 +470,67 @@ pub def inline(text : String, base : String) : String
         i += 1
       end
     elsif c == '<'
-      close = text.index('>', i)
+      close = find_run(text, '>', 1, i, budget)
       inside = close ? text[i + 1, close - i - 1] : ""
       if close && (inside.starts_with?("https://") || inside.starts_with?("http://")) && !inside.includes?(" ")
         html << "<a href=\"" << HTML.escape(inside) << "\" rel=\"nofollow ugc\">" << HTML.escape(inside) << "</a>"
         i = close + 1
-      elsif close && inside.size > 0 && (inside[0].ascii_letter? || inside[0] == '/')
+      elsif close && inside.bytesize > 0 && (inside[0].ascii_letter? || inside[0] == '/')
         # Inline HTML: the tag is left out, its text kept.
         i = close + 1
       else
         html << "&lt;"
         i += 1
       end
-    elsif (c == '*' || c == '_') && i + 1 < text.size && text[i + 1] == c
+    elsif (c == '*' || c == '_') && i + 1 < text.bytesize && text[i + 1] == c
       delimiter = c.to_s * 2
-      close = text.index(delimiter, i + 2)
+      close = find_run(text, c, 2, i + 2, budget)
       if close && close > i + 2
-        html << "<strong>" << inline(text[i + 2, close - i - 2], base) << "</strong>"
+        html << "<strong>" << inline_with_budget(text[i + 2, close - i - 2], base, budget, depth + 1) << "</strong>"
         i = close + 2
       else
         html << HTML.escape(delimiter)
         i += 2
       end
     elsif (c == '*' || c == '_') && (c == '*' || i == 0 || !text[i - 1].ascii_alphanumeric?)
-      close = text.index(c, i + 1)
-      if close && close > i + 1 && text[i + 1] != ' ' && (c == '*' || close + 1 >= text.size || !text[close + 1].ascii_alphanumeric?)
-        html << "<em>" << inline(text[i + 1, close - i - 1], base) << "</em>"
+      close = find_run(text, c, 1, i + 1, budget)
+      if close && close > i + 1 && text[i + 1] != ' ' && (c == '*' || close + 1 >= text.bytesize || !text[close + 1].ascii_alphanumeric?)
+        html << "<em>" << inline_with_budget(text[i + 1, close - i - 1], base, budget, depth + 1) << "</em>"
         i = close + 1
       else
         html << c
         i += 1
       end
     else
-      html << HTML.escape(c.to_s)
-      i += 1
+      if c.ord >= 128
+        # Iyi indexes strings by byte. Copy UTF-8 runs without re-encoding
+        # individual bytes as characters.
+        start = i
+        i += 1
+        while i < text.bytesize && text[i].ord >= 128
+          unless budget.spend
+            html << HTML.escape(text[start, text.bytesize - start])
+            return html.to_s
+          end
+          i += 1
+        end
+        html << text[start, i - start]
+      else
+        html << HTML.escape(c.to_s)
+        i += 1
+      end
     end
   end
   html.to_s
 end
 
 # The label, destination and end of the `[label](destination)` at *start*,
-# or nil.
-def link_at(text : String, start : Int32) : {String, String, Int32}?
+# or nil. Bracket and destination scans draw from the same inline budget.
+def link_at(text : String, start : Int32, budget : MarkdownBudget) : {String, String, Int32}?
   depth = 0
   i = start
-  while i < text.size
+  while i < text.bytesize
+    return nil unless budget.spend
     c = text[i]
     if c == '\\'
       i += 2
@@ -349,13 +543,28 @@ def link_at(text : String, start : Int32) : {String, String, Int32}?
     end
     i += 1
   end
-  return nil unless i < text.size && i + 1 < text.size && text[i + 1] == '('
+  return nil unless i < text.bytesize && i + 1 < text.bytesize && text[i + 1] == '('
+  close = i + 2
+  parens = 1
+  while close < text.bytesize
+    return nil unless budget.spend
+    c = text[close]
+    if c == '\\' && close + 1 < text.bytesize
+      close += 2
+      next
+    end
+    parens += 1 if c == '('
+    if c == ')'
+      parens -= 1
+      break if parens == 0
+    end
+    close += 1
+  end
+  return nil unless parens == 0
   label = text[start + 1, i - start - 1]
-  close = text.index(')', i + 2)
-  return nil unless close
   destination = text[i + 2, close - i - 2].strip
   destination = destination.split(' ')[0]? || ""
-  destination = destination[1, destination.size - 2] if destination.starts_with?("<") && destination.ends_with?(">")
+  destination = destination[1, destination.bytesize - 2] if destination.starts_with?("<") && destination.ends_with?(">")
   {label, destination, close + 1}
 end
 
@@ -366,15 +575,15 @@ pub def resolve(url : String, base : String) : String?
   lower = url.downcase
   return url if lower.starts_with?("https://") || lower.starts_with?("http://") || lower.starts_with?("mailto:")
   colon = url.index(':')
-  slash = url.index('/') || url.size
+  slash = url.index('/') || url.bytesize
   return nil if colon && colon < slash
   return nil if base.empty?
   if url.starts_with?("/")
     blob = base.index("/blob/")
     return nil unless blob
-    branch_end = base.index('/', blob + 6) || base.size
+    branch_end = base.index('/', blob + 6) || base.bytesize
     return base[0, branch_end] + url
   end
-  url = url[2, url.size] if url.starts_with?("./")
+  url = url[2, url.bytesize] if url.starts_with?("./")
   base.ends_with?("/") ? base + url : base + "/" + url
 end

@@ -46,10 +46,55 @@ unless set; canonical links, the sitemap and link previews use it.
 `DATABASE_URL` names another catalog, e.g.
 `DATABASE_URL='sqlite3:./other.db?foreign_keys=on'`. `IYI_WEB_ENV=production`
 hides error details from visitors.
-`DOCS_DIR` points to the generated API docs, defaulting to `./data/docs`.
+`PACKS_DOCS_DIR` points to the API docs the site serves itself, defaulting
+to `./data/docs`.
 It contains `packages.txt`, then each package's `@v/list` and versioned
 `.json` exports or `.error.txt` build failures. Without that data the
 directory behaves as before.
+
+## Standard library documentation
+
+`make build-docs IYI=/path/to/iyi` builds the renderer, import-line generator,
+publisher and store reader. On a cold compiler cache, the build uses Git over
+HTTPS to fetch the module graph pinned by `iyi.mod` and `iyi.sum`. It includes
+iyi-web and the db, sqlite, miyrate and pg repositories. Keep the same
+`IYI_CACHE_DIR` for the subsequent bake. Installing the C toolchain and
+downloading the iyi release archive also require network access.
+
+Build the image with network access for those prerequisites, then run the
+standard-library bake in a `RUN --network=none` layer:
+
+```sh
+IYI=/opt/iyi/bin/iyi DOCS_DIR=/app/docs-store \
+  DOCS_CATALOG_SOURCE=std-only scripts/docs_std_store.sh
+```
+
+`DOCS_DIR` must be empty or absent. The script derives the standard library,
+version and target from that compiler, validates the published store, and
+prints its generation, sizes, module counts, import checks and step timings.
+It documents only the compiler's standard library; it does not build
+documentation for community packages. Serve the result from the project root
+with `DOCS_DIR=/app/docs-store IYI_WEB_ENV=production bin/docs`.
+
+The standard library index groups the modules:
+`scripts/docs_std_categories.json` names each group, says in one sentence what
+it holds and lists its modules. A module's line in the index is the first
+sentence of its own doc comment; the file's `summaries` give one only to a
+module whose doc comment has none. The bake refuses a store in which a module
+of that compiler's standard library is in no group or in two, a group names a
+module the compiler does not ship, a module has no summary, or a curated
+summary would hide a doc comment's, and it names every such module at once. A
+new standard module therefore ships only once it has a group.
+
+`/std`, `/` and `/browse` show the groups; `/packages` lists the community
+packages this store documents, and says plainly that there are none in a
+std-only store.
+
+The std-only generation is content-addressed. `SOURCE_DATE_EPOCH` sets its
+`generated_at` field and defaults to zero, the reproducible-build epoch
+sentinel, rather than a claimed build time. Use the same value to reproduce a
+generation. Compiler output, compiler bytes, target, catalog source,
+standard-library content or group changes produce a different generation.
 
 ## Routes
 

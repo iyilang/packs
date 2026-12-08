@@ -20,6 +20,7 @@ import src/markdown::{render_markdown}
 import src/seo::*
 import src/docs::*
 import src/docs_files::*
+import src/docs_links::{docs_details}
 
 # The pages of the directory, rendered on each request from the catalog in
 # SQLite. The HTML is in the `.eiy` templates under src/views/, compiled into
@@ -60,17 +61,11 @@ def category_name(categories : Array(Category), slug : String) : String
 end
 
 def badge(pack : Package) : String
-  return STANDARD if pack.std?
   pack.version.empty? ? "No release" : pack.version
-end
-
-def badge_class(pack : Package) : String
-  pack.std? ? "std" : "module"
 end
 
 # The line of numbers on a package card.
 def summary(pack : Package, now : Time) : String
-  return "Ships with iyi" if pack.std?
   parts = ["★ #{pack.stars}"]
   used = pack.dependents || 0
   parts << "used by #{used}" unless used == 0
@@ -92,8 +87,8 @@ def listing_page(db : Database, category : String, query : String, sort : String
   plain = query.strip.empty? && sort == DEFAULT_SORT
   chosen = categories.find { |c| c.slug == category }
   meta = if chosen
-           Meta.new("#{chosen.name} iyi packages · iyipacks",
-             clip("#{chosen.name} for iyi: #{chosen.description} #{chosen.count} packages from the iyi standard library and GitHub, with stars, versions and install commands."),
+           description = chosen.slug == "~uncategorized" ? "Packages without specific GitHub topics." : "Packages tagged #{chosen.name} on GitHub."
+           Meta.new("#{chosen.name} iyi packages · iyipacks", description,
              "/categories/" + chosen.slug, plain, plain ? category_data(chosen) : "")
          else
            Meta.new("iyipacks: iyi packages and modules", SITE_DESCRIPTION, "/", plain, plain ? website_data : "")
@@ -101,7 +96,7 @@ def listing_page(db : Database, category : String, query : String, sort : String
   render "views/listing.eiy", "views/layout.eiy"
 end
 
-def detail_page(db : Database, slug : String) : String | StatusError | DBError
+def detail_page(db : Database, slug : String, docs_root : String, docs_url : String) : String | StatusError | DBError
   pack = find_package(db, slug)!
   return StatusError.new(404) unless pack
   categories = categories(db)!
@@ -111,6 +106,7 @@ def detail_page(db : Database, slug : String) : String | StatusError | DBError
   readme_source, readme_base = readme(db, pack.slug)!
   readme_html = readme_source.strip.empty? ? "" : render_markdown(readme_source, readme_base)
   requires = pack.requires.split(' ').reject(&.empty?)
+  documentation = docs_details(docs_root, docs_url, pack.repo || "")
   now = Time.utc
   docs_enabled = !docs_packages.empty?
   docs_allowed = docs_license?(pack)
@@ -178,8 +174,8 @@ end
 # The description search engines show for a package.
 def package_summary(pack : Package, users : Int32) : String
   lead = pack.description.empty? ? pack.name : pack.description.rstrip('.')
-  return "#{lead}. Part of the iyi standard library: #{pack.usage}." if pack.std?
-  parts = ["#{lead}. Install with #{pack.usage}."]
+  parts = ["#{lead}."]
+  parts << "Install command (not checked): #{pack.usage}." unless pack.usage.empty?
   parts << "Latest #{pack.version}." unless pack.version.empty?
   parts << "Used by #{users} iyi #{users == 1 ? "module" : "modules"}." if users > 0
   parts.join(" ")
@@ -206,7 +202,7 @@ end
 
 # The site as one router over *db*. packs.iyi serves it; a test dispatches
 # requests to it in-process.
-pub def site_routes(db : Database) : Router
+pub def site_routes(db : Database, docs_root : String = "", docs_url : String = "") : Router
   router = Router.new
 
   router.before do |env|
@@ -227,7 +223,15 @@ pub def site_routes(db : Database) : Router
     case found = categories(db)
     in DBError then found
     in Array(Category)
-      found.any? { |c| c.slug == slug } ? listing_for(db, env, slug) : StatusError.new(404)
+      if found.any? { |c| c.slug == slug }
+        listing_for(db, env, slug)
+      elsif slug == "other" && found.any? { |c| c.slug == "~uncategorized" }
+        env.redirect("/categories/~uncategorized", 302)
+      elsif ["web", "data", "text", "system", "utilities", "other"].includes?(slug)
+        env.redirect("/#catalog", 302)
+      else
+        StatusError.new(404)
+      end
     end
   end
 
@@ -235,7 +239,7 @@ pub def site_routes(db : Database) : Router
   # leads to its page now.
   router.get "/packages/:slug" do |env|
     slug = env.params.url["slug"]
-    case page = detail_page(db, slug)
+    case page = detail_page(db, slug, docs_root, docs_url)
     in String, DBError then page
     in StatusError
       case target = moved_to(db, slug)

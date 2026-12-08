@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "categories": [
+    {
+      "slug": "text",
+      "title": "Text and strings",
+      "description": "Formatting, matching, scanning, interning and comparing strings, the Unicode character data under them, and HTML escaping and embedded templates.",
+      "modules": ["std/eiy", "std/format", "std/html", "std/levenshtein", "std/regex", "std/string_pool", "std/string_scanner", "std/text", "std/unicode"]
+    },
+    {
+      "slug": "numbers",
+      "title": "Numbers and math",
+      "description": "The integer and float types made complete, arbitrary precision and complex numbers, the math functions, random numbers, numeric stepping, and numbers formatted for people.",
+      "modules": ["std/big", "std/complex", "std/float", "std/int", "std/math", "std/number", "std/number_format", "std/random", "std/steppable"]
+    },
+    {
+      "slug": "collections",
+      "title": "Collections and iteration",
+      "description": "Lists, queues, heaps, sets, bit arrays, fixed-size arrays, slices and tuples, and the protocols for iterating, enumerating and indexing them.",
+      "modules": ["std/bit_array", "std/deque", "std/enumerable", "std/heap", "std/indexable", "std/iterator", "std/list", "std/named_tuple", "std/set", "std/slice", "std/static_array", "std/tuple"]
+    },
+    {
+      "slug": "time",
+      "title": "Time and dates",
+      "description": "The wall and monotonic clocks, time zones, calendar arithmetic, and dates and times parsed and formatted.",
+      "modules": ["std/time"]
+    },
+    {
+      "slug": "files",
+      "title": "Files and I/O",
+      "description": "Files and directories, paths read without touching the disk, operations on whole trees, and byte streams.",
+      "modules": ["std/dir", "std/file", "std/file_utils", "std/io", "std/path"]
+    },
+    {
+      "slug": "formats",
+      "title": "Data formats and encodings",
+      "description": "JSON, YAML, TOML, XML, CSV and INI read and written, Base32 and Base64, PNG images, semantic versions and UUIDs.",
+      "modules": ["std/base32", "std/base64", "std/csv", "std/ini", "std/json", "std/png", "std/semantic_version", "std/toml", "std/uuid", "std/xml", "std/yaml"]
+    },
+    {
+      "slug": "compression",
+      "title": "Compression and archives",
+      "description": "DEFLATE with its zlib and gzip envelopes, bzip2, LZMA and xz, Zstandard, and tar and ZIP archives.",
+      "modules": ["std/bzip2", "std/compress", "std/tar", "std/xz", "std/zip", "std/zstd"]
+    },
+    {
+      "slug": "system",
+      "title": "Processes and the system",
+      "description": "Running other programs, the environment, signals, users and groups, error numbers, and facts about the machine.",
+      "modules": ["std/env", "std/errno", "std/process", "std/signal", "std/system", "std/user"]
+    },
+    {
+      "slug": "command-line",
+      "title": "Command line and terminal",
+      "description": "Flags parsed, shell words split and quoted, terminal size and modes, and colored output.",
+      "modules": ["std/colorize", "std/option_parser", "std/shlex", "std/term"]
+    },
+    {
+      "slug": "concurrency",
+      "title": "Concurrency",
+      "description": "Values shared between tasks and threads: locks, atomics, data parallelism, units, procs any thread may call, and values worked out once.",
+      "modules": ["std/atomic", "std/lazy", "std/mutex", "std/parallel", "std/shared_proc", "std/unit"]
+    },
+    {
+      "slug": "networking",
+      "title": "Networking",
+      "description": "TCP and UDP sockets, IP addresses, DNS and encrypted DNS, internationalized domain names, and URIs.",
+      "modules": ["std/dns", "std/idna", "std/netip", "std/secure_dns", "std/socket", "std/udp", "std/uri"]
+    },
+    {
+      "slug": "web",
+      "title": "HTTP and the web",
+      "description": "HTTP/1.1 and HTTP/2 clients and servers, routing, cookies, static files, server-sent events, WebSockets, proxies, media types, and the protocol pieces under them.",
+      "modules": ["std/capsule", "std/cookie", "std/fileserver", "std/hpack", "std/http", "std/http_proxy", "std/mime", "std/router", "std/sse", "std/websocket"]
+    },
+    {
+      "slug": "mail",
+      "title": "Mail",
+      "description": "Internet mail messages built and read with MIME, and sent over SMTP.",
+      "modules": ["std/mail", "std/smtp"]
+    },
+    {
+      "slug": "cryptography",
+      "title": "Cryptography",
+      "description": "Digests, HMAC and key derivation, authenticated and public key encryption, signatures and key agreement, post-quantum key encapsulation, password hashing and one-time passwords.",
+      "modules": ["std/aead", "std/crypto", "std/curve25519", "std/digest", "std/ecdsa", "std/hpke", "std/mlkem", "std/otp", "std/p256", "std/p384", "std/password", "std/rsa"]
+    },
+    {
+      "slug": "tls",
+      "title": "Certificates and TLS",
+      "description": "ASN.1, X.509 certificates and OCSP, the system's trusted roots, TLS, and certificates obtained over ACME.",
+      "modules": ["std/acme", "std/asn1", "std/autocert", "std/ocsp", "std/system_roots", "std/tls", "std/x509"]
+    },
+    {
+      "slug": "diagnostics",
+      "title": "Debugging and measurement",
+      "description": "Backtraces and debug symbols, levelled logging, and benchmarks.",
+      "modules": ["std/benchmark", "std/debug", "std/log"]
+    },
+    {
+      "slug": "language",
+      "title": "Language and runtime",
+      "description": "Annotations and derives, kernel methods, the core traits, the rest of Bool, Enum and Symbol, boxing values for C, object storage, weak references and the garbage collector.",
+      "modules": ["std/annotations", "std/bool", "std/box", "std/derives", "std/enum", "std/gc", "std/kernel", "std/reference_storage", "std/symbol", "std/traits", "std/weak_ref"]
+    }
+  ],
+  "summaries": {
+    "std/complex": "`Complex`: complex numbers with their arithmetic, `abs`, `phase`, `polar`, `conj`, `exp`, `log` and `sqrt`, and `to_c`, `i` and `cis` on the prelude's numbers.",
+    "std/math": "`Math`: PI, TAU, E, LOG2 and LOG10, and the functions of a `Float64` or `Float32`: trigonometric, hyperbolic, exponential and logarithmic, powers and roots, gamma, error and Bessel; `gcd`, `lcm` and `isqrt` for integers.",
+    "std/number": "`RoundingMode`, and what every prelude number shares: `zero` and the identities, `abs`, `abs2`, `sign`, `zero?`, `positive?`, `negative?` and `divmod`, and `round` in a chosen mode.",
+    "std/steppable": "`step` for `Int32`, `Int64` and `Float64`: a walk to a limit by a fixed increment, with a block or as an iterator; a zero step is refused.",
+    "std/symbol": "`Symbol` compared by name and inspected as it is written, with the quoting rules for symbols and named arguments."
+  }
+}

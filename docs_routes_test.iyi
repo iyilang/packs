@@ -1,0 +1,83 @@
+module docs_routes_test
+
+import std/dir::{Dir}
+import std/env::{ENV}
+import std/file::{File}
+import std/html::{HTML}
+import std/json::{JSON, Any}
+import std/regex
+import std/text
+import web/iyi_web/router::{RouteHandler}
+import web/iyi_web/harness::*
+import src/storage::{open_database}
+import src/site::{site_routes}
+import src/docs::{module_content, doc_module}
+
+ENV["PACKS_DOCS_DIR"] = "testdata/docs"
+Dir.mkdir_p(".cache")
+path = ".cache/docs_routes_test.db"
+File.delete(path) if File.exists?(path)
+db = open_database("sqlite3:./" + path + "?foreign_keys=on").or_panic
+db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT").or_panic
+app = RouteHandler.new(site_routes(db))
+
+def get(app : RouteHandler, path : String) : {Int32, String}
+  response = dispatch(app, "GET", path).response
+  {response.status_code, response.body}
+end
+
+def text_content(html : String) : String
+  HTML.unescape(html.gsub(/<[^>]*>/, " ")).split.join(" ")
+end
+def signatures(node : Any, found : Array(String)) : Nil
+  if object = node.as_h?
+    visibility = node["visibility"]?
+    rendered = node["rendered"]?
+    if rendered && (!visibility || visibility.as_s? != "private")
+      found << rendered.as_s
+    end
+    object.each { |key, value| signatures(value, found) unless key == "rendered" }
+  elsif array = node.as_a?
+    array.each { |item| signatures(item, found) }
+  end
+end
+
+base = "/github.com/iyilang/db"
+source = File.read("testdata/docs/github.com/iyilang/db/@v/v0.6.0.json")
+document = JSON.parse(source)
+mod = doc_module(document, "db") || document["modules"][0]
+assert mod["module"].as_s == "db"
+required = [] of String
+signatures(mod["api"], required)
+status, page = get(app, base + "@v0.6.0/db")
+assert status == 200
+text = text_content(page)
+assert !required.empty?
+required.each { |signature| assert text.includes?(signature.split.join(" ")) }
+assert get(app, base + "@v0.6.0/-/exports.json") == {200, source}
+assert page.includes?("<link rel=\"canonical\" href=\"https://packs.iyi.dev/github.com/iyilang/db/db\">")
+assert page.includes?("property=\"og:title\"")
+assert page.includes?("\"@type\":\"APIReference\"")
+assert !page.includes?("noindex, follow")
+status, old = get(app, base + "@v0.5.0/db")
+assert status == 200 && old.includes?("noindex, follow")
+assert old.includes?("<link rel=\"canonical\" href=\"https://packs.iyi.dev/github.com/iyilang/db@v0.5.0/db\">")
+status, failed = get(app, base + "@v0.4.0")
+assert status == 404 && failed.includes?("Documentation generation failed.")
+[base + "@v1.2.3", base + "@v0.6.0/unknown", base + "@v0.6.0/../db", base + "@v0.6.0/%2e%2e/db", base + "@v0.6.0-beta", "/github.com/other/db"].each do |invalid|
+  assert get(app, invalid)[0] == 404
+end
+overview = get(app, base)[1]
+assert overview.includes?("<ul class=\"docs-module-list\">")
+assert !overview.includes?("package-icon")
+sitemap = get(app, "/sitemap.xml")[1]
+assert sitemap.includes?("https://packs.iyi.dev/github.com/iyilang/db/db")
+assert !sitemap.includes?("github.com/iyilang/db@v0.5.0")
+assert get(app, base)[0] == 200
+attack = JSON.parse("{\"module\":\"evil\",\"api\":{\"types\":[],\"impls\":[],\"functions\":[{\"name\":\"f\",\"rendered\":\"def f\",\"doc\":\"A <script>alert(1)</script> comment\"}]}}")
+rendered = module_content(attack, "github.com/iyilang/db")
+assert rendered.includes?("&lt;script&gt;") && !rendered.includes?("<script>")
+db.exec("UPDATE packages SET license = ? WHERE slug = ?", "NOASSERTION", "db").or_panic
+assert get(app, base)[0] == 404
+assert get(app, "/packages/db")[1].includes?("licence is not on the redistribution allowlist")

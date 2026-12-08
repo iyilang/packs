@@ -8,7 +8,7 @@ import std/text
 # The manifest is produced at image build time. Request paths are never used
 # as filesystem paths until both the package and version are in the manifest.
 pub def docs_dir : String
-  ENV["DOCS_DIR"]? || "./data/docs"
+  ENV["PACKS_DOCS_DIR"]? || "./data/docs"
 end
 
 pub def docs_packages : Array(String)

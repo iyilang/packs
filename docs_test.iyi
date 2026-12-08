@@ -1,83 +1,420 @@
 module docs_test
 
-import std/dir::{Dir}
-import std/env::{ENV}
 import std/file::{File}
-import std/html::{HTML}
-import std/json::{JSON, Any}
-import std/regex
-import std/text
-import web/iyi_web/router::{RouteHandler}
-import web/iyi_web/harness::*
-import src/storage::{open_database}
-import src/site::{site_routes}
-import src/docs::{module_content, doc_module}
+import std/json::{JSON}
+import src/docs_renderer::{DocsRenderer}
+import src/imports::{package_alias, get_line, import_path}
 
-ENV["DOCS_DIR"] = "testdata/docs"
-Dir.mkdir_p(".cache")
-path = ".cache/docs_test.db"
-File.delete(path) if File.exists?(path)
-db = open_database("sqlite3:./" + path + "?foreign_keys=on").or_panic
-db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT").or_panic
-app = RouteHandler.new(site_routes(db))
+bundle = JSON.parse(File.read("spec/fixtures/docs/bundle.json"))
+renderer = DocsRenderer.new(bundle["catalog"], bundle["exports"])
 
-def get(app : RouteHandler, path : String) : {Int32, String}
-  response = dispatch(app, "GET", path).response
-  {response.status_code, response.body}
-end
+home = renderer.page("/")
+assert home.status == 200
+assert home.body.includes?("github.com/iyilang/miyrate")
+assert home.body.includes?("std/json")
 
-def text_content(html : String) : String
-  HTML.unescape(html.gsub(/<[^>]*>/, " ")).split.join(" ")
-end
-def signatures(node : Any, found : Array(String)) : Nil
-  if object = node.as_h?
-    visibility = node["visibility"]?
-    rendered = node["rendered"]?
-    if rendered && (!visibility || visibility.as_s? != "private")
-      found << rendered.as_s
-    end
-    object.each { |key, value| signatures(value, found) unless key == "rendered" }
-  elsif array = node.as_a?
-    array.each { |item| signatures(item, found) }
-  end
-end
+package = renderer.page("/github.com/iyilang/miyrate@v0.2.0")
+assert package.status == 200
+assert package.body.includes?("miyrate/core")
+assert package.body.includes?("iyi get github.com/iyilang/miyrate@v0.2.0 --as miyrate")
 
-base = "/github.com/iyilang/db"
-source = File.read("testdata/docs/github.com/iyilang/db/@v/v0.6.0.json")
-document = JSON.parse(source)
-mod = doc_module(document, "db") || document["modules"][0]
-assert mod["module"].as_s == "db"
-required = [] of String
-signatures(mod["api"], required)
-status, page = get(app, base + "@v0.6.0/db")
-assert status == 200
-text = text_content(page)
-assert !required.empty?
-required.each { |signature| assert text.includes?(signature.split.join(" ")) }
-assert get(app, base + "@v0.6.0/-/exports.json") == {200, source}
-assert page.includes?("<link rel=\"canonical\" href=\"https://packs.iyi.dev/github.com/iyilang/db/db\">")
-assert page.includes?("property=\"og:title\"")
-assert page.includes?("\"@type\":\"APIReference\"")
-assert !page.includes?("noindex, follow")
-status, old = get(app, base + "@v0.5.0/db")
-assert status == 200 && old.includes?("noindex, follow")
-assert old.includes?("<link rel=\"canonical\" href=\"https://packs.iyi.dev/github.com/iyilang/db@v0.5.0/db\">")
-status, failed = get(app, base + "@v0.4.0")
-assert status == 404 && failed.includes?("Documentation generation failed.")
-[base + "@v1.2.3", base + "@v0.6.0/unknown", base + "@v0.6.0/../db", base + "@v0.6.0/%2e%2e/db", base + "@v0.6.0-beta", "/github.com/other/db"].each do |invalid|
-  assert get(app, invalid)[0] == 404
+module_page = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core")
+assert module_page.status == 200
+assert module_page.body.includes?("Direction")
+assert module_page.body.includes?("import miyrate/miyrate/core")
+
+type_page = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/Direction")
+assert type_page.status == 200
+assert type_page.body.includes?("Forward")
+assert type_page.body.includes?("Backwards")
+
+markdown = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/Direction/-/index.md")
+assert markdown.content_type.starts_with?("text/markdown")
+assert markdown.body.includes?("# Direction")
+assert markdown.body.includes?("Forward")
+
+json = renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/Direction/-/exports.json")
+assert json.content_type.starts_with?("application/json")
+assert JSON.parse(json.body)["package"].as_s == "github.com/iyilang/miyrate"
+
+standard = renderer.page("/std/json/Any")
+assert standard.status == 200
+assert standard.body.includes?("import std/json::{Any}")
+assert standard.body.includes?("as_bool")
+assert standard.body.includes?("https://github.com/iyilang/iyi/blob/v0.22.0/src/std/json.iyi")
+search = renderer.page("/search", "Direction")
+assert search.body.includes?("/github.com/iyilang/miyrate/miyrate/core/Direction")
+assert search.body.includes?("Direction")
+assert search.body.includes?("/search/-/index.md?q=Direction")
+assert renderer.page("/search/-/index.md", "Direction").body.includes?("miyrate/core/Direction")
+
+
+failed = renderer.page("/github.com/iyilang/miyrate@v0.1.0")
+assert failed.body.includes?("Documentation could not be built")
+assert failed.body.includes?("uninitialized Pool")
+failed_json = renderer.page("/github.com/iyilang/miyrate@v0.1.0/-/exports.json")
+assert failed_json.status == 404
+assert JSON.parse(failed_json.body)["error"].as_s == "Documentation could not be built"
+assert renderer.page("/github.com/iyilang/miyrate@v0.2.0/miyrate/core/NoSuchType").status == 404
+assert renderer.page("/github.com/iyilang/miyrate@v123.0.0").status == 404
+renamed_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},{"module":"github.com/example/no-release","versions":[]},{"module":"github.com/example/queued","versions":[{"tag":"v1.0.0","docs":{"status":"queued"}}]}],"std":{"modules":[],"exports":{}}}))
+renamed_exports = JSON.parse(%({"x":{"package":"github.com/example/old.name","modules":[{"module":"old.name","types":[],"functions":[]}]}}))
+renamed = DocsRenderer.new(renamed_catalog, renamed_exports)
+
+# Import names come from the manifest, while source provenance comes from the
+# planned repository and checked commit, never the historical manifest name.
+provenance_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/current","repo":"other/wrong","latest":"v1.0.0","versions":[{"tag":"v1.0.0","commit":"abcdef1234567890","docs":{"status":"built","exports":"x"},"install":{"alias":"old_name","get":{"command":"iyi get github.com/example/current@v1.0.0 --as old_name","ok":true}},"imports":[]}]}],"std":{"modules":[],"exports":{}}}))
+provenance_exports = JSON.parse(%({"x":{"package":"github.com/other/old.name","compiler":"0.22.0","modules":[{"module":"old.name","types":[{"name":"Thing","kind":"class","visibility":"pub"}],"functions":[]}]}}))
+provenance = DocsRenderer.new(provenance_catalog, provenance_exports)
+provenance_module = provenance.page("/github.com/example/current@v1.0.0/old.name")
+assert provenance_module.body.includes?("https://github.com/example/current/blob/abcdef1234567890/old.name.iyi")
+assert provenance_module.body.includes?("import old_name")
+provenance_type = provenance.page("/github.com/example/current@v1.0.0/old.name/Thing")
+assert provenance_type.body.includes?("https://github.com/example/current/blob/abcdef1234567890/old.name.iyi")
+assert !provenance_type.body.includes?("https://github.com/other/old.name/blob/")
+assert renamed.page("/github.com/example/current").body.includes?("iyi get github.com/example/old.name@v1.0.0 --as old_name")
+assert renamed.page("/github.com/example/no-release").status == 200
+assert renamed.page("/github.com/example/no-release@v1.0.0").status == 404
+assert renamed.page("/github.com/example/queued").status == 503
+
+hostile_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/x"},{"module":"std/missing"}],"exports":{"std/x":"x"}}}))
+hostile_exports = JSON.parse(%({"x":{"package":"std","modules":[{"module":"std/x","types":[{"name":"X","kind":"class","visibility":"pub","doc":"[click](javascript:alert(1)) <script>alert(1)</script>"},{"name":"Secret","kind":"struct","visibility":"private"}],"functions":[]}]}}))
+hostile = DocsRenderer.new(hostile_catalog, hostile_exports)
+html = hostile.page("/std/x/X").body
+assert !html.includes?("javascript:")
+assert !html.includes?("<script>alert")
+assert hostile.page("/std/missing").status == 503
+assert hostile.page("/std/unknown").status == 404
+assert hostile.page("/std/x/Secret").status == 404
+assert !hostile.page("/std/x").body.includes?(">Secret<")
+assert !hostile.page("/search", "Secret").body.includes?(">Secret<")
+raw_export = File.read("spec/fixtures/docs/std-json.raw.json")
+raw_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/json"}],"exports":{"std/json":"raw"}}}))
+raw_exports = JSON.parse("{\"raw\":" + raw_export + "}")
+raw_renderer = DocsRenderer.new(raw_catalog, raw_exports)
+raw_page = raw_renderer.page("/std/json/Any")
+assert raw_page.status == 200
+assert raw_page.body.includes?("import std/json::{Any}")
+assert raw_page.body.includes?("def as_bool")
+assert raw_renderer.page("/std/json/Lexer").status == 404
+raw_json = raw_renderer.page("/std/json/Any/-/exports.json")
+assert JSON.parse(raw_json.body)["modules"][0]["api"]["types"][0]["name"].as_s == "Any"
+checked_catalog = JSON.parse(%({
+  "modules":[
+    {"module":"github.com/example/demo","latest":"v1.0.0","versions":[
+      {"tag":"v2.0.0-rc.1","docs":{"status":"built","exports":"pre"},"install":{"alias":"demo","get":{"ok":true}},"imports":[{"kind":"module","module":"demo","line":"import demo::{Wrong}","ok":true}]},
+      {"tag":"v1.0.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"demo","get":{"command":"iyi get github.com/example/demo@v1.0.0 --as demo","ok":true}},"imports":[
+        {"kind":"module","module":"demo","line":"import demo::{Thing}","ok":true},
+        {"kind":"module","module":"demo/extra","line":"import demo/demo/extra::{Extra}","ok":true},
+        {"kind":"module","module":"demo/extra","line":"import demo/demo/extra::{Extra}","ok":false,"error":"compiler refused <Extra>"}
+      ]},
+      {"tag":"v0.9.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"demo","get":{"command":"iyi get github.com/example/demo@v0.9.0 --as demo","ok":false,"out":"fetch refused"}}},
+      {"tag":"v0.8.0","docs":{"status":"empty"}},
+      {"tag":"v0.7.0","docs":{"status":"pending"}},
+      {"tag":"v0.6.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"d","get":{"command":"iyi get github.com/example/demo@v0.6.0 --as d","ok":true}},"imports":[{"kind":"module","module":"demo","line":"import d::{Thing}","ok":true}]},
+      {"tag":"v0.5.0","docs":{"status":"built","exports":"stable"},"install":{"alias":"demo","get":{"command":"iyi get github.com/example/demo@v0.5.0 --as demo"}},"imports":[{"kind":"module","module":"demo","line":"import demo::{Thing}"}]}
+    ]},
+    {"module":"github.com/example/explicit","latest":"v0.1.0","versions":[
+      {"tag":"v1.0.0","docs":{"status":"built","exports":"newer"}},
+      {"tag":"v0.1.0","docs":{"status":"built","exports":"older"}}
+    ]},
+    {"module":"github.com/example/fallback","versions":[
+      {"tag":"v3.0.0-rc.1","docs":{"status":"built","exports":"fallback-pre"}},
+      {"tag":"v1.1.0","docs":{"status":"built","exports":"fallback-old"}},
+      {"tag":"v1.2.0","docs":{"status":"built","exports":"fallback-stable"}}
+    ]},
+    {"module":"github.com/example/candidate","versions":[
+      {"tag":"v2.0.0-alpha.2","docs":{"status":"built","exports":"candidate-alpha"}},
+      {"tag":"v2.0.0-rc.1","docs":{"status":"built","exports":"candidate-rc"}}
+    ]},
+    {"module":"github.com/example/utility","latest":"v1.0.0","versions":[
+      {"tag":"v1.0.0","docs":{"status":"built","exports":"noroot"}}
+    ]}
+  ],
+  "std":{"modules":[
+    {"module":"std/json","status":"built","exports":"json","imports":[{"kind":"type","module":"std/json","line":"import std/json::{Any}","ok":true}]},
+    {"module":"std/empty","status":"empty","exports":"stale"},
+    {"module":"std/pending","status":"pending"},
+    {"module":"std/failed","status":"failed","reason":"compiler refused module"}
+  ],"exports":{"std/json":"json","std/empty":"stale"}}
+}))
+checked_exports = JSON.parse(%({
+  "stable":{"package":"github.com/example/demo","compiler":"0.22.0","modules":[
+    {"module":"demo/extra","api":{"types":[{"name":"Extra","visibility":"pub"}]}},
+    {"module":"demo","api":{"types":[{"name":"Thing","visibility":"pub"}]}}
+  ]},
+  "pre":{"package":"github.com/example/demo","compiler":"0.22.0","modules":[{"module":"demo","types":[{"name":"Pre","visibility":"pub"}]}]},
+  "newer":{"package":"github.com/example/explicit","modules":[{"module":"explicit","types":[{"name":"Newer","visibility":"pub"}]}]},
+  "older":{"package":"github.com/example/explicit","modules":[{"module":"explicit","types":[{"name":"Older","visibility":"pub"}]}]},
+  "fallback-pre":{"package":"github.com/example/fallback","modules":[{"module":"fallback","types":[{"name":"Newer","visibility":"pub"}]}]},
+  "fallback-old":{"package":"github.com/example/fallback","modules":[{"module":"fallback","types":[{"name":"Older","visibility":"pub"}]}]},
+  "fallback-stable":{"package":"github.com/example/fallback","modules":[{"module":"fallback","types":[{"name":"Thing","visibility":"pub"}]}]},
+  "candidate-alpha":{"package":"github.com/example/candidate","modules":[{"module":"candidate","types":[{"name":"Alpha","visibility":"pub"}]}]},
+  "candidate-rc":{"package":"github.com/example/candidate","modules":[{"module":"candidate","types":[{"name":"Candidate","visibility":"pub"}]}]},
+  "noroot":{"package":"github.com/example/utility","modules":[{"module":"utility/tree","types":[{"name":"Tree","visibility":"pub"}]}]},
+  "json":{"package":"std","compiler":"0.22.0","modules":[{"module":"json","api":{"types":[{"name":"Any","visibility":"pub"}]}},{"module":"empty","types":[{"name":"Stale","visibility":"pub"}]}]},
+  "stale":{"package":"std","modules":[{"module":"empty","types":[{"name":"Stale","visibility":"pub"}]}]}
+}))
+checked = DocsRenderer.new(checked_catalog, checked_exports)
+latest = checked.page("/github.com/example/demo")
+assert latest.body.includes?("github.com/example/demo@v1.0.0")
+assert latest.body.includes?("Add it to iyi.mod: Check passed")
+assert latest.body.includes?("Import: Check passed")
+assert latest.body.includes?("import demo::{Thing}")
+assert !latest.body.includes?("import demo/demo/extra::{Extra}")
+assert checked.page("/github.com/example/demo/demo/Thing").body.includes?("Import: Check passed")
+failed_import = checked.page("/github.com/example/demo/demo/extra")
+assert failed_import.body.includes?("Import: Check failed")
+assert failed_import.body.includes?("compiler refused &lt;Extra&gt;")
+assert checked.page("/github.com/example/demo/demo/extra/-/index.md").body.includes?("Import (Check failed)")
+failed_get = checked.page("/github.com/example/demo@v0.9.0")
+assert failed_get.body.includes?("Add it to iyi.mod: Check failed")
+assert failed_get.body.includes?("fetch refused")
+unchecked = checked.page("/github.com/example/demo@v2.0.0-rc.1")
+assert unchecked.body.includes?("Add it to iyi.mod: Not checked")
+assert unchecked.body.includes?("Import: Not checked")
+assert !unchecked.body.includes?("Check passed")
+assert checked.page("/github.com/example/demo@v2.0.0-rc.1/-/index.md").body.includes?("Import (Not checked)")
+alias_page = checked.page("/github.com/example/demo@v0.6.0")
+assert alias_page.body.includes?("iyi get github.com/example/demo@v0.6.0 --as d")
+assert alias_page.body.includes?("import d::{Thing}")
+assert alias_page.body.includes?("Import: Check passed")
+missing_result = checked.page("/github.com/example/demo@v0.5.0")
+assert missing_result.body.includes?("Add it to iyi.mod: Not checked")
+assert missing_result.body.includes?("Import: Not checked")
+assert checked.page("/github.com/example/explicit").body.includes?("Older")
+assert !checked.page("/github.com/example/explicit").body.includes?("Newer")
+assert checked.page("/github.com/example/fallback").body.includes?("Thing")
+assert !checked.page("/github.com/example/fallback").body.includes?("Newer")
+assert checked.page("/github.com/example/candidate").body.includes?("Candidate")
+assert !checked.page("/github.com/example/candidate").body.includes?("Alpha")
+assert checked.page("/search", "Thing").body.includes?("/github.com/example/demo/demo/Thing")
+assert !checked.page("/search", "Pre").body.includes?("/github.com/example/demo/demo/Pre")
+assert checked.page("/github.com/example/demo@v0.8.0").body.includes?("No documentation in this version")
+assert !checked.page("/github.com/example/demo@v0.8.0").body.includes?("import ")
+assert checked.page("/github.com/example/demo@v0.7.0").status == 503
+assert checked.page("/github.com/example/demo@v0.7.0").body.includes?("Documentation is pending")
+assert checked.page("/std/json/Any").body.includes?("Import: Check passed")
+empty_std = checked.page("/std/empty")
+assert empty_std.status == 200
+assert empty_std.body.includes?("No documentation in this module")
+assert !empty_std.body.includes?("import ")
+assert !checked.page("/search", "Stale").body.includes?("std/empty/Stale")
+assert checked.page("/std/pending").status == 503
+assert checked.page("/std/failed").body.includes?("compiler refused module")
+no_root = checked.page("/github.com/example/utility")
+assert no_root.body.includes?("Example import: Not checked")
+assert no_root.body.includes?("import utility/utility/tree::{Tree}")
+assert !no_root.body.includes?("import utility::{Tree}")
+assert checked.page("/github.com/example/utility/-/index.md").body.includes?("Example import (Not checked)")
+numbered_package = "github.com/example/3d"
+assert package_alias(numbered_package) == "pkg3d"
+assert package_alias(numbered_package + "/v2") == "pkg3d"
+assert package_alias("github.com/example/foo--bar") == "foo_bar"
+assert package_alias("github.com/example/_3d_") == "pkg3d"
+assert package_alias("github.com/example/foo-2") == "foo2"
+assert package_alias("github.com/example/---") == "pkg"
+assert get_line(numbered_package, "v1.0.0") == "iyi get github.com/example/3d@v1.0.0 --as pkg3d"
+assert import_path(numbered_package, "scene") == "pkg3d/scene"
+numbered_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/3d","latest":"v1.0.0","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]}],"std":{"modules":[],"exports":{}}}))
+numbered_exports = JSON.parse(%({"x":{"package":"github.com/example/3d","modules":[{"module":"scene","types":[{"name":"Scene","visibility":"pub"}]}]}}))
+numbered_page = DocsRenderer.new(numbered_catalog, numbered_exports).page("/github.com/example/3d")
+assert numbered_page.body.includes?("iyi get github.com/example/3d@v1.0.0 --as pkg3d")
+assert numbered_page.body.includes?("import pkg3d/scene::{Scene}")
+assert numbered_page.body.includes?("Example import: Not checked")
+shared_std_catalog = JSON.parse(%({
+  "modules":[],
+  "std":{"modules":[
+    {"module":"std/json","status":"built","exports":"shared"},
+    {"module":"std/math","status":"built","exports":"shared"},
+    {"module":"std/empty","status":"empty","exports":"shared"}
+  ],"exports":{"std/json":"shared","std/math":"shared","std/empty":"shared"}}
+}))
+shared_std_exports = JSON.parse(%({"shared":{"package":"std","compiler":"0.22.0","modules":[
+  {"module":"json","types":[{"name":"JsonMarker","visibility":"pub"}]},
+  {"module":"math","types":[{"name":"MathMarker","visibility":"pub"}]},
+  {"module":"empty","types":[{"name":"EmptyMarker","visibility":"pub"}]},
+  {"module":"json/rogue","types":[{"name":"RogueMarker","visibility":"pub"}]}
+]}}))
+shared_std = DocsRenderer.new(shared_std_catalog, shared_std_exports)
+json_std_page = shared_std.page("/std/json")
+assert json_std_page.body.includes?("JsonMarker")
+assert !json_std_page.body.includes?("std/math")
+assert !json_std_page.body.includes?("MathMarker")
+assert !json_std_page.body.includes?("RogueMarker")
+math_std_page = shared_std.page("/std/math")
+assert math_std_page.body.includes?("MathMarker")
+assert !math_std_page.body.includes?("std/json")
+assert !math_std_page.body.includes?("JsonMarker")
+shared_search = shared_std.page("/search", "Marker").body
+assert shared_search.split("/std/json/JsonMarker").size == 2
+assert shared_search.split("/std/math/MathMarker").size == 2
+assert !shared_search.includes?("EmptyMarker")
+assert !shared_search.includes?("RogueMarker")
+assert shared_std.page("/std/json/rogue/RogueMarker").status == 404
+shared_json = shared_std.page("/std/json/-/exports.json")
+assert JSON.parse(shared_json.body)["modules"].as_a.size == 4
+
+# The standard library index follows the catalog's groups. Group text and
+# summaries come from the catalog, so every piece of it is escaped: titles and
+# descriptions as plain text, slugs only as an anchor made of safe characters,
+# summaries through the inline Markdown renderer.
+grouped_catalog = JSON.parse(%({
+  "compiler":{"version":"0.22.0"},
+  "modules":[],
+  "std":{"compiler":"0.22.0","modules":[
+    {"module":"std/json","status":"built","exports":"g","summary":"JSON values as `Any`."},
+    {"module":"std/math","status":"built","exports":"g","summary":""},
+    {"module":"std/regex","status":"empty","summary":"Regular expressions."},
+    {"module":"std/orphan","status":"empty","summary":"Not grouped."},
+    {"module":"std/hostile","status":"empty","summary":"[click](javascript:alert(1)) <script>alert(1)</script> `<b>code</b>`"}
+  ],"exports":{"std/json":"g","std/math":"g"},
+  "categories":[
+    {"slug":"data","title":"Data formats","description":"Values read and written.","modules":["std/json","std/missing"]},
+    {"slug":"x\\" onmouseover=\\"alert(1)","title":"<script>alert(1)</script> & co","description":"\\"><img src=x onerror=alert(1)>","modules":["std/math","std/hostile","std/json"]},
+    {"slug":"text","title":"Text","description":"","modules":["std/regex"]},
+    {"slug":"taken","title":"Nothing left","description":"Every module here sits in an earlier group.","modules":["std/json"]}
+  ],
+  "summaries":{"std/math":"`Math`: the functions.","std/json":"Curated, never shown."}
+}}))
+grouped = DocsRenderer.new(grouped_catalog, JSON.parse(%({"g":{"package":"std","compiler":"0.22.0","modules":[{"module":"json","types":[]},{"module":"math","types":[]}]}})))
+std_index = grouped.page("/std").body
+["json", "math", "regex", "orphan", "hostile"].each { |name| assert std_index.split("href=\"/std/#{name}\"").size == 2 }
+assert std_index.includes?("The 5 modules that ship with iyi 0.22.0, in 4 groups.")
+assert std_index.split("<span class=\"std-group-name\">Text</span>")[0].includes?("<span class=\"std-group-name\">&lt;script&gt;alert(1)&lt;/script&gt; &amp; co</span>")
+assert std_index.split("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co")[0].includes?("Data formats")
+assert std_index.includes?("&quot;&gt;&lt;img src=x onerror=alert(1)&gt;")
+assert std_index.includes?("id=\"std-section-2-group\"")
+assert std_index.includes?("Other modules")
+assert !std_index.includes?("std/missing")
+assert !std_index.includes?("Nothing left")
+assert !std_index.includes?("onmouseover")
+assert !std_index.includes?("javascript:")
+assert !std_index.includes?("<script>alert")
+assert !std_index.includes?("<img src=x")
+assert std_index.includes?("<code>&lt;b&gt;code&lt;/b&gt;</code>")
+assert std_index.includes?("JSON values as <code>Any</code>.")
+assert std_index.includes?("<code>Math</code>: the functions.")
+assert !std_index.includes?("Curated, never shown.")
+assert std_index.includes?("href=\"/std\" aria-current=\"page\"")
+assert grouped.page("/std/-/index.md").body.includes?("## Data formats\n\nValues read and written.\n\n- [std/json](/std/json): JSON values as `Any`.\n")
+assert JSON.parse(grouped.page("/std/-/exports.json").body)["std"]["categories"].as_a.size == 4
+
+# Browse and home list the same groups, and never an empty section: no
+# community packages is an explicit state, not a bare heading.
+browse = grouped.page("/browse").body
+assert browse.split("href=\"/std/json\"").size == 2
+assert !browse.includes?(">Modules</h2>")
+assert browse.includes?(">Packages</h2>")
+assert browse.includes?("No community packages are documented here yet.")
+assert browse.includes?("href=\"/browse\" aria-current=\"page\"")
+grouped_home = grouped.page("/").body
+assert grouped_home.includes?("Community packages are not published here yet.")
+assert !grouped_home.includes?(">Packages</h2>")
+assert grouped_home.includes?("href=\"/std/regex\"")
+assert grouped.page("/browse/-/index.md").body.includes?("## Packages\n\nNo community packages are documented here yet.")
+
+# /packages answers whether or not packages exist, and the navigation leads to it.
+no_packages = grouped.page("/packages")
+assert no_packages.status == 200
+assert no_packages.body.includes?("No community packages are documented here yet.")
+assert no_packages.body.includes?("href=\"/std\">Browse the standard library</a>")
+assert no_packages.body.includes?("https://github.com/iyilang/packs#importing-the-modules-on-github")
+assert no_packages.body.includes?("<a class=\"nav-link\" href=\"/packages\" aria-current=\"page\">Packages</a>")
+assert !no_packages.body.includes?("https://packs.iyi.dev/\" data-astro-cid-ybatimd6>Packages")
+assert JSON.parse(grouped.page("/packages/-/exports.json").body)["modules"].as_a.empty?
+assert grouped.page("/packages/-/index.md").body.starts_with?("# Packages\n\nNo community packages are documented here yet.")
+assert grouped.page("/packages/anything").status == 404
+
+# Search shows only the kinds that matched, an explicit state when nothing
+# did, and finds a module by its curated summary.
+nothing = grouped.page("/search", "zzzz").body
+assert nothing.includes?("Nothing matches “zzzz”.")
+assert !nothing.includes?("docs-section-heading")
+by_summary = grouped.page("/search", "the functions").body
+assert by_summary.includes?("href=\"/std/math\"")
+assert by_summary.includes?("&lt;script&gt;alert(1)&lt;/script&gt; &amp; co")
+hostile_search = grouped.page("/search", "<script>").body
+assert hostile_search.includes?("href=\"/std/hostile\"")
+assert hostile_search.includes?("1 result for “&lt;script&gt;”.")
+assert !hostile_search.includes?("<script>alert")
+
+listed_catalog = JSON.parse(%({"modules":[
+  {"module":"github.com/b/beta","description":"<img src=x onerror=alert(1)>","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"x"}}]},
+  {"module":"github.com/a/alpha","description":"Alpha.","versions":[]}
+],"std":{"modules":[],"exports":{}}}))
+listed = DocsRenderer.new(listed_catalog, JSON.parse(%({})))
+packages_page = listed.page("/packages").body
+assert packages_page.includes?("2 community packages documented here.")
+assert packages_page.split("github.com/b/beta")[0].includes?("github.com/a/alpha")
+assert packages_page.includes?("No release yet")
+assert packages_page.includes?("<span class=\"badge\">v1.0.0</span>")
+assert packages_page.includes?("Documentation built")
+assert !packages_page.includes?("<img src=x")
+assert JSON.parse(listed.page("/packages/-/exports.json").body)["modules"].as_a.size == 2
+unsafe_package_markdown = listed.page("/packages/-/index.md").body
+assert !unsafe_package_markdown.includes?("<img src=x")
+assert unsafe_package_markdown.includes?("&lt;img src=x onerror=alert(1)&gt;")
+listed_home = listed.page("/").body
+assert listed_home.includes?(">Packages</h2>")
+assert listed_home.includes?("No standard library modules are documented in this build.")
+assert listed.page("/browse").body.includes?("2 community packages documented here.")
+# Markdown is a text response, not a way for catalog text or request paths to
+# introduce blocks or markup. Summary links have the same policy as HTML.
+adversarial_catalog = JSON.parse(%({"compiler":{"version":"0.22.0\\n\\n# version"},"modules":[{"module":"github.com/a/package","description":"Press <kbd>Enter</kbd>\\n\\n# injected","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"evil"}}]}],"std":{"modules":[
+  {"module":"std/a","status":"empty","summary":"Read [guide](https://example.org/guide_(appendix)/start), **bold**, [bad](javascript:alert(1)), [relative](../local), <kbd>Enter</kbd> and `code`."},
+  {"module":"std/b","status":"empty","summary":"Second."},
+  {"module":"std/c","status":"empty","summary":"Third."},
+  {"module":"std/d","status":"empty","summary":"Unlisted."}
+],"exports":{},"categories":[
+  {"slug":"formats","title":"Formats\\n\\n# forged","description":"Description\\n\\n# forged <kbd>Enter</kbd>","modules":["std/a"]},
+  {"slug":"formats-title","title":"Formats title","description":"Second.","modules":["std/b"]},
+  {"slug":"other","title":"Other","description":"Third.","modules":["std/c"]}
+]}}))
+adversarial = DocsRenderer.new(adversarial_catalog, JSON.parse(%({"evil":{"package":"github.com/a/package","modules":[{"module":"package"}]}})))
+adversarial_html = adversarial.page("/std").body
+adversarial_md = adversarial.page("/std/-/index.md").body
+adversarial_search = adversarial.page("/search/-/index.md", "std/a").body
+adversarial_packages = adversarial.page("/packages/-/index.md").body
+adversarial_detail = adversarial.page("/github.com/a/package/-/index.md")
+adversarial_query = adversarial.page("/search/-/index.md", "needle\n\n# forged").body
+adversarial_404 = adversarial.page("/std/not-found\n\n# forged/-/index.md")
+ids = {} of String => Bool
+adversarial_html.split("id=\"").each_with_index do |fragment, index|
+  next if index == 0
+  id = fragment.split("\"", 2)[0]
+  assert !ids.has_key?(id)
+  ids[id] = true
 end
-overview = get(app, base)[1]
-assert overview.includes?("<ul class=\"docs-module-list\">")
-assert !overview.includes?("package-icon")
-sitemap = get(app, "/sitemap.xml")[1]
-assert sitemap.includes?("https://packs.iyi.dev/github.com/iyilang/db/db")
-assert !sitemap.includes?("github.com/iyilang/db@v0.5.0")
-assert get(app, base)[0] == 200
-attack = JSON.parse("{\"module\":\"evil\",\"api\":{\"types\":[],\"impls\":[],\"functions\":[{\"name\":\"f\",\"rendered\":\"def f\",\"doc\":\"A <script>alert(1)</script> comment\"}]}}")
-rendered = module_content(attack, "github.com/iyilang/db")
-assert rendered.includes?("&lt;script&gt;") && !rendered.includes?("<script>")
-db.exec("UPDATE packages SET license = ? WHERE slug = ?", "NOASSERTION", "db").or_panic
-assert get(app, base)[0] == 404
-assert get(app, "/packages/db")[1].includes?("licence is not on the redistribution allowlist")
+assert adversarial_html.includes?("href=\"https://example.org/guide_(appendix)/start\"")
+assert adversarial_html.split("id=\"std-section-1-formats\"").size == 2
+assert adversarial_html.split("id=\"std-heading-1-formats\"").size == 2
+assert adversarial_html.split("id=\"std-section-2-formats-title\"").size == 2
+assert adversarial_html.split("id=\"std-section-3-other\"").size == 2
+assert adversarial_html.split("id=\"std-section-4-other\"").size == 2
+assert adversarial_html.includes?("href=\"#std-section-2-formats-title\"")
+assert adversarial_md.includes?("## Formats \\# forged")
+assert adversarial_md.includes?("0.22.0 \\# version")
+assert adversarial_md.includes?("Description \\# forged &lt;kbd&gt;Enter&lt;/kbd&gt;")
+assert adversarial_md.includes?("[guide](<https://example.org/guide_(appendix)/start>)")
+assert adversarial_md.includes?("**bold**")
+assert adversarial_md.includes?("`code`")
+assert !adversarial_md.includes?("javascript:")
+assert !adversarial_md.includes?("](../local)")
+assert !adversarial_md.includes?("<kbd>")
+assert adversarial_search.includes?("Formats \\# forged")
+assert adversarial_search.includes?("[guide](<https://example.org/guide_(appendix)/start>)")
+assert adversarial_packages.includes?("Press &lt;kbd&gt;Enter&lt;/kbd&gt; \\# injected")
+assert adversarial_detail.status == 200
+assert adversarial_detail.body.includes?("Press &lt;kbd&gt;Enter&lt;/kbd&gt; \\# injected")
+assert !adversarial_query.includes?("\n\n# forged")
+assert adversarial_query.includes?("needle \\# forged")
+assert adversarial_404.status == 404
+assert !adversarial_404.body.includes?("\n\n# forged")
+assert adversarial_404.body.includes?("not\\-found \\# forged")
+function_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/search","status":"built","exports":"functions"}],"exports":{"std/search":"functions"}}}))
+function_exports = JSON.parse(%({"functions":{"package":"std","modules":[{"module":"search","api":{"functions":[{"name":"find_sample","visibility":"pub"}]}}]}}))
+function_search = DocsRenderer.new(function_catalog, function_exports).page("/search/-/index.md", "find_sample").body
+assert function_search.includes?("](/std/search#functions-0)")
+
+puts "docs renderer: exports, recorded checks, release selection and build states passed"
