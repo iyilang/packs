@@ -1,0 +1,405 @@
+module src/docs_locator
+
+import std/file::{File}
+import std/json::{Any, JSON}
+import std/list::{List}
+import std/regex
+import std/semantic_version::{SemanticVersion}
+import std/text
+import std/uri::{URI}
+import src/docs_store::{DocsSnapshot, DocsStore, DocsStoreError}
+import src/imports::{example_module}
+
+DOCS_LICENSES = List.new(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Zlib", "0BSD", "Unlicense"])
+
+pub struct DocsState
+  getter state : String
+  getter reason : String
+  getter href : String?
+  getter source : String
+  getter modules : Array(String)
+
+  def initialize(@state : String, @reason : String = "", @href : String? = nil, @source : String = "none", @modules : Array(String) = [] of String)
+  end
+end
+
+pub def docs_license_allowed?(license : String) : Bool
+  DOCS_LICENSES.includes?(license)
+end
+
+pub def valid_docs_url(docs_root : String, docs_url : String) : String?
+  return "" if docs_root.empty? && docs_url.empty?
+  uri = URI.parse?(docs_url)
+  return nil unless uri && (uri.scheme == "https" || uri.scheme == "http") && uri.host && !uri.host.to_s.empty? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil? && (uri.path.empty? || uri.path == "/")
+  docs_url.rstrip('/')
+end
+
+pub def valid_local_package?(name : String) : Bool
+  name.matches?(/^github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/v[0-9]+)?$/) && !name.includes?("..")
+end
+
+pub def valid_local_version?(version : String) : Bool
+  version.matches?(/^v[0-9]+\.[0-9]+\.[0-9]+$/)
+end
+
+struct LocalVersionInfo
+  getter tag : String
+  getter has_error : Bool
+  getter has_json : Bool
+  getter error_raw : String
+  getter reason : String
+
+  def initialize(@tag : String, @has_error : Bool, @has_json : Bool, @error_raw : String)
+    @reason = error_raw.strip
+  end
+end
+
+class LocalExportInfo
+  getter example : String
+  getter modules : Array(String)
+
+  def initialize(@example : String, @modules : Array(String))
+  end
+end
+
+struct LocalPackageIndex
+  getter name : String
+  getter versions : List(LocalVersionInfo)
+  getter newest_built_tag : String
+
+  def initialize(@name : String, versions : Array(LocalVersionInfo))
+    built = versions.reversed.find { |v| !v.has_error && v.has_json }
+    @newest_built_tag = built ? built.tag : ""
+    @versions = List.new(versions)
+  end
+
+  def version_names : Array(String)
+    @versions.map(&.tag)
+  end
+
+  def find_version(tag : String) : LocalVersionInfo?
+    @versions.find { |v| v.tag == tag }
+  end
+end
+
+pub struct LocalDocsIndex
+  getter root : String
+  getter entries : List(LocalPackageIndex)
+  getter packages : List(String)
+
+  def initialize(@root : String, packages : Array(String), entries : Array(LocalPackageIndex))
+    @packages = List.new(packages)
+    @entries = List.new(entries)
+  end
+
+  def self.load(root : String) : LocalDocsIndex
+    return LocalDocsIndex.new("", [] of String, [] of LocalPackageIndex) if root.empty?
+    packages_path = root + "/packages.txt"
+    return LocalDocsIndex.new(root, [] of String, [] of LocalPackageIndex) unless File.exists?(packages_path)
+    packages = [] of String
+    entries = [] of LocalPackageIndex
+    seen = {} of String => Bool
+    File.read(packages_path).split('\n').each do |raw|
+      name = raw.strip
+      next unless valid_local_package?(name)
+      next if seen.has_key?(name)
+      seen[name] = true
+      packages << name
+      list_path = root + "/" + name + "/@v/list"
+      versions = [] of LocalVersionInfo
+      if File.exists?(list_path)
+        File.read(list_path).split('\n').each do |line|
+          tag = line.strip
+          next unless valid_local_version?(tag)
+          next if versions.any? { |existing| existing.tag == tag }
+          base = root + "/" + name + "/@v/" + tag
+          error_path = base + ".error.txt"
+          json_path = base + ".json"
+          has_error = File.exists?(error_path)
+          has_json = File.exists?(json_path)
+          error_raw = has_error ? File.read(error_path) : ""
+          versions << LocalVersionInfo.new(tag, has_error, has_json, error_raw)
+        end
+      end
+      entries << LocalPackageIndex.new(name, versions)
+    end
+    LocalDocsIndex.new(root, packages, entries)
+  end
+
+  def find(module_path : String) : LocalPackageIndex?
+    target = module_path.downcase
+    @entries.find { |entry| entry.name.downcase == target }
+  end
+
+  def find_exact(package : String) : LocalPackageIndex?
+    @entries.find { |entry| entry.name == package }
+  end
+end
+
+def field_value(value : Any?, name : String) : Any?
+  value ? value[name]? : nil
+end
+
+def text_field(value : Any?, name : String) : String
+  item = field_value(value, name)
+  item ? (item.as_s? || "") : ""
+end
+
+def entries_field(value : Any?, name : String) : Array(Any)
+  item = field_value(value, name)
+  item ? (item.as_a? || [] of Any) : ([] of Any)
+end
+
+pub class DocsLocator
+  getter store_root : String
+  getter docs_url : String
+
+  def initialize(@store_root : String, docs_url : String, @local : LocalDocsIndex)
+    @docs_url = docs_url.rstrip('/')
+    @metadata_loaded = false
+    @metadata = nil.as(DocsSnapshot?)
+    @metadata_error = nil.as(DocsStoreError?)
+    @verified_records = {} of String => Bool
+    @export_cache = {} of String => LocalExportInfo?
+  end
+
+  def self.new(store_root : String, docs_url : String, local_root : String) : DocsLocator
+    DocsLocator.new(store_root, docs_url, LocalDocsIndex.load(local_root))
+  end
+
+  def local_enabled? : Bool
+    !@local.packages.empty?
+  end
+
+  def local_packages : Array(String)
+    @local.packages.to_a
+  end
+
+  def local_versions(package : String) : Array(String)
+    found = @local.find_exact(package)
+    found ? found.version_names : ([] of String)
+  end
+
+  def local_has_json?(package : String, version : String) : Bool
+    found = @local.find_exact(package)
+    return false unless found
+    ver = found.find_version(version)
+    ver ? ver.has_json : false
+  end
+
+  def local_file(package : String, version : String, suffix : String) : String?
+    return nil unless suffix == ".json" || suffix == ".error.txt"
+    return nil unless valid_local_version?(version)
+    found = @local.find_exact(package)
+    return nil unless found
+    ver = found.find_version(version)
+    return nil unless ver
+    return ver.has_error ? ver.error_raw : nil if suffix == ".error.txt"
+    return nil unless ver.has_json
+    path = @local.root + "/" + found.name + "/@v/" + version + suffix
+    return nil unless File.exists?(path)
+    File.read(path)
+  end
+
+  def local_version(module_path : String, tag : String = "") : DocsState
+    local_pkg = @local.find(module_path)
+    return DocsState.new("none") unless local_pkg
+    versions = local_pkg.versions
+    return DocsState.new("none") if versions.empty?
+    ver = tag.empty? ? versions[versions.size - 1] : local_pkg.find_version(tag)
+    return DocsState.new("none") unless ver
+    return DocsState.new("failed", ver.reason, nil, "local") if ver.has_error
+    if ver.has_json
+      info = local_export_info(local_pkg, ver.tag)
+      return DocsState.new("none") unless info
+      href = local_href(local_pkg.name, ver.tag, local_pkg.newest_built_tag, info.example)
+      return DocsState.new("built", "", href, "local", info.modules)
+    end
+    DocsState.new("none")
+  end
+
+  def store_snapshot_result : DocsSnapshot | DocsStoreError | Nil
+    return nil if @store_root.empty?
+    unless @metadata_loaded
+      @metadata_loaded = true
+      case result = DocsStore.new(@store_root).read_current_metadata
+      in DocsSnapshot then @metadata = result
+      in DocsStoreError then @metadata_error = result
+      end
+    end
+    @metadata_error || @metadata
+  end
+
+  def verify_store_records(record_paths : Array(String)) : Bool
+    meta = store_snapshot_result
+    return false unless meta.is_a?(DocsSnapshot)
+    missing = [] of String
+    record_paths.each do |path|
+      if @verified_records.has_key?(path)
+        return false unless @verified_records[path]
+      else
+        missing << path unless missing.includes?(path)
+      end
+    end
+    return true if missing.empty?
+    result = DocsStore.new(@store_root).read_selected(meta, missing)
+    if result.is_a?(DocsStoreError)
+      @verified_records[missing[0]] = false if missing.size == 1
+      return false
+    end
+    missing.each { |path| @verified_records[path] = true }
+    true
+  end
+
+  def version(module_path : String, tag : String, license : String) : DocsState
+    meta = store_snapshot_result
+    if meta.is_a?(DocsSnapshot)
+      if pkg = find_store_package(meta, module_path)
+        store_module = text_field(pkg, "module")
+        store_latest = text_field(pkg, "latest")
+        target_tag = tag.empty? ? store_latest : tag
+        return DocsState.new("none") if target_tag.empty?
+        ver = entries_field(pkg, "versions").find { |v| text_field(v, "tag") == target_tag }
+        return DocsState.new("none") unless ver
+        docs = field_value(ver, "docs")
+        doc_state = text_field(docs, "status")
+        unless doc_state == "built" || doc_state == "failed" || doc_state == "empty" || doc_state == "pending"
+          return DocsState.new("none")
+        end
+        reason = text_field(docs, "reason")
+        href = store_href(store_module, target_tag, store_latest)
+        mods = doc_state == "built" ? store_modules(ver) : ([] of String)
+        return DocsState.new(doc_state, reason, href, "store", mods)
+      end
+    end
+    return DocsState.new("none") unless docs_license_allowed?(license)
+    local_version(module_path, tag)
+  end
+
+  def package_link(module_path : String, license : String) : {String, String}?
+    meta = store_snapshot_result
+    if meta.is_a?(DocsSnapshot)
+      if pkg = find_store_package(meta, module_path)
+        ver = newest_built_store_version(pkg)
+        return nil unless ver
+        tag = text_field(ver, "tag")
+        href = store_href(text_field(pkg, "module"), tag, text_field(pkg, "latest"))
+        return nil unless href
+        return {href, tag}
+      end
+    end
+    return nil unless docs_license_allowed?(license)
+    local_pkg = @local.find(module_path)
+    return nil unless local_pkg
+    tag = local_pkg.newest_built_tag
+    return nil if tag.empty?
+    info = local_export_info(local_pkg, tag)
+    return nil unless info
+    {local_href(local_pkg.name, tag, local_pkg.newest_built_tag, info.example), tag}
+  end
+
+  def latest_built?(module_path : String, catalog_latest : String, license : String) : Bool
+    version(module_path, catalog_latest, license).state == "built"
+  end
+
+  def store_record(module_path : String, tag : String) : Any?
+    meta = store_snapshot_result
+    return nil unless meta.is_a?(DocsSnapshot)
+    pkg = find_store_package(meta, module_path)
+    return nil unless pkg
+    store_latest = text_field(pkg, "latest")
+    target_tag = tag.empty? ? store_latest : tag
+    return nil if target_tag.empty?
+    ver = entries_field(pkg, "versions").find { |v| text_field(v, "tag") == target_tag }
+    return nil unless ver
+    record_path = text_field(ver, "record")
+    return nil if record_path.empty?
+    return nil unless verify_store_records([record_path])
+    ver
+  end
+
+  private def find_store_package(meta : DocsSnapshot, module_path : String) : Any?
+    target = module_path.downcase
+    entries_field(meta.index, "modules").find { |item| text_field(item, "module").downcase == target }
+  end
+
+  private def store_href(store_module : String, tag : String, store_latest : String) : String?
+    return nil if @docs_url.empty?
+    path = store_module.split('/').map { |part| URI.encode_path_segment(part) }.join('/')
+    if !store_latest.empty? && tag == store_latest
+      @docs_url + "/" + path
+    else
+      @docs_url + "/" + path + "@" + URI.encode_path_segment(tag)
+    end
+  end
+
+  private def newest_built_store_version(pkg : Any) : Any?
+    versions = entries_field(pkg, "versions")
+    latest_tag = text_field(pkg, "latest")
+    unless latest_tag.empty?
+      if latest_ver = versions.find { |v| text_field(v, "tag") == latest_tag }
+        return latest_ver if text_field(field_value(latest_ver, "docs"), "status") == "built"
+      end
+    end
+    best : Any? = nil
+    best_semver = SemanticVersion.new(0, 0, 0)
+    best_stable = false
+    versions.each do |ver|
+      next unless text_field(field_value(ver, "docs"), "status") == "built"
+      tag = text_field(ver, "tag")
+      raw = tag.starts_with?("v") ? tag[1, tag.size - 1] : tag
+      if parsed = SemanticVersion.parse?(raw)
+        stable = parsed.prerelease.empty?
+        if best.nil? || (stable && !best_stable) || (stable == best_stable && parsed > best_semver)
+          best = ver
+          best_semver = parsed
+          best_stable = stable
+        end
+      elsif best.nil?
+        best = ver
+      end
+    end
+    best
+  end
+
+  private def store_modules(ver : Any) : Array(String)
+    imports = entries_field(ver, "imports")
+    mods = [] of String
+    imports.each do |entry|
+      next unless text_field(entry, "kind") == "module"
+      name = text_field(entry, "module")
+      mods << name if !name.empty? && !mods.includes?(name)
+    end
+    if mods.empty?
+      imports.each do |entry|
+        kind = text_field(entry, "kind")
+        next unless kind == "root" || kind == "example"
+        name = text_field(entry, "module")
+        mods << name if !name.empty? && !mods.includes?(name)
+      end
+    end
+    mods
+  end
+
+  private def local_export_info(local_pkg : LocalPackageIndex, tag : String) : LocalExportInfo?
+    key = local_pkg.name + "@" + tag
+    return @export_cache[key] if @export_cache.has_key?(key)
+    path = @local.root + "/" + local_pkg.name + "/@v/" + tag + ".json"
+    info : LocalExportInfo? = nil
+    if File.exists?(path)
+      if document = JSON.parse?(File.read(path))
+        mods = entries_field(document, "modules").map { |mod| text_field(mod, "module") }.reject(&.empty?)
+        ex = example_module(local_pkg.name, document)
+        ex_name = ex ? text_field(ex, "module") : ""
+        info = LocalExportInfo.new(ex_name, mods)
+      end
+    end
+    @export_cache[key] = info
+    info
+  end
+
+  private def local_href(package : String, tag : String, newest_built_tag : String, example : String) : String
+    base = tag == newest_built_tag ? "/" + package : "/" + package + "@" + tag
+    example.empty? ? base : base + "/" + example
+  end
+end

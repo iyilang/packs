@@ -3,7 +3,8 @@ module src/docs_links
 import std/json::{Any}
 import std/text
 import std/uri::{URI}
-import src/docs_store::{DocsStore, DocsStoreError}
+import src/docs_locator::{DocsLocator}
+import src/docs_store::{DocsStoreError}
 
 pub struct DocsLink
   getter tag : String
@@ -48,19 +49,19 @@ def status(value : Any?) : String
   answer == true ? "Check passed" : (answer == false ? "Check failed" : "Not checked")
 end
 
-pub def docs_details(root : String, base : String, repo : String) : DocsDetails?
-  return nil if root.empty?
-  store = DocsStore.new(root)
-  snapshot = store.read_current_metadata
+pub def docs_details(locator : DocsLocator, repo : String) : DocsDetails?
+  return nil if locator.store_root.empty?
+  snapshot = locator.store_snapshot_result
+  return nil unless snapshot
   return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) if snapshot.is_a?(DocsStoreError)
   package = entries(snapshot.index, "modules").find { |item| text(item, "repo").downcase == repo.downcase }
   return DocsDetails.new("Documentation has not been built yet.", [] of DocsLink) unless package
   module_path = text(package, "module")
   versions = entries(package, "versions")
   record_paths = versions.map { |version| text(version, "record") }
-  verified = store.read_selected(snapshot, record_paths)
-  return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) if verified.is_a?(DocsStoreError)
+  return DocsDetails.new("Documentation status is unavailable.", [] of DocsLink) unless locator.verify_store_records(record_paths)
   return DocsDetails.new("No tagged release.", [] of DocsLink) if versions.empty?
+  base = locator.docs_url
   links = versions.map do |version|
     tag = text(version, "tag")
     docs = field(version, "docs")
@@ -81,4 +82,9 @@ pub def docs_details(root : String, base : String, repo : String) : DocsDetails?
   imports = entries(latest, "imports")
   example = imports.find { |entry| text(entry, "kind") == "root" } || imports.find { |entry| text(entry, "kind") == "example" }
   DocsDetails.new("Documentation is available.", links, line, status(get), text(example, "line"), status(example))
+end
+
+pub def docs_details(root : String, base : String, repo : String) : DocsDetails?
+  return nil if root.empty?
+  docs_details(DocsLocator.new(root, base, ""), repo)
 end

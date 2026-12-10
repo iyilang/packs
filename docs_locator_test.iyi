@@ -1,0 +1,225 @@
+module docs_locator_test
+
+import std/digest::{SHA256}
+import std/dir::{Dir}
+import std/file::{File}
+import std/file_utils::{FileUtils}
+import std/json::{Any, JSON}
+import web/iyi_web/router::{RouteHandler}
+import web/iyi_web/harness::*
+import src/docs_locator::{DocsLocator, docs_license_allowed?, valid_docs_url}
+import src/docs_store::{DocsStore}
+import src/storage::{open_database}
+import src/site::{site_routes}
+
+# DOCS_URL validation runs whenever DOCS_DIR or DOCS_URL is non-empty.
+assert valid_docs_url("", "") == ""
+assert valid_docs_url("", "https://docs.iyi.dev/") == "https://docs.iyi.dev"
+assert valid_docs_url("", "http://127.0.0.1:8080") == "http://127.0.0.1:8080"
+assert valid_docs_url("/tmp/store", "").nil?
+assert valid_docs_url("", "https://docs.iyi.dev/std").nil?
+assert valid_docs_url("", "ftp://docs.iyi.dev").nil?
+assert valid_docs_url("", "https://user@docs.iyi.dev").nil?
+assert valid_docs_url("", "https://docs.iyi.dev?q=1").nil?
+assert valid_docs_url("", "https://docs.iyi.dev#frag").nil?
+assert valid_docs_url("", "not a url").nil?
+
+# License allowlist gate.
+assert docs_license_allowed?("MIT")
+assert docs_license_allowed?("Apache-2.0")
+assert docs_license_allowed?("BSD-3-Clause")
+assert !docs_license_allowed?("GPL-3.0")
+assert !docs_license_allowed?("NOASSERTION")
+assert !docs_license_allowed?("")
+
+tmp = File.tempfile("docs-locator-test")
+File.delete(tmp)
+Dir.mkdir(tmp)
+
+local_copy = tmp + "/local"
+FileUtils.cp_r("testdata/docs", local_copy)
+
+# Add an older-built/newest-failed local package and a non-root local package.
+File.write(local_copy + "/packages.txt", "github.com/iyilang/db\ngithub.com/sdogruyol/iyi-web\ngithub.com/example/split\n")
+
+web_dir = local_copy + "/github.com/sdogruyol/iyi-web/@v"
+Dir.mkdir_p(web_dir)
+File.write(web_dir + "/list", "v0.7.0\nv0.8.0\n")
+web_export = %({"package":"github.com/sdogruyol/iyi-web","compiler":"0.22.0","modules":[{"module":"iyi_web/dsl","api":{"types":[],"functions":[],"impls":[]}}]})
+File.write(web_dir + "/v0.7.0.json", web_export)
+File.write(web_dir + "/v0.8.0.json", web_export)
+
+split_dir = local_copy + "/github.com/example/split/@v"
+Dir.mkdir_p(split_dir)
+File.write(split_dir + "/list", "v0.1.0\nv0.2.0\n")
+File.write(split_dir + "/v0.1.0.json", %({"package":"github.com/example/split","compiler":"0.22.0","modules":[{"module":"split","api":{"types":[],"functions":[],"impls":[]}}]}))
+File.write(split_dir + "/v0.2.0.error.txt", "Split latest failed.\n")
+
+# Corrupting an unrequested export does not stop construction or latest_built? for another version.
+corrupt_local = tmp + "/corrupt-local"
+FileUtils.cp_r("testdata/docs", corrupt_local)
+File.write(corrupt_local + "/github.com/iyilang/db/@v/v0.5.0.json", "not json")
+corrupt_locator = DocsLocator.new("", "", corrupt_local)
+assert corrupt_locator.latest_built?("github.com/iyilang/db", "v0.6.0", "MIT")
+assert corrupt_locator.version("github.com/iyilang/db", "v0.5.0", "MIT").state == "none"
+
+local_only = DocsLocator.new("", "", local_copy)
+
+# Link rules and failed-build reason for local exports.
+db_latest = local_only.version("github.com/iyilang/db", "", "MIT")
+assert db_latest.state == "built" && db_latest.source == "local"
+assert db_latest.href == "/github.com/iyilang/db/db"
+assert db_latest.modules.includes?("db") && db_latest.modules.includes?("db/core")
+
+db_case = local_only.version("github.com/IyiLang/DB", "v0.6.0", "MIT")
+assert db_case.state == "built" && db_case.href == "/github.com/iyilang/db/db"
+
+db_older = local_only.version("github.com/iyilang/db", "v0.5.0", "MIT")
+assert db_older.state == "built" && db_older.source == "local"
+assert db_older.href == "/github.com/iyilang/db@v0.5.0/db"
+
+db_failed = local_only.version("github.com/iyilang/db", "v0.4.0", "MIT")
+assert db_failed.state == "failed" && db_failed.source == "local"
+assert db_failed.reason == "Documentation generation failed."
+assert db_failed.href.nil? && db_failed.modules.empty?
+
+assert local_only.package_link("github.com/iyilang/db", "MIT") == {"/github.com/iyilang/db/db", "v0.6.0"}
+assert local_only.latest_built?("github.com/iyilang/db", "v0.6.0", "MIT")
+assert !local_only.latest_built?("github.com/iyilang/db", "v0.7.0", "MIT")
+assert local_only.latest_built?("github.com/iyilang/db", "", "MIT")
+assert !local_only.latest_built?("github.com/domify/slang", "v1.0.0", "MIT")
+assert !local_only.latest_built?("github.com/iyilang/guides", "", "Apache-2.0")
+
+# Non-root example_module selection.
+assert local_only.package_link("github.com/sdogruyol/iyi-web", "MIT") == {"/github.com/sdogruyol/iyi-web/iyi_web/dsl", "v0.8.0"}
+assert local_only.version("github.com/sdogruyol/iyi-web", "v0.7.0", "MIT").href == "/github.com/sdogruyol/iyi-web@v0.7.0/iyi_web/dsl"
+
+# Newest local failed, older local built.
+assert local_only.version("github.com/example/split", "", "MIT").state == "failed"
+assert local_only.version("github.com/example/split", "", "MIT").reason == "Split latest failed."
+assert local_only.package_link("github.com/example/split", "MIT") == {"/github.com/example/split/split", "v0.1.0"}
+assert !local_only.latest_built?("github.com/example/split", "v0.2.0", "MIT")
+
+# License gate refuses local exports when license is not allowlisted.
+blocked = local_only.version("github.com/iyilang/db", "v0.6.0", "NOASSERTION")
+assert blocked.state == "none" && blocked.source == "none" && blocked.href.nil? && blocked.modules.empty?
+assert local_only.package_link("github.com/iyilang/db", "GPL-3.0").nil?
+assert !local_only.latest_built?("github.com/iyilang/db", "v0.6.0", "")
+
+# Statuses and site routes still answer after renaming @v/list once built.
+db_path = tmp + "/catalog.db"
+db = open_database("sqlite3:" + db_path + "?foreign_keys=on").or_panic
+db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT", "v0.6.0").or_panic
+app = RouteHandler.new(site_routes(db, "", "", local_copy))
+cached_locator = DocsLocator.new("", "", local_copy)
+
+File.rename(local_copy + "/github.com/iyilang/db/@v/list", local_copy + "/github.com/iyilang/db/@v/list.renamed")
+assert cached_locator.version("github.com/iyilang/db", "v0.4.0", "MIT").state == "failed"
+assert cached_locator.version("github.com/iyilang/db", "v0.4.0", "MIT").reason == "Documentation generation failed."
+assert cached_locator.version("github.com/iyilang/db", "v0.5.0", "MIT").href == "/github.com/iyilang/db@v0.5.0/db"
+assert cached_locator.version("github.com/iyilang/db", "v0.6.0", "MIT").href == "/github.com/iyilang/db/db"
+assert cached_locator.package_link("github.com/iyilang/db", "MIT") == {"/github.com/iyilang/db/db", "v0.6.0"}
+assert cached_locator.latest_built?("github.com/iyilang/db", "v0.6.0", "MIT")
+
+detail_resp = dispatch(app, "GET", "/packages/db").response
+assert detail_resp.status_code == 200 && detail_resp.body.includes?("Read the API docs")
+failed_resp = dispatch(app, "GET", "/github.com/iyilang/db@v0.4.0").response
+assert failed_resp.status_code == 404 && failed_resp.body.includes?("Documentation generation failed.")
+older_resp = dispatch(app, "GET", "/github.com/iyilang/db@v0.5.0/db").response
+assert older_resp.status_code == 200
+sitemap_resp = dispatch(app, "GET", "/sitemap.xml").response
+assert sitemap_resp.status_code == 200 && sitemap_resp.body.includes?("/github.com/iyilang/db/db")
+db.close
+
+# Restore list for the mixed store + local tests.
+File.rename(local_copy + "/github.com/iyilang/db/@v/list.renamed", local_copy + "/github.com/iyilang/db/@v/list")
+
+# Build a store overlapping github.com/iyilang/db (store has v0.6.0 built only, not v0.5.0)
+# plus a package whose latest failed while an older version built, and empty/pending versions.
+store_root = tmp + "/store"
+Dir.mkdir(store_root)
+store = DocsStore.new(store_root)
+
+db_raw = File.read("testdata/docs/github.com/iyilang/db/@v/v0.6.0.json")
+db_export = store.put_export(db_raw).as(String)
+db_rec_path = "builds/github.com/iyilang/db/@v/v0.6.0/0.22.0/aaa111.json"
+db_rec = %({"tag":"v0.6.0","commit":"aaa111","date":"2026-12-01T00:00:00Z","mod":{"module":"github.com/iyilang/db","require":[]},"install":{"alias":"db","get":{"command":"iyi get github.com/iyilang/db@v0.6.0 --as db","ok":true}},"imports":[{"kind":"module","module":"db","line":"import db","ok":true},{"kind":"module","module":"db/core","line":"import db/core","ok":false,"error":"failed check"}],"docs":{"status":"built","exports":"#{db_export}","bytes":#{db_raw.bytesize}},"record":"#{db_rec_path}"})
+assert store.put_record(db_rec_path, db_rec).nil?
+
+broken_raw = %({"package":"github.com/example/broken","compiler":"0.22.0","modules":[{"module":"broken","api":{"types":[],"functions":[]}}]})
+broken_export = store.put_export(broken_raw).as(String)
+broken_old_path = "builds/github.com/example/broken/@v/v1.0.0/0.22.0/bbb111.json"
+broken_old = %({"tag":"v1.0.0","commit":"bbb111","date":"2026-11-01T00:00:00Z","mod":{"module":"github.com/example/broken","require":[]},"install":{"alias":"broken","get":{"command":"iyi get github.com/example/broken@v1.0.0 --as broken","ok":true}},"imports":[{"kind":"module","module":"broken","line":"import broken","ok":true}],"docs":{"status":"built","exports":"#{broken_export}","bytes":#{broken_raw.bytesize}},"record":"#{broken_old_path}"})
+assert store.put_record(broken_old_path, broken_old).nil?
+broken_new_path = "builds/github.com/example/broken/@v/v1.1.0/0.22.0/bbb222.json"
+broken_new = %({"tag":"v1.1.0","commit":"bbb222","date":"2026-12-02T00:00:00Z","mod":{"module":"github.com/example/broken","require":[]},"install":{"alias":"broken","get":{"command":"iyi get github.com/example/broken@v1.1.0 --as broken","ok":false,"out":"refused"}},"imports":[],"docs":{"status":"failed","reason":"Missing dependency"},"record":"#{broken_new_path}"})
+assert store.put_record(broken_new_path, broken_new).nil?
+
+blank_empty_path = "builds/github.com/example/blank/@v/v0.1.0/0.22.0/ccc111.json"
+blank_empty = %({"tag":"v0.1.0","commit":"ccc111","date":null,"mod":{"module":"github.com/example/blank","require":[]},"install":{"alias":"blank","get":{"command":"iyi get github.com/example/blank@v0.1.0 --as blank","ok":true}},"imports":[],"docs":{"status":"empty","reason":"No public symbols"},"record":"#{blank_empty_path}"})
+assert store.put_record(blank_empty_path, blank_empty).nil?
+blank_pending_path = "builds/github.com/example/blank/@v/v0.2.0/0.22.0/ccc222.json"
+blank_pending = %({"tag":"v0.2.0","commit":"ccc222","date":null,"mod":{"module":"github.com/example/blank","require":[]},"install":{"alias":"blank","get":{"command":"iyi get github.com/example/blank@v0.2.0 --as blank","ok":true}},"imports":[],"docs":{"status":"pending"},"record":"#{blank_pending_path}"})
+assert store.put_record(blank_pending_path, blank_pending).nil?
+
+index = %({"schema":1,"generation":"locator1","generated_at":"2026-12-03T00:00:00Z","compiler":{"version":"0.22.0","sha256":"#{SHA256.hexdigest("c")}","target":"darwin-arm64"},"catalog":{"source":"test"},"modules":[{"module":"github.com/iyilang/db","repo":"iyilang/db","name":"db","description":"","latest":"v0.6.0","versions":[#{db_rec}]},{"module":"github.com/example/broken","repo":"example/broken","name":"broken","description":"","latest":"v1.1.0","versions":[#{broken_new},#{broken_old}]},{"module":"github.com/example/blank","repo":"example/blank","name":"blank","description":"","latest":"v0.2.0","versions":[#{blank_pending},#{blank_empty}]}],"std":{"compiler":"0.22.0","modules":[],"exports":{}},"objects":[{"path":"#{db_export}","sha256":"#{SHA256.hexdigest(db_raw)}","bytes":#{db_raw.bytesize}},{"path":"#{db_rec_path}","sha256":"#{SHA256.hexdigest(db_rec)}","bytes":#{db_rec.bytesize}},{"path":"#{broken_export}","sha256":"#{SHA256.hexdigest(broken_raw)}","bytes":#{broken_raw.bytesize}},{"path":"#{broken_old_path}","sha256":"#{SHA256.hexdigest(broken_old)}","bytes":#{broken_old.bytesize}},{"path":"#{broken_new_path}","sha256":"#{SHA256.hexdigest(broken_new)}","bytes":#{broken_new.bytesize}},{"path":"#{blank_empty_path}","sha256":"#{SHA256.hexdigest(blank_empty)}","bytes":#{blank_empty.bytesize}},{"path":"#{blank_pending_path}","sha256":"#{SHA256.hexdigest(blank_pending)}","bytes":#{blank_pending.bytesize}}]})
+assert store.publish(index).nil?
+
+mixed = DocsLocator.new(store_root, "https://docs.iyi.dev/", local_copy)
+
+# Store takes precedence over local, regardless of license, and strips trailing slash on DOCS_URL.
+s_db = mixed.version("github.com/iyilang/db", "v0.6.0", "NOASSERTION")
+assert s_db.state == "built" && s_db.source == "store"
+assert s_db.href == "https://docs.iyi.dev/github.com/iyilang/db"
+assert s_db.modules == ["db", "db/core"]
+assert mixed.package_link("github.com/iyilang/db", "NOASSERTION") == {"https://docs.iyi.dev/github.com/iyilang/db", "v0.6.0"}
+assert mixed.latest_built?("github.com/iyilang/db", "v0.6.0", "NOASSERTION")
+
+# Because store lists github.com/iyilang/db, missing tag v0.5.0 does not fall back to local.
+assert mixed.version("github.com/iyilang/db", "v0.5.0", "MIT").state == "none"
+
+# Module not in store still resolves from local.
+assert mixed.version("github.com/sdogruyol/iyi-web", "v0.8.0", "MIT").source == "local"
+assert mixed.version("github.com/sdogruyol/iyi-web", "v0.8.0", "MIT").href == "/github.com/sdogruyol/iyi-web/iyi_web/dsl"
+
+# Store latest failed + older built links to @tag.
+s_broken_new = mixed.version("github.com/example/broken", "v1.1.0", "")
+assert s_broken_new.state == "failed" && s_broken_new.reason == "Missing dependency" && s_broken_new.source == "store"
+assert s_broken_new.href == "https://docs.iyi.dev/github.com/example/broken"
+s_broken_old = mixed.version("github.com/example/broken", "v1.0.0", "")
+assert s_broken_old.state == "built" && s_broken_old.href == "https://docs.iyi.dev/github.com/example/broken@v1.0.0"
+assert mixed.package_link("github.com/example/broken", "") == {"https://docs.iyi.dev/github.com/example/broken@v1.0.0", "v1.0.0"}
+assert !mixed.latest_built?("github.com/example/broken", "v1.1.0", "")
+
+# Store empty and pending states.
+assert mixed.version("github.com/example/blank", "v0.1.0", "").state == "empty"
+assert mixed.version("github.com/example/blank", "v0.1.0", "").reason == "No public symbols"
+assert mixed.version("github.com/example/blank", "v0.2.0", "").state == "pending"
+assert mixed.package_link("github.com/example/blank", "").nil?
+
+# store_record returns verified install/imports check record, and fails if record is tampered or deleted.
+rec = mixed.store_record("github.com/iyilang/db", "v0.6.0")
+assert !rec.nil?
+assert rec.as(Any)["install"]["get"]["ok"].as_bool? == true
+assert rec.as(Any)["imports"][1]["ok"].as_bool? == false
+assert mixed.store_record("github.com/iyilang/db", "v0.5.0").nil?
+
+# Store metadata is read at most once per locator instance (request).
+saved_current = File.read(store_root + "/current")
+File.delete(store_root + "/current")
+assert mixed.package_link("github.com/iyilang/db", "MIT") == {"https://docs.iyi.dev/github.com/iyilang/db", "v0.6.0"}
+assert mixed.latest_built?("github.com/iyilang/db", "v0.6.0", "MIT")
+
+# A fresh locator sees current missing and falls back to local.
+fresh = DocsLocator.new(store_root, "https://docs.iyi.dev", local_copy)
+assert fresh.version("github.com/iyilang/db", "v0.6.0", "MIT").source == "local"
+File.write(store_root + "/current", saved_current)
+
+# Tampered store record causes store_record to return nil.
+File.write(store_root + "/" + db_rec_path, db_rec.gsub("failed check", "tampered"))
+tampered_loc = DocsLocator.new(store_root, "https://docs.iyi.dev", local_copy)
+assert tampered_loc.store_record("github.com/iyilang/db", "v0.6.0").nil?
+
+FileUtils.rm_rf(tmp)
+puts "docs locator: precedence, license gate, links, failed reasons and caching passed"
