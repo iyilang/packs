@@ -18,13 +18,17 @@ on:
       - src/seo.iyi
       - src/modules.iyi
       - src/views/**
+      - src/**
       - db/migrations/**
       - docs.iyi
       - packs.iyi
+      - update.iyi
+      - migrate.iyi
       - docs_store_test.iyi
       - docs_links_test.iyi
       - site_test.iyi
       - modules_test.iyi
+      - '*_test.iyi'
       - scripts/docs_*
       - scripts/test_docs_*
       - docker/docs-sandbox.Dockerfile
@@ -38,6 +42,8 @@ on:
       - docs_wasm_test.iyi
       - spec/fixtures/docs/**
       - public/docs-assets/**
+      - testdata/**
+      - public/**
       - scripts/check-docs-renderer.sh
       - scripts/run-docs-wasm.cjs
       - iyi.mod
@@ -60,13 +66,17 @@ on:
       - src/seo.iyi
       - src/modules.iyi
       - src/views/**
+      - src/**
       - db/migrations/**
       - docs.iyi
       - packs.iyi
+      - update.iyi
+      - migrate.iyi
       - docs_store_test.iyi
       - docs_links_test.iyi
       - site_test.iyi
       - modules_test.iyi
+      - '*_test.iyi'
       - scripts/docs_*
       - scripts/test_docs_*
       - docker/docs-sandbox.Dockerfile
@@ -80,6 +90,8 @@ on:
       - docs_wasm_test.iyi
       - spec/fixtures/docs/**
       - public/docs-assets/**
+      - testdata/**
+      - public/**
       - scripts/check-docs-renderer.sh
       - scripts/run-docs-wasm.cjs
       - iyi.mod
