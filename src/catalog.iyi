@@ -49,6 +49,7 @@ pub struct Package
   getter topics : String
   # "manifest" means fetched from iyi.mod, not that the command was tested.
   getter module_status : String
+  getter default_branch : String
   derive db_serializable
   derive serializable
 
@@ -64,8 +65,8 @@ pub struct Listing
   end
 end
 
-COLUMNS = "slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
-          "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, module_status"
+pub COLUMNS = "slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
+          "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, module_status, default_branch"
 
 # The catalog contains community modules only.
 DEFAULT_ORDER = "lower(name), slug"

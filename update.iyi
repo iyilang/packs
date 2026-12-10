@@ -1,5 +1,5 @@
-# Finds every iyi module on GitHub and writes it, with its GitHub numbers,
-# into the packages table of the catalog. Candidates come from code search
+# Finds every iyi module on GitHub and writes it, with its GitHub numbers
+# and version history, into the catalog. Candidates come from code search
 # for an iyi.mod at a repository's root (needs GITHUB_TOKEN), repositories
 # with the topic `iyi`, the repositories of the overrides table, and the
 # modules of the last import; each is kept when its iyi.mod names it as
@@ -17,261 +17,16 @@
 #   GITHUB_TOKEN=… iyi run update.iyi
 module update
 
-import std/base64::{Base64}
 import std/env::{ENV}
-import std/json::{JSON, Any}
-import std/process::{Process, ProcessResult}
-import std/text
-import std/time::{Time}
-import db/db/core::{Database, Connection}
+import db/db/core::{Database}
 import db/db/errors::{DBError}
-import db/db/value::{DBValue}
 import miyrate/miyrate/errors::{MiyrateError}
-import src/catalog::{Package}
-import src/modules::{gettable?, module_install, major_version, requirements, latest_version, dependents, module_slug, one_per_repo, moved_slugs}
-import src/github::{rate_limited?, token_refused?}
+import src/catalog_import::{Importer, ImportError, env_url}
 import src/storage::{database_url, open_database}
-
-API = "https://api.github.com/"
-TOKEN = ENV["GITHUB_TOKEN"]? || ""
-# Paths that failed for a reason that may pass: no answer, a 5xx, or the
-# anonymous rate limit after GitHub refused the token.
-FAILED = [] of String
-# The owners whose repositories GitHub refused the token for, said once each.
-REFUSED = [] of String
-# The refused owners whose reads hit the limit without the token, said once each.
-LIMITED = [] of String
-
-# The columns update writes, in the order of the values `row` gives.
-INSERT = "INSERT INTO packages (slug, name, module, repo, category, description, source, homepage, usage, license, distribution, " +
-         "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, readme, readme_base, manifest_module) " +
-         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-         "ON CONFLICT(repo) DO UPDATE SET name=excluded.name, module=excluded.module, repo=excluded.repo, " +
-         "category=excluded.category, description=excluded.description, source=excluded.source, homepage=excluded.homepage, usage=excluded.usage, " +
-         "license=excluded.license, stars=excluded.stars, forks=excluded.forks, issues=excluded.issues, watchers=excluded.watchers, " +
-         "contributors=excluded.contributors, created=excluded.created, pushed=excluded.pushed, version=excluded.version, " +
-         "released=excluded.released, requires=excluded.requires, dependents=excluded.dependents, topics=excluded.topics, " +
-         "readme=excluded.readme, readme_base=excluded.readme_base, manifest_module=excluded.manifest_module"
 
 def stop(message : String) : NoReturn
   STDERR.puts "update: " + message
   exit 1
-end
-
-# The status and body of a GET, sent with *token* unless it is empty. Only
-# the API gets the token: raw.githubusercontent.com serves public files to
-# anyone.
-def get(url : String, token : String = "") : {Int32, String}
-  config = "header = \"User-Agent: iyipacks\"\n"
-  if url.starts_with?(API)
-    config += "header = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\n"
-  end
-  config += "header = \"Authorization: Bearer #{token}\"\n" unless token.empty?
-  result = Process.run("curl", ["-sS", "-L", "--max-time", "30", "-K", "-", "-w", "\n%{http_code}", url], input: config)
-  stop("cannot run curl") unless result.is_a?(ProcessResult)
-  return {0, result.stderr} unless result.exit_code == 0
-  cut = result.stdout.rindex('\n') || 0
-  {result.stdout[cut + 1, result.stdout.size].strip.to_i? || 0, result.stdout[0, cut]}
-end
-
-# The JSON at *path* of the API; nil when it is not there. Stops the run on
-# the rate limit or a token GitHub does not accept, as the data would be
-# incomplete. A token refused for one owner's repositories (an organization's
-# token policy) is left out for them from then on: their data is public.
-def api(path : String) : Any?
-  owner = owner_of(path)
-  refused = REFUSED.includes?(owner)
-  status, body = get(API + path, refused ? "" : TOKEN)
-  if !refused && !TOKEN.empty? && token_refused?(status, body)
-    REFUSED << owner
-    STDERR.puts "update: GitHub refused the token for #{owner}, read without it: #{message_of(body)}"
-    status, body = get(API + path)
-    refused = true
-  end
-  if refused && rate_limited?(status, body)
-    # Without the token GitHub allows 60 requests an hour: keep the last record.
-    unless LIMITED.includes?(owner)
-      LIMITED << owner
-      STDERR.puts "update: the hourly limit for requests without a token is used up; #{owner}'s modules keep their last records"
-    end
-    FAILED << path
-    return nil
-  end
-  if status == 401 || rate_limited?(status, body)
-    stop("GitHub refused #{path} (#{status}): #{message_of(body)}")
-  end
-  FAILED << path if status == 0 || status >= 500
-  return nil unless status == 200
-  JSON.parse(body)
-end
-
-# The owner of a `repos/OWNER/...` path; the path itself for any other.
-def owner_of(path : String) : String
-  path.starts_with?("repos/") ? path.split('/')[1].downcase : path
-end
-
-# The `message` of GitHub's JSON error, or the start of *body*.
-def message_of(body : String) : String
-  parsed = JSON.parse?(body)
-  fields = parsed ? parsed.as_h? : nil
-  message = fields ? fields["message"]? : nil
-  said = message ? message.as_s? : nil
-  said || body[0, 200]
-end
-
-def text(value : Any?) : String
-  return "" unless value
-  value.as_s? || (value.as_i64? || "").to_s
-end
-
-def search_code : Array(String)
-  if TOKEN.empty?
-    STDERR.puts "update: GITHUB_TOKEN is not set; code search is skipped"
-    return [] of String
-  end
-  repos = [] of String
-  (1..10).each do |page|
-    sleep(7000) if page > 1 # code search allows 10 requests a minute
-    found = api("search/code?q=module+filename%3Aiyi.mod+path%3A%2F&per_page=100&page=#{page}")
-    break unless found
-    items = found["items"].as_a
-    items.each { |item| repos << item["repository"]["full_name"].as_s }
-    break if items.size < 100
-  end
-  repos
-end
-
-def search_topic : Array(String)
-  found = api("search/repositories?q=topic%3Aiyi+fork%3Atrue&per_page=100")
-  return [] of String unless found
-  found["items"].as_a.map { |item| item["full_name"].as_s }
-end
-
-# The record of *name*, or nil when it is no iyi module.
-def fetch(name : String) : Hash(String, String)?
-  repo = api("repos/#{name}")
-  return nil unless repo
-  return nil if repo["private"].as_bool
-  full = repo["full_name"].as_s
-  status, manifest = get("https://raw.githubusercontent.com/#{full}/#{repo["default_branch"].as_s}/iyi.mod")
-  FAILED << full if status == 0 || status == 429 || status >= 500
-  install = status == 200 ? module_install(manifest, full) : nil
-  unless install
-    if status == 200 && full.downcase != name.downcase && gettable?(manifest, name)
-      STDERR.puts "update: #{name} is #{full} now, but its iyi.mod still says github.com/#{name}; it is left out until it names the new path"
-    end
-    return nil
-  end
-
-  path, command = install
-  major = major_version(path)
-  record = {} of String => String
-  record["name"] = repo["name"].as_s
-  record["module"] = path
-  record["manifest_module"] = path
-  record["repo"] = full
-  topics = (repo["topics"]? ? repo["topics"].as_a.map(&.as_s) : [] of String)
-  record["topics"] = topics.join(" ")
-  # The legacy column has a category foreign key; the site uses topics.
-  record["category"] = "other"
-  record["description"] = text(repo["description"]?)
-  record["source"] = repo["html_url"].as_s
-  record["homepage"] = text(repo["homepage"]?)
-  record["usage"] = command
-  license = repo["license"]?
-  spdx = license && license.as_h? ? text(license["spdx_id"]?) : ""
-  record["license"] = spdx == "NOASSERTION" ? "" : spdx
-  record["stars"] = text(repo["stargazers_count"]?)
-  record["forks"] = text(repo["forks_count"]?)
-  record["issues"] = text(repo["open_issues_count"]?)
-  record["watchers"] = text(repo["subscribers_count"]?)
-  record["created"] = text(repo["created_at"]?)
-  record["pushed"] = text(repo["pushed_at"]?)
-  record["requires"] = requirements(manifest).join(" ")
-
-  tags = api("repos/#{full}/tags?per_page=100")
-  tag_list = tags ? tags.as_a : [] of Any
-  version = latest_version(tag_list.map { |tag| tag["name"].as_s }, major)
-  record["version"] = version || ""
-  record["released"] = ""
-  if version
-    tag = tag_list.find { |t| t["name"].as_s == version }
-    commit = tag ? api("repos/#{full}/commits/#{tag["commit"]["sha"].as_s}") : nil
-    record["released"] = text(commit["commit"]["committer"]["date"]?) if commit
-  end
-  contributors = api("repos/#{full}/contributors?per_page=100&anon=1")
-  count = contributors ? contributors.as_a.size : 0
-  record["contributors"] = count >= 100 ? "100+" : count.to_s
-  readme = api("repos/#{full}/readme")
-  record["readme"] = readme ? readme_text(readme) : ""
-  record["readme_base"] = readme ? readme_base(full, repo["default_branch"].as_s, text(readme["path"]?)) : ""
-  record
-end
-
-# The Markdown of a README as the API sends it, base64 encoded.
-def readme_text(readme : Any) : String
-  return "" unless text(readme["encoding"]?) == "base64"
-  Base64.decode(text(readme["content"]?).delete('\n'))
-end
-
-# The README's directory on GitHub, which its relative links are read against.
-def readme_base(full : String, branch : String, path : String) : String
-  slash = path.rindex('/')
-  "https://github.com/#{full}/blob/#{branch}/" + (slash ? path[0, slash + 1] : "")
-end
-
-# A module of the last import as a record, to keep when GitHub does not
-# answer for it this time.
-def record_of(pack : Package) : Hash(String, String)
-  {
-    "slug" => pack.slug, "name" => pack.name, "module" => pack.module, "repo" => pack.repo || "", "category" => pack.category,
-    "description" => pack.description, "source" => pack.source, "homepage" => pack.homepage, "usage" => pack.usage,
-    "license" => pack.license, "stars" => (pack.stars || "").to_s, "forks" => (pack.forks || "").to_s,
-    "issues" => (pack.issues || "").to_s, "watchers" => (pack.watchers || "").to_s, "contributors" => pack.contributors || "",
-    "created" => pack.created || "", "pushed" => pack.pushed || "", "version" => pack.version, "released" => pack.released,
-    "requires" => pack.requires, "topics" => pack.topics,
-  }
-end
-
-# The values of INSERT for *record*: empty numbers and dates are NULL.
-def row(record : Hash(String, String)) : Array(DBValue)
-  values = [] of DBValue
-  ["slug", "name", "module", "repo", "category", "description", "source", "homepage", "usage", "license"].each { |key| values << record[key] }
-  values << "GitHub"
-  ["stars", "forks", "issues", "watchers"].each { |key| values << record[key].to_i64? }
-  ["contributors", "created", "pushed"].each { |key| values << (record[key].empty? ? nil : record[key]) }
-  ["version", "released", "requires"].each { |key| values << record[key] }
-  values << record["dependents"].to_i64
-  values << record["topics"]
-  values << (record["readme"]? || "")
-  values << (record["readme_base"]? || "")
-  manifest_module = record["manifest_module"]? || ""
-  values << (manifest_module.empty? ? nil : manifest_module)
-  values
-end
-
-# Update fetched modules and moved slugs in one transaction. Rows that were
-# not fetched, including user-created rows, remain in the catalog.
-def write_modules(db : Database, records : Array(Hash(String, String)), moved : Hash(String, String), renamed : Hash(String, String)) : Nil | DBError
-  db.transaction { |tx| replace_modules(tx.connection, records, moved, renamed) }!
-  nil
-end
-
-def replace_modules(conn : Connection, records : Array(Hash(String, String)), moved : Hash(String, String), renamed : Hash(String, String)) : Nil | DBError
-  renamed.each do |old, current|
-    conn.exec("UPDATE packages SET repo = ? WHERE distribution = 'GitHub' AND repo = ? AND NOT EXISTS (SELECT 1 FROM packages WHERE repo = ?)", current, old, current)!
-  end
-  records.each do |record|
-    next if record["kept"]? == "1"
-    written = conn.exec(INSERT, args: row(record))
-    return written if written.is_a?(DBError)
-  end
-  conn.exec("DELETE FROM moved")!
-  moved.each do |slug, repo|
-    written = conn.exec("INSERT INTO moved (slug, repo) VALUES (?, ?)", slug, repo)
-    return written if written.is_a?(DBError)
-  end
-  nil
 end
 
 url = database_url
@@ -280,97 +35,15 @@ db = case opened = open_database(url)
      in MiyrateError, DBError then stop("cannot open the catalog at #{url}: #{opened.message}")
      end
 
-seeds = db.query_all("SELECT repo FROM overrides ORDER BY repo", as: String).or_panic
-std_slugs = db.query_all("SELECT slug FROM packages WHERE distribution = 'Standard library' OR repo IS NULL OR repo = ''", as: String).or_panic
-previous = {} of String => Hash(String, String)
-db.query_all("SELECT slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
-             "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, " +
-             "CASE WHEN manifest_module IS NULL OR manifest_module = '' THEN 'unverified' ELSE 'manifest' END AS module_status " +
-             "FROM packages WHERE distribution = 'GitHub' AND repo IS NOT NULL AND repo <> ''", as: Package).or_panic.each do |pack|
-  record = record_of(pack)
-  previous[record["repo"].downcase] = record
-end
-db.query_all("SELECT repo, readme, readme_base, COALESCE(manifest_module, '') FROM packages " +
-             "WHERE distribution = 'GitHub' AND repo IS NOT NULL AND repo <> ''", as: Tuple(String, String, String, String)).or_panic.each do |kept|
-  if record = previous[kept[0].downcase]?
-    record["readme"] = kept[1]
-    record["readme_base"] = kept[2]
-    record["manifest_module"] = kept[3]
-  end
-end
+api_url = env_url("GITHUB_API_URL", "https://api.github.com")
+raw_url = env_url("GITHUB_RAW_URL", "https://raw.githubusercontent.com")
+token = ENV["GITHUB_TOKEN"]? || ""
 
-# The old slugs that lead somewhere: the moved table's, then the slugs the
-# modules have now, which may be old after this run.
-before = {} of String => String
-db.query_all("SELECT slug, repo FROM moved", as: Tuple(String, String)).or_panic.each { |row| before[row[0]] = row[1] }
-previous.values.each { |record| before[record["slug"]] = record["repo"] }
-
-# One spelling per repository, the first seen; GitHub's names ignore case.
-candidates = [] of String
-(search_code + search_topic + seeds + previous.values.map { |record| record["repo"] }).each do |name|
-  candidates << name unless candidates.any? { |seen| seen.downcase == name.downcase }
+importer = Importer.new(api_url, raw_url, token)
+written = importer.run(db, url)
+case written
+in ImportError then stop(written.message)
+in Int32
+  db.close
+  puts "iyipacks → #{written} modules written to #{url}"
 end
-candidates = candidates.sorted_by(&.downcase)
-STDERR.puts "update: #{candidates.size} candidates"
-records = [] of Hash(String, String)
-# Old repository name, in lower case => the name GitHub answers with now.
-renamed = {} of String => String
-candidates.each do |name|
-  failures = FAILED.size
-  record = fetch(name)
-  if (FAILED.size > failures || !record) && previous[name.downcase]?
-    # Never discard an existing community record on an unsuccessful refresh.
-    record = previous[name.downcase]
-    record["kept"] = "1"
-    STDERR.puts "update: #{name} kept from the last run"
-  end
-  records << record if record
-  if record && record["repo"].downcase != name.downcase
-    renamed[name.downcase] = record["repo"]
-    STDERR.puts "update: #{name} is #{record["repo"]} now"
-  end
-end
-records = one_per_repo(records)
-
-# An override names a repository; a renamed one's no longer applies.
-seeds.each do |seed|
-  if current = renamed[seed.downcase]?
-    STDERR.puts "update: the override for #{seed} no longer applies, the repository is #{current} now: move it to the new name in a migration"
-  end
-end
-
-# Existing addresses stay with their packages; new names cannot take them.
-reserved = std_slugs + previous.values.map { |record| record["slug"] }
-names = records.map { |record| record["name"].downcase }
-records.each do |record|
-  existing = previous[record["repo"].downcase]?
-  unless existing
-    old = renamed.keys.find { |name| renamed[name].downcase == record["repo"].downcase }
-    existing = previous[old]? if old
-  end
-  if existing
-    record["slug"] = existing["slug"]
-  else
-    record["slug"] = module_slug(record, names, reserved)
-    reserved << record["slug"]
-  end
-end
-counts = dependents(records)
-records.each { |record| record["dependents"] = (counts[record["module"].downcase]? || 0).to_s }
-live_names = records.map { |record| record["repo"].downcase }
-occupied = std_slugs.dup
-previous.each do |name, record|
-  next if live_names.includes?(name)
-  current = renamed[name]?
-  next if current && !previous[current.downcase]?
-  occupied << record["slug"]
-end
-moved = moved_slugs(before, renamed, records, occupied)
-
-case written = write_modules(db, records, moved, renamed)
-in DBError then stop("cannot write the modules to #{url}: #{written.message}")
-in Nil
-end
-
-db.close
-puts "iyipacks → #{records.size} modules written to #{url}"
