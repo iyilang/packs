@@ -77,3 +77,32 @@ assert ago("2026-10-10T08:00:00Z", now) == "today"
 assert ago("2026-10-09T08:00:00Z", now) == "1 day ago"
 assert ago("2026-06-01T00:00:00Z", now) == "4 months ago"
 assert ago("2023-10-01T00:00:00Z", now) == "3 years ago"
+
+# parse_manifest reads module, require with/without alias, and raw replace lines.
+rich = "\uFEFF# leading comment\n\n  module github.com/Owner/Rich/v3\n" +
+       "require github.com/a/b v1.2.0 as b\n" +
+       "  require github.com/c/d v0.1.0\n" +
+       "require github.com/e/f v0.2.0 as f reaches std/file\n" +
+       "# comment between\n" +
+       "  replace github.com/a/b => ../local-b  \n" +
+       "replace github.com/e/f => \"../my dir\"\n"
+parsed = parse_manifest(rich)
+assert parsed.module == "github.com/Owner/Rich/v3"
+assert parsed.requires.size == 3
+assert parsed.requires[0].path == "github.com/a/b" && parsed.requires[0].version == "v1.2.0" && parsed.requires[0].alias == "b"
+assert parsed.requires[1].path == "github.com/c/d" && parsed.requires[1].version == "v0.1.0" && parsed.requires[1].alias.nil?
+assert parsed.requires[2].path == "github.com/e/f" && parsed.requires[2].version == "v0.2.0" && parsed.requires[2].alias == "f"
+assert parsed.replaces == ["replace github.com/a/b => ../local-b", "replace github.com/e/f => \"../my dir\""]
+assert parse_manifest("# only comments\nrequire github.com/x/y v0.1.0\n").module.nil?
+assert requirements("\uFEFFrequire github.com/x/y v0.1.0\n") == ["github.com/x/y"]
+
+# select_versions keeps matching major versions, orders newest first, and caps at the limit.
+tag_pairs = [
+  {"v0.1.0", "s1"}, {"v0.10.0", "s10"}, {"v0.2.0", "s2"}, {"v1.0.0-rc.1", "src"}, {"v1.0.0", "s100"},
+  {"v2.0.0", "s200"}, {"v3.0.0", "s300"}, {"v3.1.0", "s310"}, {"bindings/go/v3.2.0", "sbad"}, {"main", "smain"},
+]
+assert select_versions(tag_pairs, nil).map(&.[0]) == ["v1.0.0", "v1.0.0-rc.1", "v0.10.0", "v0.2.0", "v0.1.0"]
+assert select_versions(tag_pairs, 3).map(&.[0]) == ["v3.1.0", "v3.0.0"]
+many = (1..55).map { |n| {"v0.#{n}.0", "sha-#{n}"} }
+capped = select_versions(many, nil, 50)
+assert capped.size == 50 && capped[0] == {"v0.55.0", "sha-55"} && capped[49] == {"v0.6.0", "sha-6"}

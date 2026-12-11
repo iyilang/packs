@@ -1,9 +1,7 @@
 module src/docs_files
 
 import std/env::{ENV}
-import std/file::{File}
-import std/regex
-import std/text
+import src/docs_locator::{DocsLocator, valid_local_version?}
 
 # The manifest is produced at image build time. Request paths are never used
 # as filesystem paths until both the package and version are in the manifest.
@@ -12,28 +10,17 @@ pub def docs_dir : String
 end
 
 pub def docs_packages : Array(String)
-  path = docs_dir + "/packages.txt"
-  return [] of String unless File.exists?(path)
-  File.read(path).split('\n').map(&.strip).select do |name|
-    name.matches?(/^github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/v[0-9]+)?$/) && !name.includes?("..")
-  end
+  DocsLocator.new("", "", docs_dir).local_packages
 end
 
 pub def docs_versions(package : String) : Array(String)
-  return [] of String unless docs_packages.includes?(package)
-  path = docs_dir + "/" + package + "/@v/list"
-  return [] of String unless File.exists?(path)
-  File.read(path).split('\n').map(&.strip).select { |v| valid_version?(v) }
+  DocsLocator.new("", "", docs_dir).local_versions(package)
 end
 
 pub def valid_version?(version : String) : Bool
-  version.matches?(/^v[0-9]+\.[0-9]+\.[0-9]+$/)
+  valid_local_version?(version)
 end
 
 pub def docs_file(package : String, version : String, suffix : String) : String?
-  return nil unless suffix == ".json" || suffix == ".error.txt"
-  return nil unless valid_version?(version) && docs_versions(package).includes?(version)
-  path = docs_dir + "/" + package + "/@v/" + version + suffix
-  return nil unless File.exists?(path)
-  File.read(path)
+  DocsLocator.new("", "", docs_dir).local_file(package, version, suffix)
 end
