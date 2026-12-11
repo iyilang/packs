@@ -1,0 +1,48 @@
+module src/versions
+
+import db/db/core::{Database}
+import db/db/errors::{DBError}
+import db/db/serializable::{db_serializable}
+import src/catalog::{Package, COLUMNS}
+pub import src/modules
+import src/modules::{parse_manifest}
+
+pub alias Requirement = Packs::Src::Modules::Requirement
+pub alias Manifest = Packs::Src::Modules::Manifest
+
+pub struct Version
+  getter tag : String
+  getter commit_sha : String
+  getter date : String?
+  getter iyi_mod_state : String
+  getter manifest : Manifest?
+
+  def initialize(@tag : String, @commit_sha : String, @date : String? = nil, @iyi_mod_state : String = "unknown", @manifest : Manifest? = nil)
+  end
+end
+
+struct VersionRow
+  getter tag : String
+  getter commit_sha : String
+  getter date : String?
+  getter iyi_mod : String?
+  getter iyi_mod_state : String
+  derive db_serializable
+end
+
+pub def versions_of(db : Database, slug : String) : Array(Version) | DBError
+  rows = db.query_all("SELECT tag, commit_sha, date, iyi_mod, iyi_mod_state FROM versions WHERE slug = ? ORDER BY position ASC", slug, as: VersionRow)!
+  rows.map do |row|
+    manifest = if row.iyi_mod_state == "present"
+                 if text = row.iyi_mod
+                   parse_manifest(text)
+                 end
+               end
+    Version.new(row.tag, row.commit_sha, row.date, row.iyi_mod_state, manifest)
+  end
+end
+
+pub def find_by_module(db : Database, path : String) : Package | Nil | DBError
+  return nil if path.empty?
+  db.query_one?("SELECT #{COLUMNS} FROM listed WHERE lower(module) = lower(?)", path, as: Package)
+end

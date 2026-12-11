@@ -146,6 +146,7 @@ template prints is HTML-escaped.
 | `packages` | migrations (the standard library) and `make update` (the modules on GitHub) |
 | `overrides` | migrations: a non-NULL `category`, `description` or `note` replaces the imported one, `hidden = 1` leaves the module out |
 | `moved` | `make update`: the slugs imported modules had before, each with the repository it leads to now |
+| `versions` | `make update`: up to 50 matching version tags per module, with commit SHA, tag date and `iyi.mod` |
 
 The site reads the `listed` view: the packages with their overrides
 applied and the hidden ones left out. A listing puts the modules last
@@ -195,12 +196,13 @@ import. It keeps a repository, archived or not, whose `iyi.mod` says
 `module github.com/OWNER/REPO` for itself, or `github.com/OWNER/REPO/vN` for
 major version N of 2 or more, as `iyi get` requires; that leaves out
 applications, whose `iyi.mod` names no repository, and forks that only copy
-a module. For each it records the repository's numbers, the highest
-`vMAJOR.MINOR.PATCH` tag of the module's major version (0 or 1 without a
-suffix) and its date, the number of contributors (up to 100), and the
-modules its `iyi.mod` requires, from which "used by" is
-counted. The category comes from the repository's topics, or is `other`.
-A module's slug is its repository's name, or `OWNER-NAME` when another
+a module. For each it records `default_branch`, the repository's numbers,
+the up to 50 newest `vMAJOR.MINOR.PATCH` tags of the module's major
+version (0 or 1 without a suffix) in `versions` (with each tag's commit
+SHA, its `iyi.mod`, and its tag date when authenticated or for the latest
+tag only without a token), the number of contributors (up to 100), and the
+modules its `iyi.mod` requires, from which "used by" is counted. The
+category comes from the repository's topics, or is `other`.
 module or a standard module has that name.
 
 A renamed repository still answers under its old name, so the last

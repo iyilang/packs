@@ -37,6 +37,8 @@ UPGRADE_PATH = ".cache/site_upgrade_test.db"
 File.delete(UPGRADE_PATH) if File.exists?(UPGRADE_PATH)
 old = open_database("sqlite3:./" + UPGRADE_PATH + "?foreign_keys=on").or_panic
 migration = File.read("db/migrations/20261203090000_community_topics.sql").split("-- +miyrate Down", 2)
+versions_migration = File.read("db/migrations/20261210214123_versions.sql").split("-- +miyrate Down", 2)
+assert apply_sql(old, versions_migration[1]).nil?
 assert apply_sql(old, migration[1]).nil?
 old.exec(insert, "legacy", "Legacy", "github.com/OWNER/Legacy", "owner/legacy", "web", "kept", "https://github.com/owner/legacy",
   "iyi get github.com/OWNER/Legacy", 1_i64, 0_i64, "", "", "", "iyi json zebra").or_panic
@@ -66,6 +68,19 @@ assert old.query_one("SELECT category FROM listed WHERE slug = 'legacy'", as: St
 assert apply_sql(old, migration[1]).nil?
 assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
 assert old.query_one("SELECT count(*) FROM listed WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
+assert apply_sql(old, migration[0]).nil?
+assert apply_sql(old, versions_migration[0]).nil?
+assert old.query_one("SELECT default_branch FROM listed WHERE slug = 'legacy'", as: String).or_panic == ""
+old.exec("UPDATE packages SET default_branch = 'main' WHERE slug = 'legacy'").or_panic
+old.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES ('legacy', 0, 'v1.0.0', 'abc123', '2026-12-01T00:00:00Z', 'module github.com/Owner/Legacy/v2', 'present')").or_panic
+assert apply_sql(old, versions_migration[1]).nil?
+assert old.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 0
+assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
+assert old.query_one("SELECT description FROM listed WHERE slug = 'legacy'", as: String).or_panic == "kept override"
+assert apply_sql(old, versions_migration[0]).nil?
+assert old.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 1
+assert old.query_one("SELECT default_branch FROM listed WHERE slug = 'legacy'", as: String).or_panic == ""
+assert old.query_one("SELECT count(*) FROM packages WHERE slug = 'legacy' AND description = 'kept'", as: Int64).or_panic == 1
 old.close
 File.delete(UPGRADE_PATH)
 

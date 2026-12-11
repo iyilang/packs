@@ -10,6 +10,25 @@ import std/time::{Time}
 # github.com/OWNER/REPO/vN for major version N, as `iyi get` requires; its
 # versions are its vMAJOR.MINOR.PATCH tags of that major version.
 
+# One `require` line of an iyi.mod manifest.
+pub struct Requirement
+  getter path : String
+  getter version : String
+  getter alias : String?
+
+  def initialize(@path : String, @version : String, @alias : String? = nil)
+  end
+end
+
+# Parsed contents of an iyi.mod manifest.
+pub struct Manifest
+  getter module : String?
+  getter requires : Array(Requirement)
+  getter replaces : Array(String)
+
+  def initialize(@module : String?, @requires : Array(Requirement), @replaces : Array(String))
+  end
+end
 
 # The `module` path an iyi.mod declares, or nil.
 pub def module_path(text : String) : String?
@@ -21,14 +40,31 @@ pub def module_path(text : String) : String?
   nil
 end
 
+# Parses *text* as an iyi.mod manifest, reusing `module_path`, reading
+# `require PATH VERSION [as ALIAS]` and keeping `replace` lines raw.
+pub def parse_manifest(text : String) : Manifest
+  requires = [] of Requirement
+  replaces = [] of String
+  text.lchop('\uFEFF').each_line do |raw|
+    line = raw.strip
+    next if line.empty? || line.starts_with?("#")
+    fields = line.split
+    case fields[0]
+    when "require"
+      if fields.size >= 3
+        short = fields.size >= 5 && fields[3] == "as" ? fields[4] : nil
+        requires << Requirement.new(fields[1], fields[2], short)
+      end
+    when "replace"
+      replaces << line if fields.size >= 2
+    end
+  end
+  Manifest.new(module_path(text), requires, replaces)
+end
+
 # The module paths an iyi.mod requires.
 pub def requirements(text : String) : Array(String)
-  paths = [] of String
-  text.each_line do |raw|
-    fields = raw.strip.split
-    paths << fields[1] if fields.size >= 3 && fields[0] == "require"
-  end
-  paths
+  parse_manifest(text).requires.map(&.path)
 end
 
 # The major version a module path's `/vN` suffix names, or nil for a path
@@ -65,14 +101,43 @@ end
 # The highest vMAJOR.MINOR.PATCH among *tags* that belongs to a module of
 # *major* version (nil: a path without a suffix, versions 0 and 1), or nil.
 # A plain path's versions never cross into v2, as `iyi get` reads them.
+# The parsed semantic version when *tag* passes the `latest_version` rule
+# for *major* (nil: v0 and v1), or nil.
+pub def matching_version(tag : String, major : Int32?) : SemanticVersion?
+  return nil unless tag.starts_with?("v") && !tag.includes?("\n") && !tag.includes?("\r")
+  version = SemanticVersion.parse?(tag[1, tag.size])
+  return nil unless version
+  return nil unless major ? version.major == major : version.major <= 1
+  version
+end
+
+# Filters {tag, sha} pairs by the `latest_version` rule, sorts newest first,
+# and keeps at most *limit* entries.
+pub def select_versions(tags : Array({String, String}), major : Int32?, limit : Int32 = 50) : Array({String, String})
+  seen = {} of String => Bool
+  matched = [] of {SemanticVersion, String, String}
+  tags.each do |entry|
+    tag = entry[0]
+    next if seen[tag]?
+    version = matching_version(tag, major)
+    next unless version
+    seen[tag] = true
+    matched << {version, tag, entry[1]}
+  end
+  sorted = matched.sorted do |a, b|
+    cmp = b[0] <=> a[0]
+    cmp == 0 ? (b[1] <=> a[1]) : cmp
+  end
+  capped = limit > 0 && sorted.size > limit ? sorted[0, limit] : sorted
+  capped.map { |item| {item[1], item[2]} }
+end
+
 pub def latest_version(tags : Array(String), major : Int32?) : String?
   best = nil
   best_version = SemanticVersion.new(0, 0, 0)
   tags.each do |tag|
-    next unless tag.starts_with?("v")
-    version = SemanticVersion.parse?(tag[1, tag.size])
+    version = matching_version(tag, major)
     next unless version
-    next unless major ? version.major == major : version.major <= 1
     if best.nil? || version > best_version
       best = tag
       best_version = version
