@@ -212,7 +212,7 @@ pub class DocsLocator
     if ver.has_json
       info = local_export_info(local_pkg, ver.tag)
       return DocsState.new("none") unless info
-      href = local_href(local_pkg.name, ver.tag, local_pkg.newest_built_tag, info.example)
+      href = local_href(local_pkg.name, ver.tag, versions[versions.size - 1].tag, info.example)
       return DocsState.new("built", "", href, "local", info.modules)
     end
     DocsState.new("none")
@@ -295,7 +295,7 @@ pub class DocsLocator
     return nil if tag.empty?
     info = local_export_info(local_pkg, tag)
     return nil unless info
-    {local_href(local_pkg.name, tag, local_pkg.newest_built_tag, info.example), tag}
+    {local_href(local_pkg.name, tag, local_pkg.versions[local_pkg.versions.size - 1].tag, info.example), tag}
   end
 
   def latest_built?(module_path : String, catalog_latest : String, license : String) : Bool
@@ -398,8 +398,8 @@ pub class DocsLocator
     info
   end
 
-  private def local_href(package : String, tag : String, newest_built_tag : String, example : String) : String
-    base = tag == newest_built_tag ? "/" + package : "/" + package + "@" + tag
+  private def local_href(package : String, tag : String, latest_tag : String, example : String) : String
+    base = tag == latest_tag ? "/" + package : "/" + package + "@" + tag
     example.empty? ? base : base + "/" + example
   end
 end

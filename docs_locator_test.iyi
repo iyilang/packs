@@ -97,7 +97,7 @@ assert local_only.version("github.com/sdogruyol/iyi-web", "v0.7.0", "MIT").href 
 # Newest local failed, older local built.
 assert local_only.version("github.com/example/split", "", "MIT").state == "failed"
 assert local_only.version("github.com/example/split", "", "MIT").reason == "Split latest failed."
-assert local_only.package_link("github.com/example/split", "MIT") == {"/github.com/example/split/split", "v0.1.0"}
+assert local_only.package_link("github.com/example/split", "MIT") == {"/github.com/example/split@v0.1.0/split", "v0.1.0"}
 assert !local_only.latest_built?("github.com/example/split", "v0.2.0", "MIT")
 
 # License gate refuses local exports when license is not allowlisted.
@@ -111,8 +111,13 @@ db_path = tmp + "/catalog.db"
 db = open_database("sqlite3:" + db_path + "?foreign_keys=on").or_panic
 db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT", "v0.6.0").or_panic
+db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "split", "split", "github.com/example/split", "example/split", "data", "", "https://github.com/example/split", "", "GitHub", "MIT", "v0.2.0").or_panic
 app = RouteHandler.new(site_routes(db, "", "", local_copy))
 cached_locator = DocsLocator.new("", "", local_copy)
+split_link = local_only.package_link("github.com/example/split", "MIT") || raise "missing split link"
+assert dispatch(app, "GET", split_link[0]).response.status_code == 200
+assert dispatch(app, "GET", "/github.com/example/split/split").response.status_code == 404
 
 File.rename(local_copy + "/github.com/iyilang/db/@v/list", local_copy + "/github.com/iyilang/db/@v/list.renamed")
 assert cached_locator.version("github.com/iyilang/db", "v0.4.0", "MIT").state == "failed"
