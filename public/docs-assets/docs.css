@@ -271,7 +271,8 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 .use-files code{font-size:12.5px;color:var(--graphite)}
 .use-inline{margin:14px 0 0;max-width:var(--measure)}
 .use-inline .cmd code{font-size:13px;padding:7px 11px}
-.docs-page>.use{margin-top:28px}
+.docs-page>.use,.docs-main>.use{margin-top:28px}
+main.has-shell+.colophon{margin-top:0}
 .cmd-flag{white-space:nowrap}
 .use-check code,.use-note code{white-space:normal}
 .docs-member-doc,.docs-doc{overflow-wrap:break-word}

@@ -795,20 +795,25 @@ pub class DocsRenderer
            elsif path == "/"
              (version.empty? ? "The API reference for the iyi standard library" : "The API reference for the standard library that ships with iyi #{version}") +
                (packages.empty? ? ". Community packages are not published here yet." : ", and for #{community}.")
+           elsif path == "/browse"
+             packages.empty? ? "" : "#{community} documented here."
            elsif total == 0
              packages.empty? ? "" : "#{community} documented here."
            else
              "The standard library's #{module_count(total)}#{grouped}" + (packages.empty? ? ". Community packages are not published here yet." : ", and #{community}.")
            end
+    show_std = path != "/browse"
     show_packages = path != "/std" && (path != "/" || !packages.empty?)
     level = path == "/std" ? 2 : 3
     text = String.build do |md|
       md << "# " << title << "\n\n" << markdown_text(lede) << "\n\n"
-      md << "## Standard library\n\n" unless path == "/std"
-      if groups.empty?
-        md << "No standard library modules are documented in this build.\n\n"
-      else
-        std_index_markdown(std, groups, level, md)
+      if show_std
+        md << "## Standard library\n\n" unless path == "/std"
+        if groups.empty?
+          md << "No standard library modules are documented in this build.\n\n"
+        else
+          std_index_markdown(std, groups, level, md)
+        end
       end
       if show_packages
         md << "## Packages\n\n"
@@ -821,13 +826,15 @@ pub class DocsRenderer
     end
     content = String.build do |html|
       html << "<section class=\"docs-page docs-index\">" << title_block(path == "/std" ? "standard library" : "documentation", title, lede)
-      html << "<section class=\"docs-section std-section\"><h2 class=\"docs-section-heading\">Standard library</h2>" unless path == "/std"
-      if groups.empty?
-        html << "<p class=\"empty-state\">No standard library modules are documented in this build.</p>"
-      else
-        html << std_index(std, groups, level)
+      if show_std
+        html << "<section class=\"docs-section std-section\"><h2 class=\"docs-section-heading\">Standard library</h2>" unless path == "/std"
+        if groups.empty?
+          html << "<p class=\"empty-state\">No standard library modules are documented in this build.</p>"
+        else
+          html << std_index(std, groups, level)
+        end
+        html << "</section>" unless path == "/std"
       end
-      html << "</section>" unless path == "/std"
       if show_packages
         html << "<section class=\"docs-section packages-section\"><h2 class=\"docs-section-heading\">Packages</h2>" << (packages.empty? ? packages_empty : packages_list(packages)) << "</section>"
       end

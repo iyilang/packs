@@ -300,10 +300,12 @@ assert std_index.includes?("href=\"/std\" aria-current=\"page\"")
 assert grouped.page("/std/-/index.md").body.includes?("## Data formats\n\nValues read and written.\n\n- [std/json](/std/json): JSON values as `Any`.\n")
 assert JSON.parse(grouped.page("/std/-/exports.json").body)["std"]["categories"].as_a.size == 4
 
-# Browse and home list the same groups, and never an empty section: no
-# community packages is an explicit state, not a bare heading.
+# Browse is the packages directory and never repeats the standard library; no
+# community packages is an explicit state, not a bare heading. The home lists
+# the standard library groups.
 browse = grouped.page("/browse").body
-assert browse.split("href=\"/std/json\"").size == 2
+assert !browse.includes?("href=\"/std/json\"")
+assert !browse.includes?(">Standard library</h2>")
 assert !browse.includes?(">Modules</h2>")
 assert browse.includes?(">Packages</h2>")
 assert browse.includes?("No community packages are documented here yet.")
