@@ -1,6 +1,6 @@
 module src/module_page
 
-import std/json::{JSON}
+import std/json::{JSON, Any}
 import std/text
 import src/catalog::{Package}
 import src/versions::{Version}
@@ -20,6 +20,7 @@ pub struct ModulePage
   getter requirement : String?
   getter import_example : String?
   getter refused : String?
+  getter checked : Bool?
 
   def initialize(@pack : Package, @versions : Array(Version), @selected : Version?, @explicit : Bool, @users : Array(Package), locator : DocsLocator)
     selected = @selected
@@ -32,6 +33,25 @@ pub struct ModulePage
     @requirement = selected ? "require #{path} #{tag} as #{@alias_name}" : nil
     @refused = manifest && manifest.module && !gettable_path("module " + path, @pack.repo || "") ? "iyi get refuses this tag: its iyi.mod names #{path}" : nil
     @import_example = nil
+    @checked = nil
+    if record = locator.store_record(@pack.module, tag)
+      install = record["install"]?
+      get = install ? install["get"]? : nil
+      command = get ? get["command"]? : nil
+      ok = get ? get["ok"]? : nil
+      @checked = ok.as_bool? if command && command.as_s? == @get && ok
+      if @docs.state == "built"
+        imports = record["imports"]?
+        if imports
+          entries = imports.as_a? || [] of Any
+          entry = entries.find { |item| kind = item["kind"]?; kind ? kind.as_s? == "example" : false }
+          if entry
+            line = entry["line"]?
+            @import_example = line.as_s? if line
+          end
+        end
+      end
+    end
     if selected && @docs.state == "built" && @docs.source == "local"
       if source = locator.local_file(@pack.module, selected.tag, ".json")
         if mod = example_module(path, JSON.parse(source))
@@ -42,36 +62,39 @@ pub struct ModulePage
   end
 
   def base : String
-    "/" + @pack.module + (@explicit && @selected ? "@" + @selected.not_nil!.tag : "")
+    selected = @selected
+    "/" + @pack.module + (@explicit && selected ? "@" + selected.tag : "")
   end
 
   def markdown : String
-    String.build do |out|
-      out << "# " << @pack.name << "\n\n`" << @pack.module << "`\n\n" << @pack.description << "\n\n"
-      out << "- Stars: " << (@pack.stars || 0).to_s << "\n- Dependents: " << @users.size.to_s << "\n- License: " << (@pack.license.empty? ? "not declared" : @pack.license) << "\n- Topics: " << (@pack.topics.empty? ? "none" : @pack.topics) << "\n- Repository: " << @pack.source << "\n"
-      out << "- Docs: " << @docs.href.not_nil! << "\n" if @docs.href && @docs.state == "built"
-      out << "\n## Installation\n\n```sh\n" << @get << "\n```\n\n"
+    String.build do |buffer|
+      buffer << "# " << @pack.name << "\n\n`" << @pack.module << "`\n\n" << @pack.description << "\n\n"
+      buffer << "- Stars: " << (@pack.stars || 0).to_s << "\n- Dependents: " << @users.size.to_s << "\n- License: " << (@pack.license.empty? ? "not declared" : @pack.license) << "\n- Topics: " << (@pack.topics.empty? ? "none" : @pack.topics) << "\n- Repository: " << @pack.source << "\n"
+      if href = @docs.href
+        buffer << "- Docs: " << href << "\n" if @docs.state == "built"
+      end
+      buffer << "\n## Installation\n\n```sh\n" << @get << "\n```\n\n"
       if line = @requirement
-        out << "```\n" << line << "\n```\n\n"
+        buffer << "```\n" << line << "\n```\n\n"
       end
       if line = @import_example
-        out << "```iyi\n" << line << "\n```\n\n"
+        buffer << "```iyi\n" << line << "\n```\n\n"
       end
       if version = @selected
-        out << "## " << version.tag << "\n\n- Tagged: " << (version.date || "unknown") << "\n- Commit: " << version.commit_sha << "\n- API docs: " << @docs.state << "\n\n## Requires\n\n"
+        buffer << "## " << version.tag << "\n\n- Tagged: " << (version.date || "unknown") << "\n- Commit: " << version.commit_sha << "\n- API docs: " << @docs.state << "\n\n## Requires\n\n"
         if manifest = version.manifest
           if manifest.requires.empty?
-            out << "None.\n"
+            buffer << "None.\n"
           else
-            manifest.requires.each { |req| out << "- " << req.path << " " << req.version << "\n" }
+            manifest.requires.each { |req| buffer << "- " << req.path << " " << req.version << "\n" }
           end
         else
-          out << "Unknown: no iyi.mod at this tag.\n"
+          buffer << "Unknown: no iyi.mod at this tag.\n"
         end
       end
-      out << "\n## Versions\n\n"
-      out << "No tagged releases.\n" if @versions.empty?
-      @versions.each { |version| out << "- " << version.tag << " (" << (version.date || "unknown") << ")\n" }
+      buffer << "\n## Versions\n\n"
+      buffer << "No tagged releases.\n" if @versions.empty?
+      @versions.each { |version| buffer << "- " << version.tag << " (" << (version.date || "unknown") << ")\n" }
     end
   end
 
@@ -88,7 +111,7 @@ pub struct ModulePage
         json.field("source", @pack.source)
         json.field("homepage", @pack.homepage)
         json.field("license", @pack.license)
-        json.field("topics", @pack.topics.split)
+        json.field("topics") { json.array { @pack.topics.split.each { |topic| json.string(topic) } } }
         json.field("stars", @pack.stars)
         json.field("forks", @pack.forks)
         json.field("issues", @pack.issues)
@@ -97,9 +120,11 @@ pub struct ModulePage
         json.field("created", @pack.created)
         json.field("pushed", @pack.pushed)
         json.field("default_branch", @pack.default_branch)
-        json.field("dependents", @users.map(&.module))
-        json.field("latest_version", @versions.first?.try(&.tag))
-        json.field("selected_version", @selected.try(&.tag))
+        json.field("dependents") { json.array { @users.each { |user| json.string(user.module) } } }
+        latest = @versions.first?
+        selected = @selected
+        json.field("latest_version", latest ? latest.tag : nil)
+        json.field("selected_version", selected ? selected.tag : nil)
         json.field("versions") do
           json.array do
             @versions.each do |v|
@@ -133,7 +158,7 @@ pub struct ModulePage
                         end
                       end
                     end
-                    json.field("replace", manifest.replaces)
+                    json.field("replace") { json.array { manifest.replaces.each { |item| json.string(item) } } }
                   end
                 else
                   json.null
@@ -151,7 +176,7 @@ pub struct ModulePage
             json.field("require", @requirement)
             json.field("import", @import_example)
             json.field("refused", @refused)
-            json.field("checked", nil)
+            json.field("checked", @checked)
           end
         end
         json.field("docs") do
