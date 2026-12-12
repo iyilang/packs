@@ -1,0 +1,454 @@
+module versions_test
+
+import std/dir::{Dir}
+import std/env::{ENV}
+import std/file::{File}
+import std/http::{Server, Request, Response}
+import std/json::{JSON}
+import std/mutex::{Mutex}
+import std/socket::{IyiSocket}
+import std/text
+import db/db/errors::{DBError}
+import miyrate
+import src/catalog::{Package}
+import src/catalog_import::{Importer, VersionRecord, write_modules, replace_modules, env_url}
+import src/storage::{open_database}
+import src/versions::{Version, Requirement, Manifest, versions_of, find_by_module}
+
+def delete_db(path : String) : Nil
+  [path, path + "-wal", path + "-shm"].each do |f|
+    File.delete(f) if File.exists?(f)
+  end
+end
+
+Dir.mkdir_p(".cache")
+
+# 1. Migration down/up on a populated catalog keeps packages, overrides, and moved rows.
+MIG_PATH = ".cache/versions_mig_test.db"
+delete_db(MIG_PATH)
+mig_url = "sqlite3:./" + MIG_PATH + "?foreign_keys=on"
+mig_db = open_database(mig_url).or_panic
+
+pkg_insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, pushed, version, released, requires, topics, manifest_module, default_branch) " +
+             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GitHub', ?, ?, ?, ?, ?, ?, ?, ?)"
+mig_db.exec(pkg_insert, "alpha", "Alpha", "github.com/owner/alpha", "owner/alpha", "other", "Alpha desc", "https://github.com/owner/alpha",
+  "iyi get github.com/owner/alpha", 5_i64, "2026-12-01T00:00:00Z", "v0.2.0", "2026-11-01T00:00:00Z", "", "iyi json", "github.com/owner/alpha", "main").or_panic
+mig_db.exec(pkg_insert, "beta", "Beta", "github.com/owner/beta", "owner/beta", "other", "Beta desc", "https://github.com/owner/beta",
+  "iyi get github.com/owner/beta", 2_i64, "2026-12-02T00:00:00Z", "", "", "", "iyi", "github.com/owner/beta", "master").or_panic
+mig_db.exec("INSERT INTO overrides (repo, description) VALUES ('owner/beta', 'Beta override')").or_panic
+mig_db.exec("INSERT INTO moved (slug, repo) VALUES ('old-alpha', 'owner/alpha')").or_panic
+mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES " +
+            "('alpha', 0, 'v0.2.0', 'sha2', '2026-11-01T00:00:00Z', 'module github.com/owner/alpha', 'present')").or_panic
+
+assert Miyrate.down(mig_db).nil?
+assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 0
+assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'packages_github_module'", as: Int64).or_panic == 0
+assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
+assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'GitHub'", as: Int64).or_panic == 2
+assert mig_db.query_one("SELECT description FROM listed WHERE slug = 'beta'", as: String).or_panic == "Beta override"
+assert mig_db.query_one("SELECT module_status FROM listed WHERE slug = 'alpha'", as: String).or_panic == "manifest"
+assert mig_db.query_one("SELECT repo FROM moved WHERE slug = 'old-alpha'", as: String).or_panic == "owner/alpha"
+assert mig_db.query_one("SELECT default_branch FROM listed WHERE slug = 'alpha'", as: String).is_a?(DBError)
+
+assert Miyrate.up(mig_db).nil?
+assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 1
+assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'packages_github_module'", as: Int64).or_panic == 1
+assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
+assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'GitHub'", as: Int64).or_panic == 2
+assert mig_db.query_one("SELECT description FROM listed WHERE slug = 'beta'", as: String).or_panic == "Beta override"
+assert mig_db.query_one("SELECT repo FROM moved WHERE slug = 'old-alpha'", as: String).or_panic == "owner/alpha"
+assert mig_db.query_one("SELECT default_branch FROM listed WHERE slug = 'alpha'", as: String).or_panic == ""
+
+# Schema constraints: bad tag, mismatched iyi_mod/state, and duplicate GitHub module path fail.
+assert mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod_state) VALUES ('alpha', 0, 'latest', 's1', 'absent')").is_a?(DBError)
+assert mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod, iyi_mod_state) VALUES ('alpha', 0, 'v0.1.0', 's1', 'module x', 'absent')").is_a?(DBError)
+assert mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod, iyi_mod_state) VALUES ('alpha', 0, 'v0.1.0', 's1', NULL, 'present')").is_a?(DBError)
+assert mig_db.exec(pkg_insert, "dup-alpha", "Dup", "github.com/OWNER/ALPHA", "owner/dup-alpha", "other", "", "https://github.com/owner/dup-alpha",
+  "", 0_i64, "", "", "", "", "iyi", "github.com/OWNER/ALPHA", "main").is_a?(DBError)
+
+# 2. Reader API: versions_of (newest first) and find_by_module (case-insensitive, on listed).
+mig_db.exec("UPDATE packages SET default_branch = 'main' WHERE slug = 'alpha'").or_panic
+mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES " +
+            "('alpha', 1, 'v0.2.0', 'sha2', NULL, NULL, 'absent'), " +
+            "('alpha', 0, 'v0.3.0', 'sha3', '2026-12-01T00:00:00Z', ?, 'present'), " +
+            "('alpha', 2, 'v0.1.0', 'sha1', '2026-10-01T00:00:00Z', NULL, 'unknown')",
+  "\uFEFF# hdr\nmodule github.com/owner/alpha\nrequire github.com/x/y v0.1.0 as y\nrequire github.com/z/w v0.2.0\nreplace github.com/x/y => ../y\n").or_panic
+
+vers = versions_of(mig_db, "alpha").or_panic
+assert vers.size == 3
+assert vers[0].tag == "v0.3.0" && vers[0].commit_sha == "sha3" && vers[0].date == "2026-12-01T00:00:00Z" && vers[0].iyi_mod_state == "present"
+man = vers[0].manifest || raise "expected manifest"
+assert man.module == "github.com/owner/alpha"
+assert man.requires.size == 2
+assert man.requires[0] == Requirement.new("github.com/x/y", "v0.1.0", "y")
+assert man.requires[1] == Requirement.new("github.com/z/w", "v0.2.0", nil)
+assert man.replaces == ["replace github.com/x/y => ../y"]
+assert vers[1].tag == "v0.2.0" && vers[1].date.nil? && vers[1].iyi_mod_state == "absent" && vers[1].manifest.nil?
+assert vers[2].tag == "v0.1.0" && vers[2].date == "2026-10-01T00:00:00Z" && vers[2].iyi_mod_state == "unknown" && vers[2].manifest.nil?
+assert versions_of(mig_db, "missing").or_panic.empty?
+
+found_ci = find_by_module(mig_db, "GITHUB.COM/OWNER/ALPHA").or_panic || raise "expected package"
+assert found_ci.slug == "alpha" && found_ci.default_branch == "main"
+assert find_by_module(mig_db, "").or_panic.nil?
+mig_db.exec("UPDATE overrides SET hidden = 1 WHERE repo = 'owner/beta'").or_panic
+assert find_by_module(mig_db, "github.com/owner/beta").or_panic.nil?
+
+# 3. write_modules / replace_modules: kept records keep versions and default_branch; refreshed replaces versions atomically.
+kept_rec = {
+  "slug" => "alpha", "name" => "Alpha", "module" => "github.com/owner/alpha", "repo" => "owner/alpha",
+  "category" => "other", "description" => "changed-should-not-write", "source" => "https://github.com/owner/alpha",
+  "homepage" => "", "usage" => "iyi get github.com/owner/alpha", "license" => "MIT",
+  "stars" => "99", "forks" => "0", "issues" => "0", "watchers" => "0", "contributors" => "1",
+  "created" => "2026-01-01T00:00:00Z", "pushed" => "2026-12-01T00:00:00Z", "version" => "v9.9.9",
+  "released" => "2026-12-09T00:00:00Z", "requires" => "", "dependents" => "0", "topics" => "iyi",
+  "manifest_module" => "github.com/owner/alpha", "default_branch" => "changed", "kept" => "1",
+}
+fresh_rec = {
+  "slug" => "beta", "name" => "Beta", "module" => "github.com/owner/beta", "repo" => "owner/beta",
+  "category" => "other", "description" => "Beta refreshed", "source" => "https://github.com/owner/beta",
+  "homepage" => "", "usage" => "iyi get github.com/owner/beta", "license" => "MIT",
+  "stars" => "7", "forks" => "1", "issues" => "0", "watchers" => "7", "contributors" => "2",
+  "created" => "2026-01-01T00:00:00Z", "pushed" => "2026-12-05T00:00:00Z", "version" => "v0.4.0",
+  "released" => "2026-12-05T00:00:00Z", "requires" => "", "dependents" => "0", "topics" => "iyi",
+  "manifest_module" => "github.com/owner/beta", "default_branch" => "trunk",
+}
+fresh_versions = {
+  "owner/beta" => [VersionRecord.new("v0.4.0", "bsha4", "2026-12-05T00:00:00Z", "module github.com/owner/beta", "present")],
+}
+assert write_modules(mig_db, [kept_rec, fresh_rec], {} of String => String, {} of String => String, fresh_versions).nil?
+assert mig_db.query_one("SELECT default_branch FROM packages WHERE slug = 'alpha'", as: String).or_panic == "main"
+assert mig_db.query_one("SELECT version FROM packages WHERE slug = 'alpha'", as: String).or_panic == "v0.2.0"
+assert versions_of(mig_db, "alpha").or_panic.size == 3
+assert mig_db.query_one("SELECT default_branch FROM packages WHERE slug = 'beta'", as: String).or_panic == "trunk"
+beta_vers = versions_of(mig_db, "beta").or_panic
+assert beta_vers.size == 1 && beta_vers[0].tag == "v0.4.0"
+bad_versions = {
+  "owner/beta" => [VersionRecord.new("not-semver", "bsha9", nil, nil, "absent")],
+}
+fresh_rec["default_branch"] = "rolled-back"
+assert write_modules(mig_db, [fresh_rec], {} of String => String, {} of String => String, bad_versions).is_a?(DBError)
+assert mig_db.query_one("SELECT default_branch FROM packages WHERE slug = 'beta'", as: String).or_panic == "trunk"
+assert versions_of(mig_db, "beta").or_panic.map(&.tag) == ["v0.4.0"]
+
+mig_db.close
+delete_db(MIG_PATH)
+
+# 4. Stub-server end-to-end runs covering GraphQL, REST fallback, no-token,
+# org-refusal, kept survival on 500, and per-tag failures never adding to FAILED.
+class StubState
+  property mode : String
+  property version_api_calls : Int32
+  property graphql_calls : Int32
+  property raw_auth_headers : Int32
+
+  def initialize(@mode : String = "token_graphql")
+    @version_api_calls = 0
+    @graphql_calls = 0
+    @raw_auth_headers = 0
+  end
+
+  def reset(mode : String) : Nil
+    @mode = mode
+    @version_api_calls = 0
+    @graphql_calls = 0
+    @raw_auth_headers = 0
+  end
+end
+
+def json_resp(status : Int32, body : String) : Response
+  Response.new(status, body, {"Content-Type" => "application/json"})
+end
+
+def text_resp(status : Int32, body : String) : Response
+  Response.new(status, body, {"Content-Type" => "text/plain"})
+end
+
+def repo_json(full : String, default_branch : String) : String
+  name = full.split('/', 2)[1]
+  %({"full_name":"#{full}","name":"#{name}","private":false,"default_branch":"#{default_branch}","topics":["iyi","tools"],"description":"desc","html_url":"https://github.com/#{full}","homepage":"","license":{"spdx_id":"MIT"},"stargazers_count":5,"forks_count":1,"open_issues_count":0,"subscribers_count":2,"created_at":"2026-01-01T00:00:00Z","pushed_at":"2026-12-08T00:00:00Z"})
+end
+
+def search_json(repos : Array(String)) : String
+  items = repos.map { |r| %({"repository":{"full_name":"#{r}"}}) }.join(",")
+  %({"items":[#{items}]})
+end
+
+state = Mutex.new { StubState.new("token_graphql") }
+listener = IyiSocket.listen("127.0.0.1", 0)
+port = listener.local_port
+api_base = "http://127.0.0.1:#{port}/api"
+raw_base = "http://127.0.0.1:#{port}/raw"
+
+def handle_stub(req : Request, state : Mutex(StubState)) : Response
+  mode = ""
+  raw_with_auth = req.path.starts_with?("/raw/") && !req.header("Authorization").nil?
+  state.lock do |s|
+    mode = s.mode
+    s.raw_auth_headers += 1 if raw_with_auth
+  end.or_panic
+
+  if req.path == "/api/search/code"
+    list = case mode
+           when "token_graphql", "keep_alpha", "rest_fallback"
+             ["owner/alpha", "owner/ccharts", "owner/itui", "owner/notag"]
+           when "no_token"
+             ["owner/alpha"]
+           when "org_refused"
+             ["orgbad/lib"]
+           when "paging"
+             ["owner/many"]
+           else
+             [] of String
+           end
+    return json_resp(200, search_json(list))
+  end
+
+  if req.path == "/api/search/repositories"
+    return json_resp(200, %({"items":[]}))
+  end
+
+  if req.path == "/api/graphql"
+    return json_resp(404, %({"message":"Not Found"})) if mode == "rest_fallback"
+    state.lock { |s| s.version_api_calls += 1; s.graphql_calls += 1 }.or_panic
+    parsed = JSON.parse(req.body)
+    vars = parsed["variables"]
+    full = "#{vars["owner"].as_s}/#{vars["name"].as_s}"
+    if full == "owner/alpha"
+      return json_resp(200, %({"data":{"repository":{"t0":{"committedDate":"2026-12-08T00:00:00Z"},"t1":{"committedDate":"2026-11-08T00:00:00Z"},"t2":{"committedDate":"2026-10-08T00:00:00Z"}}}}))
+    elsif full == "owner/ccharts"
+      return json_resp(200, %({"data":{"repository":{"t0":{"committedDate":"2026-12-05T00:00:00Z"},"t1":{"committedDate":"2026-11-05T00:00:00Z"}}}}))
+    elsif full == "owner/itui"
+      return json_resp(200, %({"data":{"repository":{"t0":{"committedDate":"2026-11-23T00:00:00Z"}}}}))
+    end
+    return json_resp(200, %({"data":{"repository":{}}}))
+  end
+
+  # Raw files
+  case req.path
+  when "/raw/owner/alpha/main/iyi.mod"
+    return text_resp(200, "module github.com/owner/alpha\n")
+  when "/raw/owner/alpha/v0.10.0/iyi.mod"
+    return text_resp(200, "module github.com/owner/alpha\nrequire github.com/owner/itui v0.1.0 as tui\nreplace github.com/owner/itui => ../itui\n")
+  when "/raw/owner/alpha/v0.2.0/iyi.mod"
+    return text_resp(404, "Not Found")
+  when "/raw/owner/alpha/v0.1.0/iyi.mod"
+    return text_resp(500, "Server Error")
+  when "/raw/owner/ccharts/master/iyi.mod", "/raw/owner/ccharts/v3.1.0/iyi.mod", "/raw/owner/ccharts/v3.0.0/iyi.mod"
+    return text_resp(200, "module github.com/owner/ccharts/v3\n")
+  when "/raw/owner/itui/main/iyi.mod"
+    return text_resp(200, "module github.com/owner/itui\n")
+  when "/raw/owner/itui/v0.1.0/iyi.mod"
+    return text_resp(200, "module github.com/owner/old-tui\n")
+  when "/raw/owner/notag/trunk/iyi.mod"
+    return text_resp(200, "module github.com/owner/notag\n")
+  when "/raw/orgbad/lib/main/iyi.mod", "/raw/orgbad/lib/v0.2.0/iyi.mod", "/raw/orgbad/lib/v0.1.0/iyi.mod"
+    return text_resp(200, "module github.com/orgbad/lib\n")
+  when "/raw/owner/many/main/iyi.mod"
+    return text_resp(200, "module github.com/owner/many\n")
+  end
+  if req.path.starts_with?("/raw/owner/many/v")
+    return text_resp(200, "module github.com/owner/many\n")
+  end
+
+  # API repository/tags/commits/contributors/readme endpoints
+  if req.path.starts_with?("/api/repos/orgbad/") && !req.header("Authorization").nil?
+    return json_resp(403, %({"message":"Resource protected by organization SAML enforcement."}))
+  end
+
+  case req.path
+  when "/api/repos/owner/alpha"
+    return json_resp(500, %({"message":"boom"})) if mode == "keep_alpha"
+    return json_resp(200, repo_json("owner/alpha", "main"))
+  when "/api/repos/owner/ccharts"
+    return json_resp(200, repo_json("owner/ccharts", "master"))
+  when "/api/repos/owner/itui"
+    return json_resp(200, repo_json("owner/itui", "main"))
+  when "/api/repos/owner/notag"
+    return json_resp(200, repo_json("owner/notag", "trunk"))
+  when "/api/repos/orgbad/lib"
+    return json_resp(200, repo_json("orgbad/lib", "main"))
+  when "/api/repos/owner/many"
+    return json_resp(200, repo_json("owner/many", "main"))
+  when "/api/repos/owner/alpha/tags"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %([{"name":"v0.1.0","commit":{"sha":"a1"}},{"name":"v0.10.0","commit":{"sha":"a10"}},{"name":"v0.2.0","commit":{"sha":"a2"}},{"name":"v2.0.0","commit":{"sha":"a200"}},{"name":"latest","commit":{"sha":"alat"}}]))
+  when "/api/repos/owner/ccharts/tags"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %([{"name":"v3.0.0","commit":{"sha":"c30"}},{"name":"v3.1.0","commit":{"sha":"c31"}},{"name":"v0.2.0","commit":{"sha":"c02"}},{"name":"bindings/go/v3.2.0","commit":{"sha":"cgo"}}]))
+  when "/api/repos/owner/itui/tags"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %([{"name":"v0.1.0","commit":{"sha":"i01"}}]))
+  when "/api/repos/owner/notag/tags"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %([]))
+  when "/api/repos/orgbad/lib/tags"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %([{"name":"v0.1.0","commit":{"sha":"o1"}},{"name":"v0.2.0","commit":{"sha":"o2"}}]))
+  when "/api/repos/owner/many/tags"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    q = req.query || ""
+    items = if q.includes?("page=2")
+              (101..120).map { |n| %({"name":"v0.#{n}.0","commit":{"sha":"m#{n}"}}) }.join(",")
+            else
+              (1..100).map { |n| %({"name":"v0.#{n}.0","commit":{"sha":"m#{n}"}}) }.join(",")
+            end
+    return json_resp(200, "[#{items}]")
+  when "/api/repos/owner/alpha/commits/a10"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %({"commit":{"committer":{"date":"2026-12-08T00:00:00Z"}}}))
+  when "/api/repos/owner/alpha/commits/a2"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(500, %({"message":"transient"}))
+  when "/api/repos/owner/alpha/commits/a1"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(404, %({"message":"missing"}))
+  when "/api/repos/owner/ccharts/commits/c31"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %({"commit":{"committer":{"date":"2026-12-05T00:00:00Z"}}}))
+  when "/api/repos/owner/ccharts/commits/c30"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %({"commit":{"committer":{"date":"2026-11-05T00:00:00Z"}}}))
+  when "/api/repos/owner/itui/commits/i01"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %({"commit":{"committer":{"date":"2026-11-23T00:00:00Z"}}}))
+  when "/api/repos/orgbad/lib/commits/o2"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %({"commit":{"committer":{"date":"2026-12-07T00:00:00Z"}}}))
+  when "/api/repos/orgbad/lib/commits/o1"
+    state.lock { |s| s.version_api_calls += 1 }.or_panic
+    return json_resp(200, %({"commit":{"committer":{"date":"2026-11-07T00:00:00Z"}}}))
+  end
+
+  if req.path.ends_with?("/contributors")
+    return json_resp(200, %([{"login":"u"}]))
+  end
+  if req.path.ends_with?("/readme")
+    return json_resp(404, %({"message":"Not Found"}))
+  end
+  json_resp(404, %({"message":"Not Found"}))
+end
+
+STUB_DB = ".cache/versions_stub_test.db"
+NOTOKEN_DB = ".cache/versions_notoken_test.db"
+ORGBAD_DB = ".cache/versions_orgbad_test.db"
+REST_DB = ".cache/versions_rest_test.db"
+PAGING_DB = ".cache/versions_paging_test.db"
+[STUB_DB, NOTOKEN_DB, ORGBAD_DB, REST_DB, PAGING_DB].each { |p| delete_db(p) }
+
+db_a = open_database("sqlite3:./" + STUB_DB + "?foreign_keys=on").or_panic
+db_c = open_database("sqlite3:./" + NOTOKEN_DB + "?foreign_keys=on").or_panic
+db_c.exec("INSERT INTO overrides (repo) VALUES ('owner/alpha')").or_panic
+db_d = open_database("sqlite3:./" + ORGBAD_DB + "?foreign_keys=on").or_panic
+db_e = open_database("sqlite3:./" + REST_DB + "?foreign_keys=on").or_panic
+db_p = open_database("sqlite3:./" + PAGING_DB + "?foreign_keys=on").or_panic
+done = Channel(Nil).new
+group do |g|
+  g.spawn do
+    Server.serve(listener, workers: 1) { |req| handle_stub(req, state) }
+  end
+
+  g.spawn do
+    done.receive
+    listener.close
+  end
+
+  g.spawn(unit: :new) do
+    defer done.send(nil)
+    # Scenario A: With token + GraphQL batching + partial tag failure + major filter + 0-tag repo.
+    # Opened above on main unit before spawning worker.
+    imp_a = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
+    count_a = imp_a.run(db_a, STUB_DB)
+    assert count_a == 4
+    assert imp_a.failed.empty?
+    assert state.get { |s| s.raw_auth_headers }.or_panic == 0
+    assert state.get { |s| s.graphql_calls }.or_panic == 3
+    assert state.get { |s| s.version_api_calls }.or_panic <= 4 + 6
+
+    alpha_pkg = find_by_module(db_a, "github.com/owner/alpha").or_panic || raise "alpha missing"
+    assert alpha_pkg.default_branch == "main"
+    assert alpha_pkg.version == "v0.10.0" && alpha_pkg.released == "2026-12-08T00:00:00Z"
+    alpha_vers = versions_of(db_a, alpha_pkg.slug).or_panic
+    assert alpha_vers.map(&.tag) == ["v0.10.0", "v0.2.0", "v0.1.0"]
+    assert alpha_vers[0].iyi_mod_state == "present" && alpha_vers[0].date == "2026-12-08T00:00:00Z"
+    assert (alpha_vers[0].manifest || raise "m").requires[0].alias == "tui"
+    assert alpha_vers[1].iyi_mod_state == "absent" && alpha_vers[1].date == "2026-11-08T00:00:00Z" && alpha_vers[1].manifest.nil?
+    assert alpha_vers[2].iyi_mod_state == "unknown" && alpha_vers[2].date == "2026-10-08T00:00:00Z" && alpha_vers[2].manifest.nil?
+
+    ccharts_pkg = find_by_module(db_a, "github.com/owner/ccharts/v3").or_panic || raise "ccharts missing"
+    assert ccharts_pkg.default_branch == "master" && ccharts_pkg.version == "v3.1.0"
+    assert versions_of(db_a, ccharts_pkg.slug).or_panic.map(&.tag) == ["v3.1.0", "v3.0.0"]
+
+    itui_pkg = find_by_module(db_a, "github.com/owner/itui").or_panic || raise "itui missing"
+    itui_vers = versions_of(db_a, itui_pkg.slug).or_panic
+    assert itui_vers.size == 1 && (itui_vers[0].manifest || raise "m").module == "github.com/owner/old-tui"
+
+    notag_pkg = find_by_module(db_a, "github.com/owner/notag").or_panic || raise "notag missing"
+    assert notag_pkg.default_branch == "trunk" && notag_pkg.version == "" && notag_pkg.released == ""
+    assert versions_of(db_a, notag_pkg.slug).or_panic.empty?
+
+    # Scenario B: Subsequent run fails on owner/alpha (500) -> keeps version rows and default_branch.
+    state.lock { |s| s.reset("keep_alpha") }.or_panic
+    imp_b = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
+    assert imp_b.run(db_a, STUB_DB) == 4
+    alpha_kept = find_by_module(db_a, "github.com/owner/alpha").or_panic || raise "kept alpha missing"
+    assert alpha_kept.default_branch == "main"
+    assert versions_of(db_a, alpha_kept.slug).or_panic.map(&.tag) == ["v0.10.0", "v0.2.0", "v0.1.0"]
+    # Closed below.
+
+    # Scenario C: Without token -> latest tag date only, NULL for older tags, no GraphQL.
+    state.lock { |s| s.reset("no_token") }.or_panic
+    # Opened and seeded above.
+    imp_c = Importer.new(api_base, raw_base, "", sleep_on_search: false)
+    assert imp_c.run(db_c, NOTOKEN_DB) == 1
+    assert state.get { |s| s.graphql_calls }.or_panic == 0
+    nt_vers = versions_of(db_c, "alpha").or_panic
+    assert nt_vers.map(&.tag) == ["v0.10.0", "v0.2.0", "v0.1.0"]
+    assert nt_vers[0].date == "2026-12-08T00:00:00Z"
+    assert nt_vers[1].date.nil? && nt_vers[2].date.nil?
+    # Closed below.
+
+    # Scenario D: Org refuses token (403) -> falls back to without-token rule for that org.
+    state.lock { |s| s.reset("org_refused") }.or_panic
+    # Opened above.
+    imp_d = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
+    assert imp_d.run(db_d, ORGBAD_DB) == 1
+    assert imp_d.refused.includes?("orgbad")
+    assert state.get { |s| s.raw_auth_headers }.or_panic == 0
+    org_pkg = find_by_module(db_d, "github.com/orgbad/lib").or_panic || raise "orgbad missing"
+    assert org_pkg.default_branch == "main" && org_pkg.version == "v0.2.0" && org_pkg.released == "2026-12-07T00:00:00Z"
+    org_vers = versions_of(db_d, org_pkg.slug).or_panic
+    assert org_vers.size == 2 && org_vers[0].date == "2026-12-07T00:00:00Z" && org_vers[1].date.nil?
+    # Closed below.
+
+    # Scenario E: REST commit fallback (404 on /graphql) + 500/404 on individual tag commits -> NULL date, never fails module.
+    state.lock { |s| s.reset("rest_fallback") }.or_panic
+    # Opened above.
+    imp_e = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
+    assert imp_e.run(db_e, REST_DB) == 4
+    assert imp_e.failed.empty?
+    assert state.get { |s| s.version_api_calls }.or_panic <= 4 + 6
+    rest_vers = versions_of(db_e, "alpha").or_panic
+    assert rest_vers[0].date == "2026-12-08T00:00:00Z"
+    assert rest_vers[1].date.nil? && rest_vers[2].date.nil?
+    # Closed below.
+
+    # Scenario F: Paging past 100 tags up to 300 and capping at the newest 50.
+    state.lock { |s| s.reset("paging") }.or_panic
+    imp_p = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
+    assert imp_p.run(db_p, PAGING_DB) == 1
+    many_vers = versions_of(db_p, "many").or_panic
+    assert many_vers.size == 50 && many_vers[0].tag == "v0.120.0" && many_vers[49].tag == "v0.71.0"
+    assert (find_by_module(db_p, "github.com/owner/many").or_panic || raise "many").version == "v0.120.0"
+  end
+end
+
+[db_a, db_c, db_d, db_e, db_p].each(&.close)
+
+[STUB_DB, NOTOKEN_DB, ORGBAD_DB, REST_DB, PAGING_DB].each { |p| delete_db(p) }
+
+assert env_url("IYI_PACKS_UNSET_URL_TEST", "https://api.github.com") == "https://api.github.com"
+ENV["IYI_PACKS_CUSTOM_URL_TEST"] = "http://127.0.0.1:9999"
+assert env_url("IYI_PACKS_CUSTOM_URL_TEST", "https://api.github.com") == "http://127.0.0.1:9999"
+ENV.delete("IYI_PACKS_CUSTOM_URL_TEST")
+
+puts "versions: migration down/up, manifest parsing, readers, and stub import passed"
