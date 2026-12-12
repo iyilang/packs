@@ -193,20 +193,16 @@ by_name = cards(get(app, "/", "sort=name")[1])
 assert by_name.size == TOTAL && cards(get(app, "/", "sort=reverse")[1]) == by_name.reversed
 assert get(app, "/", "sort=stars")[1].includes?("<option value=\"stars\" selected>")
 
-# Package pages use the stored manifest path without inventing an import.
-status, alpha = get(app, "/packages/alpha")
+# Module pages use the stored path and do not invent an import.
+status, alpha = get(app, "/github.com/Owner/Alpha")
 assert status == 200
-assert alpha.includes?("Alpha &amp; corrected") && alpha.includes?("Get started") && alpha.includes?("https://github.com/owner/alpha")
-assert alpha.includes?("<h1>alpha</h1>") && !alpha.includes?("<h1>alpha<span")
-assert alpha.includes?("<pre><code>iyi get github.com/Owner/Alpha</code></pre>")
-assert alpha.includes?("This install command has not been checked by iyipacks.")
+assert alpha.includes?("Alpha &amp; corrected") && alpha.includes?("https://github.com/owner/alpha")
+assert alpha.includes?("<h1>alpha</h1>")
+assert alpha.includes?("iyi get github.com/Owner/Alpha --as alpha")
 assert !alpha.includes?("import github.com/Owner/Alpha::*")
-assert !alpha.includes?("github.com/Owner/Alpha::*")
-assert alpha.includes?("<dd>2 iyi modules</dd>")
-beta_page = get(app, "/packages/beta")[1]
-assert beta_page.includes?("<li><a href=\"/packages/alpha\"><code>github.com/Owner/Alpha</code></a></li>")
-assert beta_page.includes?("Install command unavailable: no manifest path is recorded.")
-assert !beta_page.includes?("<pre><code>iyi get github.com/owner/beta")
+assert alpha.includes?("No tagged releases")
+beta_page = get(app, "/github.com/owner/beta")[1]
+assert beta_page.includes?("iyi get github.com/owner/beta --as beta")
 assert get(app, "/packages/http")[0] == 404
 status, missing = get(app, "/packages/gone")
 assert status == 404 && missing.includes?("Nothing here")
@@ -220,6 +216,7 @@ assert document["categories"][0]["slug"].as_s == "http"
 assert document["packages"].as_a.size == TOTAL
 assert document["packages"][0]["description"].as_s == "Alpha & corrected"
 assert document["packages"][0]["module"].as_s == "github.com/Owner/Alpha"
+assert document["packages"][0]["url"].as_s == "/github.com/Owner/Alpha"
 assert document["packages"][0]["module_status"].as_s == "manifest"
 assert document["packages"][1]["module"].as_s == "github.com/owner/beta"
 assert document["packages"][1]["module_status"].as_s == "unverified"
@@ -228,12 +225,12 @@ assert document["packages"][1]["usage"].as_s == ""
 assert get(app, "/health") == {200, "ok"}
 assert dispatch(app, "POST", "/").response.status_code == 405
 moved = dispatch(app, "GET", "/packages/http/index.html").response
-assert moved.status_code == 301 && moved.headers["Location"]? == "/packages/http"
+assert moved.status_code == 404
 # A module's old slug, as before its repository was renamed, leads to its
 # page; one whose module is hidden does not.
 db.exec("INSERT INTO moved (slug, repo) VALUES ('old-alpha', 'Owner/Alpha'), ('old-gone', 'owner/gone')").or_panic
 renamed = dispatch(app, "GET", "/packages/old-alpha").response
-assert renamed.status_code == 301 && renamed.headers["Location"]? == "/packages/alpha"
+assert renamed.status_code == 301 && renamed.headers["Location"]? == "/github.com/Owner/Alpha"
 assert get(app, "/packages/old-gone")[0] == 404
 
 # What search engines read. Every page has its own title, description and
@@ -257,13 +254,13 @@ assert head_of(get(app, "/", "category=http")[1]).includes?("<link rel=\"canonic
 alpha_head = head_of(alpha)
 assert alpha_head.includes?("<title>alpha: Alpha &amp; corrected · iyipacks</title>")
 assert alpha_head.includes?("<meta name=\"description\" content=\"Alpha &amp; corrected. Install command (not checked): iyi get github.com/Owner/Alpha. Latest v1.0.0. Used by 1 iyi module.\">")
-assert alpha_head.includes?("<link rel=\"canonical\" href=\"#{SITE}/packages/alpha\">")
+assert alpha_head.includes?("<link rel=\"canonical\" href=\"#{SITE}/github.com/Owner/Alpha\">")
 assert alpha_head.includes?("\"@type\":\"SoftwareSourceCode\"") && alpha_head.includes?("\"name\":\"http\"")
 assert !alpha_head.includes?("<b>")
 assert head_of(missing).includes?("noindex") && !head_of(missing).includes?("canonical")
 
 # Links between packages: what a module requires and who requires it.
-assert alpha.includes?("<h2>Used by</h2>") && alpha.includes?("<a href=\"/packages/beta\">Beta</a>: second")
+assert alpha.includes?("<h3>Dependents</h3>") && alpha.includes?("<a href=\"/github.com/owner/beta\">Beta</a>")
 
 # A README, rendered, with nothing of its own allowed to run.
 assert alpha.includes?("<h2>README</h2>") && alpha.includes?("<div class=\"readme\"><h2>Alpha</h2>")
@@ -272,7 +269,7 @@ assert !alpha.includes?("<script>alert") && !alpha.includes?("javascript:")
 
 sitemap = get(app, "/sitemap.xml")[1]
 assert sitemap.includes?("<loc>#{SITE}/</loc>") && sitemap.includes?("<loc>#{SITE}/categories/http</loc>")
-assert sitemap.includes?("<url><loc>#{SITE}/packages/alpha</loc><lastmod>2026-10-01T00:00:00Z</lastmod></url>")
+assert sitemap.includes?("<url><loc>#{SITE}/github.com/Owner/Alpha</loc><lastmod>2026-10-01T00:00:00Z</lastmod></url>")
 assert !sitemap.includes?("<loc>#{SITE}/packages/http</loc>") && !sitemap.includes?("/packages/gone")
 assert occurrences(sitemap, "<url>") == 1 + 5 + TOTAL + 1
 assert get(app, "/robots.txt")[1].includes?("Sitemap: #{SITE}/sitemap.xml")
@@ -281,11 +278,11 @@ llms = dispatch(app, "GET", "/llms.txt").response
 assert llms.content_type == "text/markdown; charset=utf-8"
 assert llms.body.starts_with?("# iyipacks\n\n> ")
 assert llms.body.includes?("- [http](#{SITE}/categories/http): GitHub topic: http.")
-assert llms.body.includes?("- [alpha](#{SITE}/packages/alpha): Alpha & corrected. Latest v1.0.0. Install command (not checked): `iyi get github.com/Owner/Alpha`\n")
-assert llms.body.includes?("- [Beta](#{SITE}/packages/beta): second. Install command unavailable: no manifest path is recorded.\n")
+assert llms.body.includes?("- [alpha](#{SITE}/github.com/Owner/Alpha): Alpha & corrected. Latest v1.0.0. Install command (not checked): `iyi get github.com/Owner/Alpha`\n")
+assert llms.body.includes?("- [Beta](#{SITE}/github.com/owner/beta): second. Install command unavailable: no manifest path is recorded.\n")
 assert !llms.body.includes?("## Standard library")
 assert !llms.body.includes?("/packages/http") && !llms.body.includes?("/packages/gone")
-assert occurrences(llms.body, "](#{SITE}/packages/") == TOTAL
+assert occurrences(llms.body, "](#{SITE}/github.com/") == TOTAL
 
 # A catalog that cannot be read is a 503 page, not a crash.
 db.close

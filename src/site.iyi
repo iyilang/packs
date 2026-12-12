@@ -3,7 +3,7 @@ module src/site
 import std/digest::{SHA256}
 import std/file::{File}
 import std/list::{List}
-import std/json::{JSON}
+import std/json::{JSON, Any}
 import std/text
 import std/time::{Time}
 import std/uri::{URI}
@@ -22,6 +22,8 @@ import src/docs::*
 import src/docs_files::{docs_dir}
 import src/docs_links::{docs_details}
 import src/docs_locator::{DocsLocator, LocalDocsIndex, docs_license_allowed?, valid_local_version?}
+import src/versions::{versions_of}
+import src/module_page::{ModulePage}
 
 # The pages of the directory, rendered on each request from the catalog in
 # SQLite. The HTML is in the `.eiy` templates under src/views/, compiled into
@@ -97,27 +99,74 @@ def listing_page(db : Database, category : String, query : String, sort : String
   render "views/listing.eiy", "views/layout.eiy"
 end
 
-def detail_page(db : Database, slug : String, locator : DocsLocator) : String | StatusError | DBError
-  pack = find_package(db, slug)!
+def module_page(db : Database, env : Context, rest : String, locator : DocsLocator) : String | StatusError | DBError | Nil
+  path = "github.com/" + rest
+  return StatusError.new(404) if path.includes?("%") || path.includes?("\\") || path.split('/').any? { |part| part == "." || part == ".." || part.empty? }
+  listed = packages(db)!
+  matches = listed.select do |item|
+    name = item.module.downcase
+    candidate = path.downcase
+    !name.empty? && (candidate == name || candidate.starts_with?(name + "/") || candidate.starts_with?(name + "@"))
+  end
+  pack = matches.sorted_by { |item| item.module.size }.last?
   return StatusError.new(404) unless pack
-  categories = categories(db)!
-  category = categories.find { |c| c.slug == pack.category }
-  modules = slugs_by_module(db)!
+  remaining = path[pack.module.size, path.size - pack.module.size]
+  return env.redirect("/" + pack.module + remaining, 301) unless path.starts_with?(pack.module)
+
+  versions = versions_of(db, pack.slug)!
+  explicit = remaining.starts_with?("@")
+  selected = versions.first?
+  if explicit
+    pieces = remaining[1, remaining.size - 1].split("/", 2)
+    tag = pieces[0]
+    remaining = pieces.size == 2 ? "/" + pieces[1] : ""
+    # Legacy API exports remain available even when the catalog has no rows.
+    if remaining != "" && remaining != "/-/index.md" && remaining != "/-/module.json"
+      return docs_page(db, env, rest, locator)
+    end
+    selected = versions.find { |v| v.tag == tag }
+    return StatusError.new(404) unless selected
+  elsif remaining != "" && remaining != "/-/index.md" && remaining != "/-/module.json"
+    return docs_page(db, env, rest, locator)
+  end
+
   users = used_by(db, pack.module)!
+  page = ModulePage.new(pack, versions, selected, explicit, users, locator)
+  if remaining == "/-/index.md"
+    env.response.headers["X-Robots-Tag"] = "noindex"
+    return env.text(page.markdown, content_type: "text/markdown; charset=utf-8")
+  elsif remaining == "/-/module.json"
+    env.response.headers["X-Robots-Tag"] = "noindex"
+    return env.text(page.json, content_type: "application/json")
+  end
+
+  category = categories(db)!.find { |c| c.slug == pack.category }
   readme_source, readme_base = readme(db, pack.slug)!
   readme_html = readme_source.strip.empty? ? "" : render_markdown(readme_source, readme_base)
-  requires = pack.requires.split(' ').reject(&.empty?)
-  documentation = docs_details(locator, pack.repo || "")
-  now = Time.utc
-  docs_enabled = locator.local_enabled?
-  docs_allowed = docs_license?(pack)
-  versions = locator.local_versions(pack.module)
-  docs_latest = versions.empty? ? "" : versions.last
-  docs_reason = docs_latest.empty? ? "" : (locator.local_file(pack.module, docs_latest, ".error.txt") || "")
-  docs_built = !docs_latest.empty? && locator.local_has_json?(pack.module, docs_latest)
+  docs_link = locator.package_link(pack.module, pack.license)
+  if explicit
+    href = page.docs.href
+    docs_link = href && selected && page.docs.state == "built" ? {href, selected.tag} : nil
+  end
+  if docs_link && page.docs.source == "store" && !locator.store_record(pack.module, docs_link[1])
+    docs_link = nil
+  end
+  canonical = "/" + pack.module
+  latest = versions.first?
+  canonical += "@" + selected.tag if explicit && selected && latest && selected.tag != latest.tag
   meta = Meta.new(clip(pack.description.empty? ? "#{pack.name} for iyi" : "#{pack.name}: #{pack.description}", 60) + " · iyipacks",
-    clip(package_summary(pack, users.size)), "/packages/" + pack.slug, true, package_data(pack, category))
-  render "views/detail.eiy", "views/layout.eiy"
+    clip(package_summary(pack, users.size)), canonical, !explicit, package_data(pack, category), page.base)
+  render "views/module.eiy", "views/layout.eiy"
+end
+
+def package_redirect(db : Database, env : Context, slug : String) : String | StatusError | DBError | Nil
+  pack = find_package(db, slug)!
+  unless pack
+    moved = moved_to(db, slug)!
+    pack = find_package(db, moved)! if moved
+  end
+  return StatusError.new(404) unless pack && !pack.module.empty?
+  env.redirect("/" + pack.module, 301)
 end
 
 def docs_license?(pack : Package) : Bool
@@ -156,20 +205,16 @@ def docs_page(db : Database, env : Context, rest : String, locator : DocsLocator
   document = JSON.parse(source)
   module_name = remaining.empty? ? "" : remaining[1, remaining.size - 1]
   return StatusError.new(404) if !remaining.empty? && !remaining.starts_with?("/")
-  mod = module_name.empty? ? nil : doc_module(document, module_name)
-  return StatusError.new(404) if !module_name.empty? && !mod
-  canonical = "/" + package + (version == versions.last ? "" : "@" + version) + (module_name.empty? ? "" : "/" + module_name)
-  description = mod ? module_summary(mod) : pack.description
+  return StatusError.new(404) if module_name.empty?
+  mod = doc_module(document, module_name)
+  return StatusError.new(404) unless mod
+  canonical = "/" + package + (version == versions.last ? "" : "@" + version) + "/" + module_name
+  description = module_summary(mod)
   description = pack.description if description.empty?
-  title = (module_name.empty? ? pack.name : module_name) + " · iyi API reference"
+  title = module_name + " · iyi API reference"
   meta = Meta.new(title, clip(description), canonical, version == versions.last, docs_data(title, description, canonical))
-  if mod
-    body = module_content(mod, package)
-    render "views/docs_module.eiy", "views/layout.eiy"
-  else
-    body = module_overview(document, package, version)
-    render "views/docs_overview.eiy", "views/layout.eiy"
-  end
+  body = module_content(mod, package)
+  render "views/docs_module.eiy", "views/layout.eiy"
 end
 
 # The description search engines show for a package.
@@ -239,22 +284,12 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
   # A slug a module had before, as before its repository was renamed,
   # leads to its page now.
   router.get "/packages/:slug" do |env|
-    slug = env.params.url["slug"]
-    locator = DocsLocator.new(docs_root, docs_url, local_index)
-    case page = detail_page(db, slug, locator)
-    in String, DBError then page
-    in StatusError
-      case target = moved_to(db, slug)
-      in String then env.redirect("/packages/" + URI.encode_path_segment(target), 301)
-      in Nil then page
-      in DBError then target
-      end
-    end
+    package_redirect(db, env, env.params.url["slug"])
   end
 
   router.get "/github.com/*rest" do |env|
     locator = DocsLocator.new(docs_root, docs_url, local_index)
-    docs_page(db, env, env.params.url["rest"], locator)
+    module_page(db, env, env.params.url["rest"], locator)
   end
 
   router.get "/about" do |env|
@@ -267,7 +302,12 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
     in Array(Category)
       case listed = packages(db)
       in DBError then listed
-      in Array(Package) then env.json(Listing.new(found, listed))
+      in Array(Package)
+        result = JSON.parse(Listing.new(found, listed).to_json)
+        result["packages"].as_a.each do |item|
+          item.as_h["url"] = Any.new("/" + item["module"].as_s)
+        end
+        env.text(result.to_json, content_type: "application/json")
       end
     end
   end
@@ -287,7 +327,6 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
           next if versions.empty?
           state = locator.local_version(pack.module, versions.last)
           next unless state.state == "built"
-          docs_paths << "/" + pack.module
           state.modules.each { |mod| docs_paths << "/" + pack.module + "/" + mod }
         end
         env.xml(sitemap(found, listed, docs_paths))
@@ -330,7 +369,7 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
     env.redirect("/categories/" + URI.encode_path_segment(env.params.url["slug"]), 301)
   end
   router.get "/packages/:slug/index.html" do |env|
-    env.redirect("/packages/" + URI.encode_path_segment(env.params.url["slug"]), 301)
+    package_redirect(db, env, env.params.url["slug"])
   end
 
   router.error 404 do |env|

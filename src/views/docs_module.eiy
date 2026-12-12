@@ -1,5 +1,5 @@
 <section class="detail docs">
-<nav class="breadcrumbs"><a href="/<%= pack.module %>"><%= pack.name %> docs</a> / <%= module_name %></nav>
+<nav class="breadcrumbs"><a href="/<%= pack.module %>"><%= pack.name %></a> / <%= module_name %></nav>
 <h1><%= module_name %></h1>
 <p><%= version %></p>
 <% unless version == versions.last -%>
