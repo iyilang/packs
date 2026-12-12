@@ -1,6 +1,7 @@
 module src/site
 
 import std/digest::{SHA256}
+import std/env::{ENV}
 import std/file::{File}
 import std/list::{List}
 import std/json::{JSON}
@@ -21,6 +22,8 @@ import src/seo::*
 import src/docs::*
 import src/docs_files::{docs_dir}
 import src/docs_links::{docs_details}
+import src/card::{package_card}
+import src/search_page::{search_url}
 import src/docs_locator::{DocsLocator, LocalDocsIndex, docs_license_allowed?, valid_local_version?}
 
 # The pages of the directory, rendered on each request from the catalog in
@@ -45,9 +48,8 @@ ASSET_VERSION = SHA256.hexdigest(File.read("public/style.css") + File.read("publ
 # the modules pushed to last on top, the standard library after them.
 SORT_LABELS = List.new([
   {"updated", "Recently updated"},
-  {"packages", "Packages first"},
-  {"name", "Name A–Z"},
-  {"reverse", "Name Z–A"},
+  {"name", "Name A-Z"},
+  {"reverse", "Name Z-A"},
   {"stars", "Most stars"},
   {"used", "Most used"},
 ])
@@ -75,10 +77,8 @@ def summary(pack : Package, now : Time) : String
   parts.join(" · ")
 end
 
-# The listing of *category* ("" for all) with the search and sort the
-# visitor chose. A search or another sort order is followed by search
-# engines but not listed: the plain listing is the page to find.
-def listing_page(db : Database, category : String, query : String, sort : String) : String | DBError
+# The listing of a category with the search and sort the visitor chose.
+def listing_page(db : Database, category : String, query : String, sort : String, locator : DocsLocator) : String | DBError
   categories = categories(db)!
   category = "" unless categories.any? { |c| c.slug == category }
   sort = DEFAULT_SORT unless SORT_LABELS.any? { |option| option[0] == sort }
@@ -95,6 +95,32 @@ def listing_page(db : Database, category : String, query : String, sort : String
            Meta.new("iyipacks: iyi packages and modules", SITE_DESCRIPTION, "/", plain, plain ? website_data : "")
          end
   render "views/listing.eiy", "views/layout.eiy"
+end
+
+def search_page(db : Database, env : Context, locator : DocsLocator) : String | StatusError | DBError
+  query = (env.params.query["q"]? || "").strip
+  sort = env.params.query["sort"]? || "dependents"
+  sort = "dependents" if sort == "used" || !["dependents", "stars", "updated", "name"].includes?(sort)
+  license = env.params.query["license"]? || ""
+  license = "~none" if license == "_none"
+  topic = env.params.query["topic"]? || env.params.query["category"]? || ""
+  min_stars = env.params.query["min_stars"]? || ""
+  minimum = min_stars.to_i? || 0
+  minimum = 0 if minimum < 0
+  has_docs = env.params.query["has_docs"]? == "true"
+  page = env.params.query["page"]?.try(&.to_i?) || 1
+  page = 1 if page < 1
+  categories = categories(db)!
+  licenses = licenses(db)!
+  matches = search_packages(db, query, topic, license, minimum, sort)!
+  matches = matches.select { |pack| locator.latest_built?(pack.module, pack.version, pack.license) } if has_docs
+  total = matches.size
+  pages = [(total + 9) // 10, 1].max
+  return StatusError.new(404) if total > 0 && page > pages
+  packages = page <= pages ? matches[(page - 1) * 10, 10] : ([] of Package)
+  now = Time.utc
+  meta = Meta.new(query.empty? ? "Browse modules · iyipacks" : "Search: #{query} · iyipacks", "Search the iyi package directory.", nil, false)
+  render "views/search.eiy", "views/layout.eiy"
 end
 
 def detail_page(db : Database, slug : String, locator : DocsLocator) : String | StatusError | DBError
@@ -196,9 +222,8 @@ def unavailable_page : String
   meta = Meta.new("Unavailable · iyipacks", "The catalog cannot be read right now.", nil, false)
   render "views/unavailable.eiy", "views/layout.eiy"
 end
-
-def listing_for(db : Database, env : Context, category : String) : String | DBError
-  listing_page(db, env.params.query["category"]? || category, env.params.query["q"]? || "", env.params.query["sort"]? || DEFAULT_SORT)
+def listing_for(db : Database, env : Context, category : String, locator : DocsLocator) : String | DBError
+  listing_page(db, env.params.query["category"]? || category, env.params.query["q"]? || "", env.params.query["sort"]? || DEFAULT_SORT, locator)
 end
 
 # The site as one router over *db*. packs.iyi serves it; a test dispatches
@@ -213,9 +238,18 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
     # The numbers change only when the catalog is imported.
     env.response.headers["Cache-Control"] = "public, max-age=300"
   end
-
   router.get "/" do |env|
-    listing_for(db, env, "")
+    listing_for(db, env, "", DocsLocator.new(docs_root, docs_url, local_index))
+  end
+
+  router.get "/search" do |env|
+    query = env.params.query["q"]? || ""
+    if query.bytesize > 256
+      StatusError.new(400)
+    else
+      locator = DocsLocator.new(docs_root, docs_url, local_index)
+      search_page(db, env, locator)
+    end
   end
 
   # A category's own page; its filters still search every category.
@@ -223,9 +257,8 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
     slug = env.params.url["slug"]
     case found = categories(db)
     in DBError then found
-    in Array(Category)
       if found.any? { |c| c.slug == slug }
-        listing_for(db, env, slug)
+        listing_for(db, env, slug, DocsLocator.new(docs_root, docs_url, local_index))
       elsif slug == "other" && found.any? { |c| c.slug == "~uncategorized" }
         env.redirect("/categories/~uncategorized", 302)
       elsif ["web", "data", "text", "system", "utilities", "other"].includes?(slug)

@@ -108,6 +108,25 @@ pub def packages(db : Database, query : String = "", category : String = "", sor
                "ORDER BY " + order_by(sort), category, needle, as: Package)
 end
 
+pub def licenses(db : Database) : Array(String) | DBError
+  db.query_all("SELECT DISTINCT license FROM listed WHERE license <> '' ORDER BY license", as: String)
+end
+
+pub def search_packages(db : Database, query : String, topic : String, license : String, min_stars : Int32, sort : String) : Array(Package) | DBError
+  order = case sort
+          when "stars" then "stars IS NULL, stars DESC, " + DEFAULT_ORDER
+          when "updated" then "pushed IS NULL, pushed DESC, " + DEFAULT_ORDER
+          when "name" then DEFAULT_ORDER
+          else "dependents IS NULL, dependents DESC, stars IS NULL, stars DESC, " + DEFAULT_ORDER
+          end
+  db.query_all("SELECT " + COLUMNS + " FROM listed " +
+    "WHERE (?1 = '' OR instr(lower(name || ' ' || module || ' ' || COALESCE(repo, '') || ' ' || description || ' ' || topics), ?1) > 0) " +
+    "AND (?2 = '' OR (?2 = '~uncategorized' AND category = ?2) OR slug IN (SELECT slug FROM package_topics WHERE topic = ?2)) " +
+    "AND (?3 = '' OR (?3 = '~none' AND license = '') OR license = ?3) " +
+    "AND COALESCE(stars, 0) >= ?4 ORDER BY " + order,
+    query.strip.downcase, topic, license, min_stars, as: Package)
+end
+
 pub def find_package(db : Database, slug : String) : Package | Nil | DBError
   db.query_one?("SELECT #{COLUMNS} FROM listed WHERE slug = ?", slug, as: Package)
 end
