@@ -1,0 +1,56 @@
+module search_test
+
+import std/file::{File}
+import web/iyi_web/router::{RouteHandler}
+import web/iyi_web/harness::*
+import src/storage::{open_database}
+import src/site::{site_routes}
+
+path = File.tempfile("packs-search-test")
+db = open_database("sqlite3:" + path + "?foreign_keys=on").or_panic
+insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, dependents, pushed, version, topics, license) VALUES (?, ?, ?, ?, 'other', ?, '', '', 'GitHub', ?, ?, ?, ?, ?, ?)"
+(1..24).each do |i|
+  slug = "item#{i}"
+  owner = i <= 4 ? "nejdetkadir" : "someone"
+  topics = i <= 6 ? "json" : ""
+  license = i <= 8 ? "MIT" : ""
+  db.exec(insert, slug, slug, "github.com/#{owner}/#{slug}", "#{owner}/#{slug}", "A module", i.to_i64, i.to_i64, "2026-01-01T00:00:00Z", "v1.0.0", topics, license).or_panic
+end
+db.exec(insert, "db", "db", "github.com/iyilang/db", "iyilang/db", "Database", 10_i64, 30_i64, "2026-01-01T00:00:00Z", "v0.6.0", "database", "MIT").or_panic
+app = RouteHandler.new(site_routes(db, "", "", "testdata/docs"))
+
+def get(app : RouteHandler, query : String)
+  dispatch(app, http_request("GET", "/search", query)).response
+end
+
+def cards(html : String) : Int32
+  html.split("<article class=\"package\">").size - 1
+end
+
+owner = get(app, "q=nejdetkadir")
+assert owner.status_code == 200 && cards(owner.body) == 4
+assert owner.body.includes?("github.com/nejdetkadir/item1")
+assert owner.body.includes?("name=\"robots\" content=\"noindex, follow\"")
+assert !owner.body.includes?("rel=\"canonical\"")
+assert cards(get(app, "license=MIT").body) == 9
+assert cards(get(app, "license=~none").body) == 10
+assert cards(get(app, "license=_none&page=2").body) == 6
+assert cards(get(app, "topic=json").body) == 6
+assert cards(get(app, "category=json").body) == 6
+assert cards(get(app, "topic=~uncategorized&page=2").body) == 8
+assert cards(get(app, "min_stars=20").body) == 5
+built = get(app, "has_docs=true")
+assert cards(built.body) == 1
+assert built.body.includes?("href=\"/github.com/iyilang/db\"")
+assert built.body.includes?("aria-label=\"Docs for db\">Docs</a> · MIT")
+second = get(app, "page=2&sort=name")
+assert second.status_code == 200 && cards(second.body) == 10
+assert second.body.includes?("Page 2 of 3")
+assert second.body.includes?("sort=name&amp;page=3")
+assert get(app, "page=4").status_code == 404
+assert cards(get(app, "page=0").body) == 10
+assert get(app, "q=" + ("x" * 257)).status_code == 400
+assert cards(get(app, "q=no-such-module&page=999").body) == 0
+
+db.close
+File.delete(path)

@@ -31,7 +31,7 @@ pub def package_card(pack : Package, categories : Array(Category), locator : Doc
     unless docs.nil? && pack.license.empty?
       html << "<span class=\"package-links\">"
       if docs
-        html << "<a href=\"" << HTML.escape(docs[0]) << "\">Docs<span class=\"visually-hidden\"> for " << HTML.escape(pack.name) << "</span></a>"
+        html << "<a href=\"" << HTML.escape(docs[0]) << "\" aria-label=\"Docs for " << HTML.escape(pack.name) << "\">Docs</a>"
         html << " · " unless pack.license.empty?
       end
       html << HTML.escape(pack.license) unless pack.license.empty?

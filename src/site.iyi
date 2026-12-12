@@ -108,7 +108,7 @@ def search_page(db : Database, env : Context, locator : DocsLocator) : String | 
   minimum = min_stars.to_i? || 0
   minimum = 0 if minimum < 0
   has_docs = env.params.query["has_docs"]? == "true"
-  page = env.params.query["page"]?.try(&.to_i?) || 1
+  page = (env.params.query["page"]? || "").to_i? || 1
   page = 1 if page < 1
   categories = categories(db)!
   licenses = licenses(db)!
@@ -257,6 +257,7 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
     slug = env.params.url["slug"]
     case found = categories(db)
     in DBError then found
+    in Array(Category)
       if found.any? { |c| c.slug == slug }
         listing_for(db, env, slug, DocsLocator.new(docs_root, docs_url, local_index))
       elsif slug == "other" && found.any? { |c| c.slug == "~uncategorized" }
