@@ -28,8 +28,9 @@ pub struct Meta
   getter index : Bool
   # JSON-LD, empty for none.
   getter structured : String
+  getter alternate_base : String?
 
-  def initialize(@title : String, @description : String, @path : String? = nil, @index : Bool = true, @structured : String = "")
+  def initialize(@title : String, @description : String, @path : String? = nil, @index : Bool = true, @structured : String = "", @alternate_base : String? = nil)
   end
 
   def canonical : String?
@@ -107,7 +108,7 @@ pub def category_data(category : Category) : String
 end
 
 pub def package_data(pack : Package, category : Category?) : String
-  path = "/packages/" + pack.slug
+  path = "/" + pack.module
   trail = [{"Packages", "/"}]
   trail << {category.name, "/categories/" + category.slug} if category
   trail << {pack.name, path}
@@ -161,7 +162,7 @@ pub def sitemap(categories : Array(Category), packages : Array(Package), docs_pa
     xml << "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
     sitemap_url(xml, "/", nil)
     categories.each { |c| sitemap_url(xml, "/categories/" + c.slug, nil) }
-    packages.each { |pack| sitemap_url(xml, "/packages/" + pack.slug, pack.pushed) }
+    packages.each { |pack| sitemap_url(xml, "/" + pack.module, pack.pushed) }
     docs_paths.each { |path| sitemap_url(xml, path, nil) }
     sitemap_url(xml, "/about", nil)
     xml << "</urlset>\n"
@@ -201,7 +202,7 @@ pub def llms_txt(categories : Array(Category), packages : Array(Package)) : Stri
 end
 
 def llms_package(md : String::Builder, pack : Package) : Nil
-  md << "- [" << one_line(pack.name) << "](" << SITE_URL << "/packages/" << pack.slug << "): "
+  md << "- [" << one_line(pack.name) << "](" << SITE_URL << "/" << pack.module << "): "
   md << one_line(pack.description).rstrip('.') << ". " unless pack.description.empty?
   md << "Latest " << one_line(pack.version) << ". " unless pack.version.empty?
   if pack.usage.empty?

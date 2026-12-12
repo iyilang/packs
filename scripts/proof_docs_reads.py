@@ -348,9 +348,9 @@ def main():
         packs_env = prepare_packs_database(root, packs_server, env, identity)
         status, _, body, counts, opened, attempted = trace_request(
             root, packs_server, strace, packs_env, store, identity["index"],
-            "pack-detail", "/packages/proof", port_key="PACKS_PORT")
-        check(status == 200 and b"Documentation is available." in body and
-              (identity["selected_package"] + "@" + identity["selected_tag"]).encode() in body,
+            "pack-detail", "/" + identity["selected_package"], port_key="PACKS_PORT")
+        check(status == 200 and b"Read the API docs" in body and
+              ('href="https://docs.example.invalid/' + identity["selected_package"] + '"').encode() in body,
               "pack detail did not render the documented version")
         check(opened[identity["selected_record"]] > 0 and not attempted and
               set(counts) == {identity["selected_record"]},
@@ -362,7 +362,7 @@ def main():
             record_file.unlink()
             status, _, body, _, _, attempted = trace_request(
                 root, packs_server, strace, packs_env, store, identity["index"],
-                "pack-detail-missing-record", "/packages/proof", port_key="PACKS_PORT")
+                "pack-detail-missing-record", "/" + identity["selected_package"], port_key="PACKS_PORT")
             check(status == 200 and b"Documentation status is unavailable." in body and
                   attempted[identity["selected_record"]] > 0,
                   "pack detail negative control did not detect a missing record")

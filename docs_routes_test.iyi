@@ -20,6 +20,8 @@ File.delete(path) if File.exists?(path)
 db = open_database("sqlite3:./" + path + "?foreign_keys=on").or_panic
 db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT").or_panic
+db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod_state) VALUES ('db', 0, 'v0.6.0', 'abc', 'absent'), ('db', 1, 'v0.5.0', 'def', 'absent'), ('db', 2, 'v0.4.0', 'ghi', 'absent')").or_panic
+db.exec("UPDATE versions SET iyi_mod = ?, iyi_mod_state = 'present' WHERE slug = 'db' AND tag = 'v0.5.0'", "module github.com/other/db\nrequire github.com/example/library v1.2.3 as library\nreplace github.com/example/library => ../library").or_panic
 app = RouteHandler.new(site_routes(db))
 
 def get(app : RouteHandler, path : String) : {Int32, String}
@@ -63,14 +65,39 @@ assert !page.includes?("noindex, follow")
 status, old = get(app, base + "@v0.5.0/db")
 assert status == 200 && old.includes?("noindex, follow")
 assert old.includes?("<link rel=\"canonical\" href=\"https://packs.iyi.dev/github.com/iyilang/db@v0.5.0/db\">")
-status, failed = get(app, base + "@v0.4.0")
+status, failed = get(app, base + "@v0.4.0/db")
 assert status == 404 && failed.includes?("Documentation generation failed.")
 [base + "@v1.2.3", base + "@v0.6.0/unknown", base + "@v0.6.0/../db", base + "@v0.6.0/%2e%2e/db", base + "@v0.6.0-beta", "/github.com/other/db"].each do |invalid|
   assert get(app, invalid)[0] == 404
 end
 overview = get(app, base)[1]
-assert overview.includes?("<ul class=\"docs-module-list\">")
+assert overview.includes?("<h1>db</h1>") && overview.includes?("Read the API docs")
 assert !overview.includes?("package-icon")
+assert overview.includes?("3 versions") && overview.includes?("badge-latest")
+old_module = get(app, base + "@v0.5.0")[1]
+assert old_module.includes?("noindex, follow") && old_module.includes?("href=\"https://packs.iyi.dev/github.com/iyilang/db@v0.5.0\"")
+latest_module = get(app, base + "@v0.6.0")[1]
+assert latest_module.includes?("noindex, follow") && latest_module.includes?("href=\"https://packs.iyi.dev/github.com/iyilang/db\"")
+case_redirect = dispatch(app, "GET", "/github.com/IyiLang/DB@v0.5.0/-/index.md").response
+assert case_redirect.status_code == 301 && case_redirect.headers["Location"]? == base + "@v0.5.0/-/index.md"
+redirect = dispatch(app, "GET", "/packages/db").response
+assert redirect.status_code == 301 && redirect.headers["Location"]? == base
+md = dispatch(app, "GET", base + "@v0.5.0/-/index.md").response
+assert md.status_code == 200 && md.content_type == "text/markdown; charset=utf-8" && md.headers["X-Robots-Tag"]? == "noindex"
+assert md.body.includes?("# db") && md.body.includes?("v0.5.0")
+data = dispatch(app, "GET", base + "/-/module.json").response
+assert data.status_code == 200 && data.content_type == "application/json" && data.headers["X-Robots-Tag"]? == "noindex"
+parsed = JSON.parse(data.body)
+assert parsed["schema"].as_i == 1 && parsed["selected_version"].as_s == "v0.6.0"
+assert parsed["versions"].as_a.size == 3 && parsed["install"]["get"].as_s == "iyi get github.com/iyilang/db --as db"
+assert parsed["release"]["tag"].as_s == "v0.6.0"
+old_data = JSON.parse(dispatch(app, "GET", base + "@v0.5.0/-/module.json").response.body)
+assert old_data["install"]["get"].as_s == "iyi get github.com/other/db@v0.5.0 --as db"
+assert old_data["install"]["refused"].as_s.includes?("iyi get refuses this tag")
+assert old_data["release"]["iyi_mod"]["require"][0]["alias"].as_s == "library"
+assert old_data["release"]["iyi_mod"]["replace"].as_a.size == 1
+assert old_module.includes?("iyi get refuses this tag")
+assert get(app, base + "@v9.9.9")[0] == 404
 sitemap = get(app, "/sitemap.xml")[1]
 assert sitemap.includes?("https://packs.iyi.dev/github.com/iyilang/db/db")
 assert !sitemap.includes?("github.com/iyilang/db@v0.5.0")
@@ -79,5 +106,5 @@ attack = JSON.parse("{\"module\":\"evil\",\"api\":{\"types\":[],\"impls\":[],\"f
 rendered = module_content(attack, "github.com/iyilang/db")
 assert rendered.includes?("&lt;script&gt;") && !rendered.includes?("<script>")
 db.exec("UPDATE packages SET license = ? WHERE slug = ?", "NOASSERTION", "db").or_panic
-assert get(app, base)[0] == 404
-assert get(app, "/packages/db")[1].includes?("licence is not on the redistribution allowlist")
+assert get(app, base)[0] == 200
+assert get(app, base)[1].includes?("licence is not on the redistribution allowlist")

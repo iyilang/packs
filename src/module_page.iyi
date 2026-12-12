@@ -1,0 +1,196 @@
+module src/module_page
+
+import std/json::{JSON, Any}
+import std/text
+import src/catalog::{Package}
+import src/versions::{Version}
+import src/docs_locator::{DocsLocator, DocsState}
+import src/imports::{package_alias, get_line, import_line, example_module}
+import src/modules::{gettable_path}
+
+pub struct ModulePage
+  getter pack : Package
+  getter versions : Array(Version)
+  getter selected : Version?
+  getter explicit : Bool
+  getter users : Array(Package)
+  getter docs : DocsState
+  getter get : String
+  getter alias_name : String
+  getter requirement : String?
+  getter import_example : String?
+  getter refused : String?
+  getter checked : Bool?
+  getter store_verified : Bool
+
+  def initialize(@pack : Package, @versions : Array(Version), @selected : Version?, @explicit : Bool, @users : Array(Package), locator : DocsLocator)
+    selected = @selected
+    tag = selected ? selected.tag : ""
+    @docs = locator.version(@pack.module, tag, @pack.license)
+    manifest = selected ? selected.manifest : nil
+    path = (manifest ? manifest.module : nil) || @pack.module
+    @alias_name = package_alias(path)
+    @get = get_line(path, @explicit ? tag : "", @alias_name)
+    @requirement = selected ? "require #{path} #{tag} as #{@alias_name}" : nil
+    @refused = manifest && manifest.module && !gettable_path("module " + path, @pack.repo || "") ? "iyi get refuses this tag: its iyi.mod names #{path}" : nil
+    @import_example = nil
+    @checked = nil
+    record = locator.store_record(@pack.module, tag)
+    @store_verified = @docs.source != "store" || !record.nil?
+    @docs = DocsState.new("none", "Documentation status is unavailable.", nil, "store") unless @store_verified
+    if record
+      install = record["install"]?
+      get = install ? install["get"]? : nil
+      command = get ? get["command"]? : nil
+      ok = get ? get["ok"]? : nil
+      @checked = ok.as_bool? if command && command.as_s? == @get && ok
+      if @docs.state == "built"
+        imports = record["imports"]?
+        if imports
+          entries = imports.as_a? || [] of Any
+          entry = entries.find { |item| kind = item["kind"]?; kind ? kind.as_s? == "example" : false }
+          if entry
+            line = entry["line"]?
+            @import_example = line.as_s? if line
+          end
+        end
+      end
+    end
+    if selected && @docs.state == "built" && @docs.source == "local"
+      if source = locator.local_file(@pack.module, selected.tag, ".json")
+        if mod = example_module(path, JSON.parse(source))
+          @import_example = import_line(path, mod, "", @alias_name)
+        end
+      end
+    end
+  end
+
+  def base : String
+    selected = @selected
+    "/" + @pack.module + (@explicit && selected ? "@" + selected.tag : "")
+  end
+
+  def markdown : String
+    String.build do |buffer|
+      buffer << "# " << @pack.name << "\n\n`" << @pack.module << "`\n\n" << @pack.description << "\n\n"
+      buffer << "- Stars: " << (@pack.stars || 0).to_s << "\n- Dependents: " << @users.size.to_s << "\n- License: " << (@pack.license.empty? ? "not declared" : @pack.license) << "\n- Topics: " << (@pack.topics.empty? ? "none" : @pack.topics) << "\n- Repository: " << @pack.source << "\n"
+      if href = @docs.href
+        buffer << "- Docs: " << href << "\n" if @docs.state == "built"
+      end
+      buffer << "\n## Installation\n\n```sh\n" << @get << "\n```\n\n"
+      if line = @requirement
+        buffer << "```\n" << line << "\n```\n\n"
+      end
+      if line = @import_example
+        buffer << "```iyi\n" << line << "\n```\n\n"
+      end
+      if version = @selected
+        buffer << "## " << version.tag << "\n\n- Tagged: " << (version.date || "unknown") << "\n- Commit: " << version.commit_sha << "\n- API docs: " << @docs.state << "\n\n## Requires\n\n"
+        if manifest = version.manifest
+          if manifest.requires.empty?
+            buffer << "None.\n"
+          else
+            manifest.requires.each { |req| buffer << "- " << req.path << " " << req.version << "\n" }
+          end
+        else
+          buffer << "Unknown: no iyi.mod at this tag.\n"
+        end
+      end
+      buffer << "\n## Versions\n\n"
+      buffer << "No tagged releases.\n" if @versions.empty?
+      @versions.each { |version| buffer << "- " << version.tag << " (" << (version.date || "unknown") << ")\n" }
+    end
+  end
+
+  def json : String
+    JSON.build do |json|
+      json.object do
+        json.field("schema", 1)
+        json.field("module", @pack.module)
+        json.field("url", "/" + @pack.module)
+        json.field("slug", @pack.slug)
+        json.field("name", @pack.name)
+        json.field("repo", @pack.repo)
+        json.field("description", @pack.description)
+        json.field("source", @pack.source)
+        json.field("homepage", @pack.homepage)
+        json.field("license", @pack.license)
+        json.field("topics") { json.array { @pack.topics.split.each { |topic| json.string(topic) } } }
+        json.field("stars", @pack.stars)
+        json.field("forks", @pack.forks)
+        json.field("issues", @pack.issues)
+        json.field("watchers", @pack.watchers)
+        json.field("contributors", @pack.contributors)
+        json.field("created", @pack.created)
+        json.field("pushed", @pack.pushed)
+        json.field("default_branch", @pack.default_branch)
+        json.field("dependents") { json.array { @users.each { |user| json.string(user.module) } } }
+        latest = @versions.first?
+        selected = @selected
+        json.field("latest_version", latest ? latest.tag : nil)
+        json.field("selected_version", selected ? selected.tag : nil)
+        json.field("versions") do
+          json.array do
+            @versions.each do |v|
+              json.object do
+                json.field("tag", v.tag)
+                json.field("date", v.date)
+                json.field("commit", v.commit_sha)
+                json.field("iyi_mod", v.iyi_mod_state)
+              end
+            end
+          end
+        end
+        json.field("release") do
+          if v = @selected
+            json.object do
+              json.field("tag", v.tag)
+              json.field("date", v.date)
+              json.field("commit", v.commit_sha)
+              json.field("iyi_mod") do
+                if manifest = v.manifest
+                  json.object do
+                    json.field("module", manifest.module)
+                    json.field("require") do
+                      json.array do
+                        manifest.requires.each do |req|
+                          json.object do
+                            json.field("path", req.path)
+                            json.field("version", req.version)
+                            json.field("alias", req.alias)
+                          end
+                        end
+                      end
+                    end
+                    json.field("replace") { json.array { manifest.replaces.each { |item| json.string(item) } } }
+                  end
+                else
+                  json.null
+                end
+              end
+            end
+          else
+            json.null
+          end
+        end
+        json.field("install") do
+          json.object do
+            json.field("get", @get)
+            json.field("alias", @alias_name)
+            json.field("require", @requirement)
+            json.field("import", @import_example)
+            json.field("refused", @refused)
+            json.field("checked", @checked)
+          end
+        end
+        json.field("docs") do
+          json.object do
+            json.field("state", @docs.state)
+            json.field("url", @docs.state == "built" ? @docs.href : nil)
+            json.field("reason", @docs.reason)
+          end
+        end
+      end
+    end
+  end
+end

@@ -116,8 +116,11 @@ standard-library content or group changes produce a different generation.
 |---|---|
 | `/` | Every package, the most recently pushed first; `?q=`, `?category=` and `?sort=` (`packages`, `name`, `reverse`, `stars`, `used`, `updated`) search, filter and sort |
 | `/categories/:slug` | One category |
-| `/packages/:slug` | A package: install command, source, GitHub numbers, what it requires and what uses it, its README; a slug the module had before, as before its repository was renamed, redirects (301) to it |
-| `/github.com/OWNER/REPO[@VERSION][/MODULE]` | API overview or module reference for an allowed package and version |
+| `/packages/:slug` | Redirects to the module page, including for renamed slugs |
+| `/github.com/OWNER/REPO[@VERSION]` | Module page with installation, dependencies, releases, and README |
+| `/github.com/OWNER/REPO[@VERSION]/-/index.md` | Module page as Markdown |
+| `/github.com/OWNER/REPO[@VERSION]/-/module.json` | Module data as JSON |
+| `/github.com/OWNER/REPO[@VERSION]/MODULE` | API reference for an allowed package and version |
 | `/github.com/OWNER/REPO[@VERSION]/-/exports.json` | The compiler's stored exports JSON |
 | `/about` | About the directory |
 | `/packages.json` | The catalog as JSON |

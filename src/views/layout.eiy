@@ -8,6 +8,10 @@
 <meta name="theme-color" content="#141418" media="(prefers-color-scheme: dark)">
 <title><%= meta.title %></title>
 <meta name="description" content="<%= meta.description %>">
+<% if alternate = meta.alternate_base -%>
+<link rel="alternate" type="text/markdown" href="<%= alternate %>/-/index.md">
+<link rel="alternate" type="application/json" href="<%= alternate %>/-/module.json">
+<% end -%>
 <% if canonical = meta.canonical -%>
 <link rel="canonical" href="<%= canonical %>">
 <meta property="og:url" content="<%= canonical %>">
@@ -46,7 +50,7 @@
 </nav>
 <a class="header-link" href="https://iyi.dev/" target="_blank" rel="noopener noreferrer">iyi language ↗</a>
 </header>
-<main id="main"><%= content %></main>
+<main id="main" tabindex="-1"><%= content %></main>
 <section class="closing">
 <div class="eyebrow">THE FIRST PACKAGES. YOURS COULD BE NEXT.</div>
 <h2>Build something <em>iyi.</em></h2>
