@@ -417,4 +417,60 @@ function_exports = JSON.parse(%({"functions":{"package":"std","modules":[{"modul
 function_search = DocsRenderer.new(function_catalog, function_exports).page("/search/-/index.md", "find_sample").body
 assert function_search.includes?("](/std/search#functions-0)")
 
+# Indexability comes from the rendered content, including 200 build states.
+index_renderer = DocsRenderer.new(bundle["catalog"], bundle["exports"], "https://docs.iyi.dev")
+["/", "/browse", "/std", "/packages", "/std/json", "/std/json/Any", "/github.com/iyilang/miyrate"].each do |path|
+  page = index_renderer.page(path)
+  assert page.status == 200 && page.indexable
+  assert page.body.includes?("<link rel=\"canonical\" href=\"https://docs.iyi.dev#{path}\">")
+end
+["/search", "/github.com/iyilang/miyrate/versions", "/github.com/iyilang/miyrate@v0.2.0",
+ "/github.com/iyilang/miyrate@v0.1.0", "/std/json/-/index.md",
+ "/std/json/-/exports.json", "/std/json/NoSuchType"].each do |path|
+  page = index_renderer.page(path)
+  assert !page.indexable && !page.body.includes?("rel=\"canonical\"")
+end
+assert renamed.page("/github.com/example/no-release").status == 200
+assert !renamed.page("/github.com/example/no-release").indexable
+assert !home.body.includes?("rel=\"canonical\"")
+["@", "@/miyrate/core", "@/-/index.md", "@/-/exports.json"].each do |suffix|
+  path = "/github.com/iyilang/miyrate" + suffix
+  page = index_renderer.page(path)
+  assert page.status == 404 && !page.indexable
+  assert !page.body.includes?("rel=\"canonical\"")
+  assert index_renderer.objects_for(path).empty?
+end
+root_alias = index_renderer.page("/github.com/iyilang/miyrate/")
+assert root_alias.status == 200 && root_alias.indexable
+assert root_alias.body.includes?("<link rel=\"canonical\" href=\"https://docs.iyi.dev/github.com/iyilang/miyrate\">")
+
+
+# Compiler-provided symbol names cannot break out of a canonical attribute.
+unsafe_name = "<img onerror='bad'>"
+unsafe_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/x","status":"built","exports":"x"}],"exports":{"std/x":"x"}}}))
+unsafe_exports = JSON.parse(%({"x":{"package":"std","modules":[{"module":"std/x","types":[{"name":"<img onerror='bad'>","kind":"class","visibility":"pub"}]}]}}))
+unsafe_renderer = DocsRenderer.new(unsafe_catalog, unsafe_exports, "https://docs.iyi.dev")
+unsafe_page = unsafe_renderer.page("/std/x/" + unsafe_name)
+assert unsafe_page.status == 200 && unsafe_page.indexable
+assert unsafe_page.body.includes?("href=\"https://docs.iyi.dev/std/x/%3Cimg%20onerror%3D%27bad%27%3E\"")
+assert !unsafe_page.body.includes?("href=\"https://docs.iyi.dev/std/x/<img")
+
+# Catalog names that collide with reserved routes do not enter the sitemap.
+collision_catalog = JSON.parse(%({"modules":[
+  {"module":"search","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"health","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"robots.txt","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"sitemap.xml","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"std/not-a-standard-module","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"docs-assets/docs.css","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"github.com/example/pkg/-/index.md","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"github.com/example/pkg","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]}
+],"std":{"modules":[{"module":"std/-/index.md","status":"built"}]}}))
+collision_sitemap = DocsRenderer.new(collision_catalog, bundle["exports"]).sitemap("https://docs.iyi.dev")
+assert collision_sitemap.includes?("<loc>https://docs.iyi.dev/github.com/example/pkg</loc>")
+["search", "health", "robots.txt", "sitemap.xml", "std/not-a-standard-module", "docs-assets/docs.css",
+ "github.com/example/pkg/-/index.md", "std/-/index.md"].each do |path|
+  assert !collision_sitemap.includes?("<loc>https://docs.iyi.dev/#{path}</loc>")
+end
+
 puts "docs renderer: exports, recorded checks, release selection and build states passed"

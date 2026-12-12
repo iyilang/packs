@@ -15,6 +15,16 @@ ROBOTS_TAG = "noindex, nofollow"
 
 root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
 store = DocsStore.new(root)
+canonical_origin = ENV["DOCS_CANONICAL_ORIGIN"]? || ""
+canonical_host = ""
+unless canonical_origin.empty?
+  uri = URI.parse?(canonical_origin)
+  unless uri && uri.scheme == "https" && uri.host && !uri.host.to_s.empty? && uri.port.nil? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil? && (uri.path.empty? || uri.path == "/")
+    raise "DOCS_CANONICAL_ORIGIN must be an HTTPS origin without a port"
+  end
+  canonical_host = uri.host.to_s
+  canonical_origin = "https://" + canonical_host
+end
 if port_text = ENV["PORT"]?
   port = port_text.to_i?
   raise "PORT must be between 1 and 65535" unless port && port > 0 && port <= 65535
@@ -44,6 +54,27 @@ router.get "/health" do |env|
   end
 end
 
+router.get "/robots.txt" do |env|
+  sitemap = canonical_origin.empty? ? "" : "Sitemap: #{canonical_origin}/sitemap.xml\n"
+  env.text("User-agent: *\nAllow: /\n" + sitemap, content_type: "text/plain; charset=utf-8")
+end
+
+router.get "/sitemap.xml" do |env|
+  if canonical_origin.empty?
+    env.response.status_code = 404
+    env.text("Sitemap unavailable.")
+  else
+    metadata = store.read_current_metadata
+    if metadata.is_a?(DocsStoreError)
+      env.response.status_code = 503
+      env.text("Documentation is unavailable.")
+    else
+      sitemap = DocsRenderer.new(metadata.index, metadata.exports).sitemap(canonical_origin)
+      env.text(sitemap, content_type: "application/xml; charset=utf-8")
+    end
+  end
+end
+
 router.get "/*path" do |env|
   metadata = store.read_current_metadata
   if metadata.is_a?(DocsStoreError)
@@ -69,8 +100,15 @@ router.get "/*path" do |env|
         env.response.status_code = 503
         env.text("Documentation is unavailable.")
       else
-        page = DocsRenderer.new(snapshot.index, snapshot.exports).page(path, query)
+        # The forwarding header is a crawler hint, not an authentication
+        # boundary: direct Cloud Run callers can supply it themselves.
+        forwarded_host = env.request.headers["X-Forwarded-Host"]?
+        request_host = forwarded_host || env.request.headers["Host"]? || ""
+        canonical_request = !canonical_host.empty? && request_host == canonical_host
+        origin = canonical_request ? canonical_origin : ""
+        page = DocsRenderer.new(snapshot.index, snapshot.exports, origin).page(path, query)
         env.response.status_code = page.status
+        env.response.headers.delete("X-Robots-Tag") if canonical_request && page.indexable
         env.text(page.body, content_type: page.content_type)
       end
     end

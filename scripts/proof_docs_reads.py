@@ -20,7 +20,7 @@ from docs_catalog_build import result_id
 from docs_publication import make_std_publication
 from proof_docs_http import (
     COMMIT, COMPILER, IMAGE, ROOT, TAG, build_fixture, check, free_port,
-    prove_robots, request, run_checked, stop_group, write_json,
+    prove_indexable, prove_robots, prove_route_identity, request, run_checked, stop_group, write_json,
 )
 
 # -yy annotates each returned file descriptor with its resolved path. Trace
@@ -278,6 +278,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="docs-read-proof-") as temporary:
         root = Path(temporary).resolve()
         env = dict(os.environ, TMPDIR=str(root))
+        env.pop("DOCS_CANONICAL_ORIGIN", None)
         publication, first = publication_fixture(root)
         store = root / "store"
         store.mkdir()
@@ -303,6 +304,17 @@ def main():
             try:
                 wait_for_server(process, port, headers_log)
                 prove_robots(port)
+            finally:
+                stop_group(process)
+            process = subprocess.Popen(
+                [str(server)], cwd=ROOT,
+                env=dict(env, PORT=str(port), DOCS_CANONICAL_ORIGIN="https://docs.iyi.dev"),
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+            try:
+                wait_for_server(process, port, headers_log)
+                prove_indexable(port)
+                prove_route_identity(port)
             finally:
                 stop_group(process)
 
