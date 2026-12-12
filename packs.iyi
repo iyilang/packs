@@ -11,7 +11,7 @@
 module packs
 
 import std/env::{ENV}
-import std/uri::{URI}
+import src/docs_locator::{valid_docs_url}
 import db/db/core::{Database}
 import db/db/errors::{DBError}
 import miyrate/miyrate/errors::{MiyrateError}
@@ -29,14 +29,8 @@ if packs_port = ENV["PACKS_PORT"]?
   config.port = port
 end
 docs_root = ENV["DOCS_DIR"]? || ""
-docs_url = ENV["DOCS_URL"]? || ""
-unless docs_root.empty?
-  uri = URI.parse?(docs_url)
-  unless uri && (uri.scheme == "https" || uri.scheme == "http") && uri.host && !uri.host.to_s.empty? && uri.userinfo.nil? && uri.query.nil? && uri.fragment.nil? && (uri.path.empty? || uri.path == "/")
-    raise "DOCS_URL must be an HTTP(S) origin when DOCS_DIR is set"
-  end
-  docs_url = docs_url.rstrip('/')
-end
+raw_docs_url = ENV["DOCS_URL"]? || ""
+docs_url = valid_docs_url(docs_root, raw_docs_url) || raise (docs_root.empty? ? "DOCS_URL must be an HTTP(S) origin" : "DOCS_URL must be an HTTP(S) origin when DOCS_DIR is set")
 
 
 url = database_url
