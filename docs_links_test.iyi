@@ -49,6 +49,13 @@ assert response.status_code == 200
 assert response.body.includes?("https://docs.iyi.dev/github.com/example/library")
 assert response.body.includes?("import library::{Thing}")
 assert !response.body.includes?("Check passed")
+File.delete(root + "/" + path)
+missing_response = dispatch(app, "GET", "/github.com/example/library").response
+assert missing_response.status_code == 200 && missing_response.body.includes?("Documentation status is unavailable.")
+assert !missing_response.body.includes?("Read the API docs")
+missing_json = dispatch(app, "GET", "/github.com/example/library/-/module.json").response
+assert missing_json.body.includes?("\"state\":\"none\"") && missing_json.body.includes?("\"url\":null")
+File.write(root + "/" + path, release)
 db.close
 File.delete(db_path)
 missing = docs_details(root, "https://docs.iyi.dev", "other/missing") || raise "missing status"

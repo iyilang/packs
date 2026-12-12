@@ -21,6 +21,7 @@ pub struct ModulePage
   getter import_example : String?
   getter refused : String?
   getter checked : Bool?
+  getter store_verified : Bool
 
   def initialize(@pack : Package, @versions : Array(Version), @selected : Version?, @explicit : Bool, @users : Array(Package), locator : DocsLocator)
     selected = @selected
@@ -34,7 +35,10 @@ pub struct ModulePage
     @refused = manifest && manifest.module && !gettable_path("module " + path, @pack.repo || "") ? "iyi get refuses this tag: its iyi.mod names #{path}" : nil
     @import_example = nil
     @checked = nil
-    if record = locator.store_record(@pack.module, tag)
+    record = locator.store_record(@pack.module, tag)
+    @store_verified = @docs.source != "store" || !record.nil?
+    @docs = DocsState.new("none", "Documentation status is unavailable.", nil, "store") unless @store_verified
+    if record
       install = record["install"]?
       get = install ? install["get"]? : nil
       command = get ? get["command"]? : nil

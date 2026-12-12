@@ -148,6 +148,9 @@ def module_page(db : Database, env : Context, rest : String, locator : DocsLocat
     href = page.docs.href
     docs_link = href && selected && page.docs.state == "built" ? {href, selected.tag} : nil
   end
+  if docs_link && page.docs.source == "store" && !locator.store_record(pack.module, docs_link[1])
+    docs_link = nil
+  end
   canonical = "/" + pack.module
   latest = versions.first?
   canonical += "@" + selected.tag if explicit && selected && latest && selected.tag != latest.tag
