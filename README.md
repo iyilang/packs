@@ -86,6 +86,20 @@ module the compiler does not ship, a module has no summary, or a curated
 summary would hide a doc comment's, and it names every such module at once. A
 new standard module therefore ships only once it has a group.
 
+The Docs server defaults to `noindex, nofollow`. Set
+`DOCS_CANONICAL_ORIGIN=https://docs.iyi.dev` in production to allow indexing
+on that host. The home, browse, standard library, packages and built
+unversioned reference pages receive canonical links. Search results, versioned
+pages, build placeholders, errors, assets and machine-readable responses
+remain `noindex, nofollow`. `/robots.txt` names a sitemap of the navigation
+pages and built standard-library and package roots from the current catalog.
+
+The server compares `X-Forwarded-Host`, when present, with the configured
+host exactly; otherwise it compares `Host`. Firebase Hosting forwards the
+original host, while callers can supply these headers directly to the Cloud
+Run URL. This controls crawler guidance, not authorization. When the origin
+is unset, the sitemap is unavailable and all responses remain noindex.
+
 `/std`, `/` and `/browse` show the groups; `/packages` lists the community
 packages this store documents, and says plainly that there are none in a
 std-only store.
