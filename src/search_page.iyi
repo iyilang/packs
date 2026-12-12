@@ -1,0 +1,15 @@
+module src/search_page
+
+import std/uri::{URI}
+
+pub def search_url(query : String, sort : String, license : String, min_stars : String, topic : String, has_docs : Bool, page : Int32) : String
+  parts = [] of String
+  parts << "q=" + URI.encode_www_form(query) unless query.empty?
+  parts << "sort=" + URI.encode_www_form(sort) unless sort == "dependents"
+  parts << "license=" + URI.encode_www_form(license) unless license.empty?
+  parts << "min_stars=" + URI.encode_www_form(min_stars) unless min_stars.empty?
+  parts << "topic=" + URI.encode_www_form(topic) unless topic.empty?
+  parts << "has_docs=true" if has_docs
+  parts << "page=#{page}" if page > 1
+  parts.empty? ? "/search" : "/search?" + parts.join("&")
+end

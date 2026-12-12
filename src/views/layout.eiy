@@ -59,6 +59,11 @@
 <footer>
 <a class="footer-logo" href="/">iyi<span class="accent">packs.</span></a>
 <span>A community-minded directory. Built with iyi.</span>
+<% if docs_footer_url = ENV["DOCS_URL"]? -%>
+<% unless docs_footer_url.empty? -%>
+<a href="<%= docs_footer_url.rstrip('/') %>/std">Standard library reference ↗</a>
+<% end -%>
+<% end -%>
 <a href="<%= REPO_URL %>" target="_blank" rel="noopener noreferrer">About the catalog ↗</a>
 </footer>
 </div>

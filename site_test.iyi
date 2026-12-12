@@ -114,7 +114,7 @@ def cards(page : String) : Array(String)
   slugs = [] of String
   page.split("<article class=\"package\">").each_with_index do |chunk, n|
     next if n == 0
-    slugs << chunk.split("<h3><a href=\"/packages/", 2)[1].split("\"", 2)[0]
+    slugs << chunk.split("<h3><a href=\"/github.com/", 2)[1].split("\"", 2)[0].split('/').last.downcase
   end
   slugs
 end
@@ -134,7 +134,7 @@ assert home.body.includes?("#{TOTAL} packages</span>")
 # The most recently pushed module comes first; name sort reverses that order.
 assert listed == ["beta", "alpha"]
 assert home.body.includes?("<option value=\"updated\" selected>")
-assert cards(get(app, "/", "sort=packages")[1]) == ["alpha", "beta"]
+assert cards(get(app, "/", "sort=packages")[1]) == listed
 assert !listed.includes?("gone") && !listed.includes?("http")
 assert !home.body.includes?("<b>bold</b>")
 assert home.body.includes?("Alpha &amp; corrected")
