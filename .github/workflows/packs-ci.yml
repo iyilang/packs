@@ -1,0 +1,79 @@
+name: Packs CI
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/packs-ci.yml
+      - Makefile
+      - iyi.mod
+      - iyi.sum
+      - '*.iyi'
+      - '**/*.iyi'
+      - src/**
+      - db/migrations/**
+      - data/**
+      - public/**
+      - spec/fixtures/**
+      - testdata/**
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/packs-ci.yml
+      - Makefile
+      - iyi.mod
+      - iyi.sum
+      - '*.iyi'
+      - '**/*.iyi'
+      - src/**
+      - db/migrations/**
+      - data/**
+      - public/**
+      - spec/fixtures/**
+      - testdata/**
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packs-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packs:
+    name: Check, test, and build Packs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      STOOP_FULL: ${{ github.event_name == 'schedule' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev strace
+          mkdir -p "$RUNNER_TEMP/packs-toolchain/iyi"
+          cd "$RUNNER_TEMP/packs-toolchain/iyi"
+          gh release download v0.22.0 --repo iyilang/iyi --pattern 'iyi-0.22.0-linux-x86_64.tar.gz' --pattern SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar xzf iyi-0.22.0-linux-x86_64.tar.gz
+      - uses: jwaldrip/stoop@493c881bce6dcc13eaf93118131c51164e99b7cd # v0.7.0
+        with:
+          scope: packs
+      - name: Check Packs
+        shell: stoop sh {0}
+        run: make check IYI="$RUNNER_TEMP/packs-toolchain/iyi/bin/iyi"
+      - name: Test Packs
+        shell: stoop sh {0}
+        run: make test IYI="$RUNNER_TEMP/packs-toolchain/iyi/bin/iyi"
+      - name: Build Packs
+        shell: stoop sh {0}
+        run: make build IYI="$RUNNER_TEMP/packs-toolchain/iyi/bin/iyi"
