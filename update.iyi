@@ -5,16 +5,18 @@
 # modules of the last import; each is kept when its iyi.mod names it as
 # `iyi get` needs, archived or not. A fork is kept on the same terms: one
 # that only copies a module names the original. curl does the HTTPS, and the
-# token reaches it on its standard input, out of the process list. Without
-# GITHUB_TOKEN the API allows 60 requests an hour, enough for a few modules
-# but not for search. A module that cannot be read this time keeps its
+# token reaches it on its standard input, out of the process list. Set
+# PACKS_REQUIRE_TOKEN=1 for scheduled runs. A module that cannot be read
+# this time keeps its
 # record from the last run; a refused token or the rate limit stops the run
 # before anything is written. A renamed repository answers under its old
 # name too: it is written once, under its new name, and the slug it had
 # goes in the moved table, which the site redirects to its page. Run from
 # the project directory:
 #
-#   GITHUB_TOKEN=… iyi run update.iyi
+#   GITHUB_TOKEN=... PACKS_REQUIRE_TOKEN=1 iyi run update.iyi
+# Set DATABASE_URL, PACKS_MIN_MODULES, PACKS_REQUIRED_MODULES, and
+# PACKS_REQUIRED_READMES before running.
 module update
 
 import std/env::{ENV}

@@ -177,12 +177,13 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
     return json_resp(429, %({"message":"rate limit"})) if mode == "rate_429"
   end
   if req.path == "/api/repos/owner/alpha/readme"
-    return json_resp(200, %({"encoding":"base64","content":"IyBBbHBoYQ==","path":"README.md"}))
+    content = mode == "unsafe_readme" ? "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioq" : "IyBBbHBoYQ=="
+    return json_resp(200, %({"encoding":"base64","content":"#{content}","path":"README.md"}))
   end
 
   if req.path == "/api/search/code"
     list = case mode
-           when "token_graphql", "keep_alpha", "rest_fallback", "floor_change"
+           when "token_graphql", "keep_alpha", "rest_fallback", "floor_change", "unsafe_readme"
              ["owner/alpha", "owner/ccharts", "owner/itui", "owner/notag"]
            when "no_token"
              ["owner/alpha"]
@@ -385,11 +386,15 @@ group do |g|
     missing_readme = RefreshPolicy.new(4_i64, ["github.com/owner/alpha"], ["github.com/owner/notag"])
     assert run_refresh(url, "test-token", missing_readme, api_base, raw_base, false).is_a?(ImportError)
     assert snapshot(db_a) == baseline
+    state.lock { |s| s.reset("unsafe_readme") }.or_panic
+    assert run_refresh(url, "test-token", policy, api_base, raw_base, false).is_a?(ImportError)
+    assert snapshot(db_a) == baseline
     state.lock { |s| s.reset("token_graphql") }.or_panic
     ENV["PACKS_REQUIRE_TOKEN"] = "1"
     assert refresh_policy("").is_a?(ImportError)
     assert refresh_policy("test-token").is_a?(ImportError)
-    assert run_refresh(url, "", policy, api_base, raw_base, false).is_a?(ImportError)
+    no_token = run_refresh("not-a-database-url", "", policy, api_base, raw_base, false)
+    assert no_token.is_a?(ImportError) && no_token.as(ImportError).message == "GITHUB_TOKEN is required"
     assert state.get { |s| s.requests }.or_panic == 0
     after_empty = snapshot(db_a)
     assert after_empty == baseline

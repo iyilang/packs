@@ -183,7 +183,6 @@ pub class Importer
   getter token : String
   getter failed : Array(String)
   getter refused : Array(String)
-  getter limited : Array(String)
   getter sleep_on_search : Bool
 
   def initialize(api_url : String = "https://api.github.com", raw_url : String = "https://raw.githubusercontent.com", @token : String = "", @sleep_on_search : Bool = true)
@@ -191,7 +190,6 @@ pub class Importer
     @raw_url = raw_url.rstrip('/') + "/"
     @failed = [] of String
     @refused = [] of String
-    @limited = [] of String
   end
 
   # The status and body of a GET, sent with *token* unless it is empty. Only
@@ -238,12 +236,7 @@ pub class Importer
       refused = true
     end
     if refused && rate_limited?(status, body)
-      unless @limited.includes?(owner)
-        @limited << owner
-        STDERR.puts "update: the hourly limit for requests without a token is used up; #{owner}'s modules keep their last records"
-      end
-      @failed << path
-      return nil
+      return ImportError.new("GitHub rate limited #{path} (#{status}): #{message_of(body)}")
     end
     if status == 401 || rate_limited?(status, body)
       return ImportError.new("GitHub refused #{path} (#{status}): #{message_of(body)}")
@@ -308,11 +301,7 @@ pub class Importer
       refused = true
     end
     if refused && rate_limited?(status, body)
-      unless @limited.includes?(owner)
-        @limited << owner
-        STDERR.puts "update: the hourly limit for requests without a token is used up; #{owner}'s modules keep their last records"
-      end
-      return nil
+      return ImportError.new("GitHub rate limited #{path} (#{status}): #{message_of(body)}")
     end
     if status == 401 || rate_limited?(status, body)
       return ImportError.new("GitHub refused #{path} (#{status}): #{message_of(body)}")
