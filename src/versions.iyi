@@ -31,7 +31,7 @@ struct VersionRow
 end
 
 pub def versions_of(db : Database, slug : String) : Array(Version) | DBError
-  rows = db.query_all("SELECT tag, commit_sha, date, iyi_mod, iyi_mod_state FROM versions WHERE slug = ? ORDER BY position ASC", slug, as: VersionRow)!
+  rows = db.query_all("SELECT tag, commit_sha, date, iyi_mod, iyi_mod_state FROM versions WHERE slug = $1 ORDER BY position ASC", slug, as: VersionRow)!
   rows.map do |row|
     manifest = if row.iyi_mod_state == "present"
                  if text = row.iyi_mod
@@ -44,5 +44,5 @@ end
 
 pub def find_by_module(db : Database, path : String) : Package | Nil | DBError
   return nil if path.empty?
-  db.query_one?("SELECT #{COLUMNS} FROM listed WHERE lower(module) = lower(?)", path, as: Package)
+  db.query_one?("SELECT #{COLUMNS} FROM listed WHERE lower(module) = lower($1)", path, as: Package)
 end

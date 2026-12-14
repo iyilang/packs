@@ -3,8 +3,7 @@
 Do not pollute commit messages with co authored by Agents.
 
 A catalog site of the iyi standard library and the iyi modules on GitHub,
-served by `packs.iyi` (iyi-web) from the SQLite file `data/packs.db`
-(iyi-db, iyi-sqlite).
+served by `packs.iyi` (iyi-web) from PostgreSQL (iyi-db, iyi-pg).
 
 The live site is available at <https://packs.iyi.dev>.
 
@@ -15,7 +14,9 @@ The live site is available at <https://packs.iyi.dev>.
   library, overrides) are miyrate migrations in `db/migrations`. A released
   migration is never edited: a catalog change is a new one,
   `make migration NAME=...`.
-- `make update` imports the iyi modules on GitHub into `data/packs.db`;
+- `make update` imports the iyi modules on GitHub into the catalog;
   corrections go in the `overrides` table, through a migration.
+- Deploy catalog migrations before deploying a server that requires them.
+  Keep migrations compatible with the server revision currently serving.
 - `make serve` runs the site at <http://localhost:3000>.
 - `make check` and `make test` must pass.

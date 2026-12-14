@@ -5,45 +5,41 @@
 # modules of the last import; each is kept when its iyi.mod names it as
 # `iyi get` needs, archived or not. A fork is kept on the same terms: one
 # that only copies a module names the original. curl does the HTTPS, and the
-# token reaches it on its standard input, out of the process list. Without
-# GITHUB_TOKEN the API allows 60 requests an hour, enough for a few modules
-# but not for search. A module that cannot be read this time keeps its
+# token reaches it on its standard input, out of the process list. Set
+# PACKS_REQUIRE_TOKEN=1 for scheduled runs. A module that cannot be read
+# this time keeps its
 # record from the last run; a refused token or the rate limit stops the run
 # before anything is written. A renamed repository answers under its old
 # name too: it is written once, under its new name, and the slug it had
 # goes in the moved table, which the site redirects to its page. Run from
 # the project directory:
 #
-#   GITHUB_TOKEN=… iyi run update.iyi
+#   GITHUB_TOKEN=... PACKS_REQUIRE_TOKEN=1 iyi run update.iyi
+# Set DATABASE_URL, PACKS_MIN_MODULES, PACKS_REQUIRED_MODULES, and
+# PACKS_REQUIRED_READMES before running.
 module update
 
 import std/env::{ENV}
-import db/db/core::{Database}
-import db/db/errors::{DBError}
-import miyrate/miyrate/errors::{MiyrateError}
-import src/catalog_import::{Importer, ImportError, env_url}
-import src/storage::{database_url, open_database}
+import src/catalog_import::{ImportError, RefreshPolicy, env_url}
+import src/storage::{database_url, redacted_url}
+import src/refresh::{refresh_policy, run_refresh}
 
 def stop(message : String) : NoReturn
   STDERR.puts "update: " + message
   exit 1
 end
 
+token = ENV["GITHUB_TOKEN"]? || ""
+policy = case configured = refresh_policy(token)
+         in ImportError then stop(configured.message)
+         in RefreshPolicy then configured
+         end
 url = database_url
-db = case opened = open_database(url)
-     in Database then opened
-     in MiyrateError, DBError then stop("cannot open the catalog at #{url}: #{opened.message}")
-     end
-
 api_url = env_url("GITHUB_API_URL", "https://api.github.com")
 raw_url = env_url("GITHUB_RAW_URL", "https://raw.githubusercontent.com")
-token = ENV["GITHUB_TOKEN"]? || ""
-
-importer = Importer.new(api_url, raw_url, token)
-written = importer.run(db, url)
+written = run_refresh(url, token, policy, api_url, raw_url)
 case written
 in ImportError then stop(written.message)
 in Int32
-  db.close
-  puts "iyipacks → #{written} modules written to #{url}"
+  puts "iyipacks: #{written} modules written to #{redacted_url(url)}"
 end

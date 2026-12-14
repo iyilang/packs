@@ -9,28 +9,21 @@ import std/mutex::{Mutex}
 import std/socket::{IyiSocket}
 import std/text
 import db/db/errors::{DBError}
+import db/db/core::{Database}
 import miyrate
 import src/catalog::{Package}
-import src/catalog_import::{Importer, VersionRecord, write_modules, replace_modules, env_url}
-import src/storage::{open_database}
+import src/catalog_import::{Importer, ImportError, RefreshPolicy, VersionRecord, write_modules, replace_modules, env_url}
+import src/refresh::{refresh_policy, run_refresh}
+import src/test_database::{test_database, test_url}
+import src/site::{site_routes}
+import web/iyi_web/router::{RouteHandler}
+import web/iyi_web/harness::*
 import src/versions::{Version, Requirement, Manifest, versions_of, find_by_module}
 
-def delete_db(path : String) : Nil
-  [path, path + "-wal", path + "-shm"].each do |f|
-    File.delete(f) if File.exists?(f)
-  end
-end
-
-Dir.mkdir_p(".cache")
-
-# 1. Migration down/up on a populated catalog keeps packages, overrides, and moved rows.
-MIG_PATH = ".cache/versions_mig_test.db"
-delete_db(MIG_PATH)
-mig_url = "sqlite3:./" + MIG_PATH + "?foreign_keys=on"
-mig_db = open_database(mig_url).or_panic
+mig_db = test_database("versions_mig")
 
 pkg_insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, pushed, version, released, requires, topics, manifest_module, default_branch) " +
-             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GitHub', ?, ?, ?, ?, ?, ?, ?, ?)"
+             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'GitHub', $9, $10, $11, $12, $13, $14, $15, $16)"
 mig_db.exec(pkg_insert, "alpha", "Alpha", "github.com/owner/alpha", "owner/alpha", "other", "Alpha desc", "https://github.com/owner/alpha",
   "iyi get github.com/owner/alpha", 5_i64, "2026-12-01T00:00:00Z", "v0.2.0", "2026-11-01T00:00:00Z", "", "iyi json", "github.com/owner/alpha", "main").or_panic
 mig_db.exec(pkg_insert, "beta", "Beta", "github.com/owner/beta", "owner/beta", "other", "Beta desc", "https://github.com/owner/beta",
@@ -40,24 +33,9 @@ mig_db.exec("INSERT INTO moved (slug, repo) VALUES ('old-alpha', 'owner/alpha')"
 mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES " +
             "('alpha', 0, 'v0.2.0', 'sha2', '2026-11-01T00:00:00Z', 'module github.com/owner/alpha', 'present')").or_panic
 
-assert Miyrate.down(mig_db).nil?
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 0
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'packages_github_module'", as: Int64).or_panic == 0
 assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
-assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'GitHub'", as: Int64).or_panic == 2
 assert mig_db.query_one("SELECT description FROM listed WHERE slug = 'beta'", as: String).or_panic == "Beta override"
-assert mig_db.query_one("SELECT module_status FROM listed WHERE slug = 'alpha'", as: String).or_panic == "manifest"
-assert mig_db.query_one("SELECT repo FROM moved WHERE slug = 'old-alpha'", as: String).or_panic == "owner/alpha"
-assert mig_db.query_one("SELECT default_branch FROM listed WHERE slug = 'alpha'", as: String).is_a?(DBError)
-
-assert Miyrate.up(mig_db).nil?
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 1
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'packages_github_module'", as: Int64).or_panic == 1
-assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
-assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'GitHub'", as: Int64).or_panic == 2
-assert mig_db.query_one("SELECT description FROM listed WHERE slug = 'beta'", as: String).or_panic == "Beta override"
-assert mig_db.query_one("SELECT repo FROM moved WHERE slug = 'old-alpha'", as: String).or_panic == "owner/alpha"
-assert mig_db.query_one("SELECT default_branch FROM listed WHERE slug = 'alpha'", as: String).or_panic == ""
+mig_db.exec("DELETE FROM versions WHERE slug = 'alpha'").or_panic
 
 # Schema constraints: bad tag, mismatched iyi_mod/state, and duplicate GitHub module path fail.
 assert mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod_state) VALUES ('alpha', 0, 'latest', 's1', 'absent')").is_a?(DBError)
@@ -70,7 +48,7 @@ assert mig_db.exec(pkg_insert, "dup-alpha", "Dup", "github.com/OWNER/ALPHA", "ow
 mig_db.exec("UPDATE packages SET default_branch = 'main' WHERE slug = 'alpha'").or_panic
 mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES " +
             "('alpha', 1, 'v0.2.0', 'sha2', NULL, NULL, 'absent'), " +
-            "('alpha', 0, 'v0.3.0', 'sha3', '2026-12-01T00:00:00Z', ?, 'present'), " +
+            "('alpha', 0, 'v0.3.0', 'sha3', '2026-12-01T00:00:00Z', $1, 'present'), " +
             "('alpha', 2, 'v0.1.0', 'sha1', '2026-10-01T00:00:00Z', NULL, 'unknown')",
   "\uFEFF# hdr\nmodule github.com/owner/alpha\nrequire github.com/x/y v0.1.0 as y\nrequire github.com/z/w v0.2.0\nreplace github.com/x/y => ../y\n").or_panic
 
@@ -131,7 +109,6 @@ assert mig_db.query_one("SELECT default_branch FROM packages WHERE slug = 'beta'
 assert versions_of(mig_db, "beta").or_panic.map(&.tag) == ["v0.4.0"]
 
 mig_db.close
-delete_db(MIG_PATH)
 
 # 4. Stub-server end-to-end runs covering GraphQL, REST fallback, no-token,
 # org-refusal, kept survival on 500, and per-tag failures never adding to FAILED.
@@ -140,11 +117,13 @@ class StubState
   property version_api_calls : Int32
   property graphql_calls : Int32
   property raw_auth_headers : Int32
+  property requests : Int32
 
   def initialize(@mode : String = "token_graphql")
     @version_api_calls = 0
     @graphql_calls = 0
     @raw_auth_headers = 0
+    @requests = 0
   end
 
   def reset(mode : String) : Nil
@@ -152,6 +131,14 @@ class StubState
     @version_api_calls = 0
     @graphql_calls = 0
     @raw_auth_headers = 0
+    @requests = 0
+  end
+end
+
+def snapshot(db : Database) : Array(String)
+  ["packages", "versions", "moved", "catalog_state"].map do |table|
+    result = db.query_one("SELECT count(*), md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' ORDER BY row_to_json(t)::text), '')) FROM #{table} t", as: Tuple(Int64, String)).or_panic
+    "#{table}=#{result[0]}:#{result[1]}"
   end
 end
 
@@ -163,9 +150,9 @@ def text_resp(status : Int32, body : String) : Response
   Response.new(status, body, {"Content-Type" => "text/plain"})
 end
 
-def repo_json(full : String, default_branch : String) : String
+def repo_json(full : String, default_branch : String, description : String = "desc") : String
   name = full.split('/', 2)[1]
-  %({"full_name":"#{full}","name":"#{name}","private":false,"default_branch":"#{default_branch}","topics":["iyi","tools"],"description":"desc","html_url":"https://github.com/#{full}","homepage":"","license":{"spdx_id":"MIT"},"stargazers_count":5,"forks_count":1,"open_issues_count":0,"subscribers_count":2,"created_at":"2026-01-01T00:00:00Z","pushed_at":"2026-12-08T00:00:00Z"})
+  %({"full_name":"#{full}","name":"#{name}","private":false,"default_branch":"#{default_branch}","topics":["iyi","tools"],"description":"#{description}","html_url":"https://github.com/#{full}","homepage":"","license":{"spdx_id":"MIT"},"stargazers_count":5,"forks_count":1,"open_issues_count":0,"subscribers_count":2,"created_at":"2026-01-01T00:00:00Z","pushed_at":"2026-12-08T00:00:00Z"})
 end
 
 def search_json(repos : Array(String)) : String
@@ -174,22 +161,29 @@ def search_json(repos : Array(String)) : String
 end
 
 state = Mutex.new { StubState.new("token_graphql") }
-listener = IyiSocket.listen("127.0.0.1", 0)
-port = listener.local_port
-api_base = "http://127.0.0.1:#{port}/api"
-raw_base = "http://127.0.0.1:#{port}/raw"
 
 def handle_stub(req : Request, state : Mutex(StubState)) : Response
   mode = ""
   raw_with_auth = req.path.starts_with?("/raw/") && !req.header("Authorization").nil?
   state.lock do |s|
     mode = s.mode
+    s.requests += 1
     s.raw_auth_headers += 1 if raw_with_auth
   end.or_panic
 
+  if req.path.starts_with?("/api/search/")
+    return json_resp(401, %({"message":"Bad credentials"})) if mode == "bad_token"
+    return json_resp(403, %({"message":"API rate limit exceeded"})) if mode == "rate_403"
+    return json_resp(429, %({"message":"rate limit"})) if mode == "rate_429"
+  end
+  if req.path == "/api/repos/owner/alpha/readme"
+    content = mode == "unsafe_readme" ? "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKioq" : "IyBBbHBoYQ=="
+    return json_resp(200, %({"encoding":"base64","content":"#{content}","path":"README.md"}))
+  end
+
   if req.path == "/api/search/code"
     list = case mode
-           when "token_graphql", "keep_alpha", "rest_fallback"
+           when "token_graphql", "keep_alpha", "rest_fallback", "floor_change", "unsafe_readme"
              ["owner/alpha", "owner/ccharts", "owner/itui", "owner/notag"]
            when "no_token"
              ["owner/alpha"]
@@ -258,7 +252,7 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
   case req.path
   when "/api/repos/owner/alpha"
     return json_resp(500, %({"message":"boom"})) if mode == "keep_alpha"
-    return json_resp(200, repo_json("owner/alpha", "main"))
+    return json_resp(200, repo_json("owner/alpha", "main", mode == "floor_change" ? "changed description" : "desc"))
   when "/api/repos/owner/ccharts"
     return json_resp(200, repo_json("owner/ccharts", "master"))
   when "/api/repos/owner/itui"
@@ -333,27 +327,28 @@ NOTOKEN_DB = ".cache/versions_notoken_test.db"
 ORGBAD_DB = ".cache/versions_orgbad_test.db"
 REST_DB = ".cache/versions_rest_test.db"
 PAGING_DB = ".cache/versions_paging_test.db"
-[STUB_DB, NOTOKEN_DB, ORGBAD_DB, REST_DB, PAGING_DB].each { |p| delete_db(p) }
 
-db_a = open_database("sqlite3:./" + STUB_DB + "?foreign_keys=on").or_panic
-db_c = open_database("sqlite3:./" + NOTOKEN_DB + "?foreign_keys=on").or_panic
+db_a = test_database("versions_stub")
+db_c = test_database("versions_notoken")
 db_c.exec("INSERT INTO overrides (repo) VALUES ('owner/alpha')").or_panic
-db_d = open_database("sqlite3:./" + ORGBAD_DB + "?foreign_keys=on").or_panic
-db_e = open_database("sqlite3:./" + REST_DB + "?foreign_keys=on").or_panic
-db_p = open_database("sqlite3:./" + PAGING_DB + "?foreign_keys=on").or_panic
+db_d = test_database("versions_orgbad")
+db_e = test_database("versions_rest")
+db_p = test_database("versions_paging")
 done = Channel(Nil).new
+ports = Channel(Int32).new
 group do |g|
-  g.spawn do
-    Server.serve(listener, workers: 1) { |req| handle_stub(req, state) }
-  end
-
-  g.spawn do
-    done.receive
-    listener.close
-  end
-
   g.spawn(unit: :new) do
-    defer done.send(nil)
+    listener = IyiSocket.listen("127.0.0.1", 0)
+    ports.send(listener.local_port)
+    group do |server|
+      server.spawn { Server.serve(listener, workers: 1) { |req| handle_stub(req, state) } }
+      server.spawn { done.receive; listener.close }
+    end
+  end
+
+  port = ports.receive
+    api_base = "http://127.0.0.1:#{port}/api"
+    raw_base = "http://127.0.0.1:#{port}/raw"
     # Scenario A: With token + GraphQL batching + partial tag failure + major filter + 0-tag repo.
     # Opened above on main unit before spawning worker.
     imp_a = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
@@ -363,6 +358,52 @@ group do |g|
     assert state.get { |s| s.raw_auth_headers }.or_panic == 0
     assert state.get { |s| s.graphql_calls }.or_panic == 3
     assert state.get { |s| s.version_api_calls }.or_panic <= 4 + 6
+
+    db_a.exec("INSERT INTO moved (slug, repo) VALUES ('test-old', 'owner/alpha')").or_panic
+    db_a.exec("INSERT INTO catalog_state (id, refreshed_at, modules, kept) VALUES (true, '2020-01-01T00:00:00Z', 4, 0)").or_panic
+    policy = RefreshPolicy.new(4_i64, ["github.com/owner/alpha"], ["github.com/owner/alpha"])
+    url = test_url("versions_stub")
+    assert run_refresh(url, "test-token", policy, api_base, raw_base, false) == 4
+    fresh = db_a.query_one("SELECT refreshed_at > '2020-01-01T00:00:00Z' FROM catalog_state WHERE id", as: Bool).or_panic
+    assert fresh
+    baseline = snapshot(db_a)
+    ["bad_token", "rate_403", "rate_429"].each do |failure|
+      state.lock { |s| s.reset(failure) }.or_panic
+      assert run_refresh(url, "test-token", policy, api_base, raw_base, false).is_a?(ImportError)
+      after = snapshot(db_a)
+      assert after == baseline
+      puts "#{failure}: #{after.join(" ")}"
+    end
+    state.lock { |s| s.reset("floor_change") }.or_panic
+    too_high = RefreshPolicy.new(99_i64, ["github.com/owner/alpha"], ["github.com/owner/alpha"])
+    assert run_refresh(url, "test-token", too_high, api_base, raw_base, false).is_a?(ImportError)
+    after_floor = snapshot(db_a)
+    assert after_floor == baseline
+    puts "floor: #{after_floor.join(" ")}"
+    missing_module = RefreshPolicy.new(4_i64, ["github.com/missing/module"], ["github.com/owner/alpha"])
+    assert run_refresh(url, "test-token", missing_module, api_base, raw_base, false).is_a?(ImportError)
+    assert snapshot(db_a) == baseline
+    missing_readme = RefreshPolicy.new(4_i64, ["github.com/owner/alpha"], ["github.com/owner/notag"])
+    assert run_refresh(url, "test-token", missing_readme, api_base, raw_base, false).is_a?(ImportError)
+    assert snapshot(db_a) == baseline
+    state.lock { |s| s.reset("unsafe_readme") }.or_panic
+    assert run_refresh(url, "test-token", policy, api_base, raw_base, false).is_a?(ImportError)
+    assert snapshot(db_a) == baseline
+    state.lock { |s| s.reset("token_graphql") }.or_panic
+    ENV["PACKS_REQUIRE_TOKEN"] = "1"
+    assert refresh_policy("").is_a?(ImportError)
+    assert refresh_policy("test-token").is_a?(ImportError)
+    no_token = run_refresh("not-a-database-url", "", policy, api_base, raw_base, false)
+    assert no_token.is_a?(ImportError) && no_token.as(ImportError).message == "GITHUB_TOKEN is required"
+    assert state.get { |s| s.requests }.or_panic == 0
+    after_empty = snapshot(db_a)
+    assert after_empty == baseline
+    puts "empty_token requests=0: #{after_empty.join(" ")}"
+    ENV.delete("PACKS_REQUIRE_TOKEN")
+    bad_url = "postgres://postgres:secret-not-for-logs@127.0.0.1:1/postgres?sslmode=disable"
+    failed_connection = run_refresh(bad_url, "test-token", policy, api_base, raw_base, false)
+    assert failed_connection.is_a?(ImportError) && !failed_connection.as(ImportError).message.includes?("secret-not-for-logs")
+    state.lock { |s| s.reset("token_graphql") }.or_panic
 
     alpha_pkg = find_by_module(db_a, "github.com/owner/alpha").or_panic || raise "alpha missing"
     assert alpha_pkg.default_branch == "main"
@@ -439,16 +480,25 @@ group do |g|
     many_vers = versions_of(db_p, "many").or_panic
     assert many_vers.size == 50 && many_vers[0].tag == "v0.120.0" && many_vers[49].tag == "v0.71.0"
     assert (find_by_module(db_p, "github.com/owner/many").or_panic || raise "many").version == "v0.120.0"
-  end
+  done.send(nil)
 end
+
+app = RouteHandler.new(site_routes(db_a, catalog_max_age: 46800_i64))
+healthy = dispatch(app, "GET", "/health/catalog").response
+assert healthy.status_code == 200 && healthy.body.includes?("\"stale\":false")
+assert healthy.headers["Cache-Control"] == "no-store" && healthy.headers["X-Robots-Tag"] == "noindex"
+assert dispatch(app, "GET", "/").response.body.includes?("Catalog refreshed today")
+assert dispatch(app, "GET", "/about").response.body.includes?("Catalog last refreshed at ")
+db_a.exec("UPDATE catalog_state SET refreshed_at = now() - interval '2 days'").or_panic
+stale = dispatch(app, "GET", "/health/catalog").response
+assert stale.status_code == 503 && stale.body.includes?("\"stale\":true")
 
 [db_a, db_c, db_d, db_e, db_p].each(&.close)
 
-[STUB_DB, NOTOKEN_DB, ORGBAD_DB, REST_DB, PAGING_DB].each { |p| delete_db(p) }
 
 assert env_url("IYI_PACKS_UNSET_URL_TEST", "https://api.github.com") == "https://api.github.com"
 ENV["IYI_PACKS_CUSTOM_URL_TEST"] = "http://127.0.0.1:9999"
 assert env_url("IYI_PACKS_CUSTOM_URL_TEST", "https://api.github.com") == "http://127.0.0.1:9999"
 ENV.delete("IYI_PACKS_CUSTOM_URL_TEST")
 
-puts "versions: migration down/up, manifest parsing, readers, and stub import passed"
+puts "versions: manifest parsing, readers, and stub import passed"

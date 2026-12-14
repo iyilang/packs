@@ -3,12 +3,11 @@ module search_test
 import std/file::{File}
 import web/iyi_web/router::{RouteHandler}
 import web/iyi_web/harness::*
-import src/storage::{open_database}
+import src/test_database::{test_database}
 import src/site::{site_routes}
 
-path = File.tempfile("packs-search-test")
-db = open_database("sqlite3:" + path + "?foreign_keys=on").or_panic
-insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, dependents, pushed, version, topics, license) VALUES (?, ?, ?, ?, 'other', ?, '', '', 'GitHub', ?, ?, ?, ?, ?, ?)"
+db = test_database("search")
+insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, dependents, pushed, version, topics, license) VALUES ($1, $2, $3, $4, 'other', $5, '', '', 'GitHub', $6, $7, $8, $9, $10, $11)"
 (1..24).each do |i|
   slug = "item#{i}"
   owner = i <= 4 ? "nejdetkadir" : "someone"
@@ -53,4 +52,3 @@ assert get(app, "q=" + ("x" * 257)).status_code == 400
 assert cards(get(app, "q=no-such-module&page=999").body) == 0
 
 db.close
-File.delete(path)

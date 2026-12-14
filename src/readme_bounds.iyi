@@ -1,0 +1,26 @@
+module src/readme_bounds
+
+import std/text
+import std/regex
+
+pub def safe_readme?(text : String) : Bool
+  return false if text.bytesize > 128 * 1024
+  total = 0
+  text.gsub(/\r\n/, "\n").split("\n").each do |line|
+    count = 0
+    line.each_char do |c|
+      count += 1 if c == '[' || c == ']' || c == '*' || c == '_'
+    end
+    return false if count > 32
+    total += count
+    return false if total > 256
+    rest = line.strip
+    depth = 0
+    while rest.starts_with?(">")
+      depth += 1
+      return false if depth > 16
+      rest = rest[1, rest.bytesize].strip
+    end
+  end
+  true
+end

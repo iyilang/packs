@@ -8,13 +8,13 @@ from pathlib import Path
 import re
 import shutil
 import signal
-import sqlite3
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
+from urllib.parse import urlsplit, urlunsplit
 
 from docs_catalog_build import result_id
 from docs_publication import make_std_publication
@@ -244,27 +244,31 @@ def narrow_violations(counts, opened, attempted, identity):
     return violations
 
 
-def prepare_packs_database(root, server, env, identity):
-    """Run the real pack server once to apply migrations, then seed its local fixture."""
-    database = root / "packs.db"
-    port = free_port()
-    env = dict(env, DATABASE_URL=f"sqlite3:{database}?foreign_keys=on",
-               DOCS_URL="https://docs.example.invalid", PACKS_PORT=str(port))
-    log_path = root / "packs-setup.log"
-    with log_path.open("w") as log:
-        process = subprocess.Popen([str(server)], cwd=ROOT, env=env, stdout=log,
-                                   stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            wait_for_server(process, port, log_path)
-            with sqlite3.connect(database) as connection:
-                connection.execute(
-                    "INSERT INTO packages (slug,name,module,repo,category,description,source,usage,distribution,manifest_module) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    ("proof", "Proof", identity["selected_package"], "example/proof", "other", "",
-                     "https://github.com/example/proof", "", "GitHub", identity["selected_package"]),
-                )
-        finally:
-            stop_group(process)
+def prepare_packs_database(root, iyi, env, identity):
+    """Create a disposable local PostgreSQL database, migrate it and seed the proof."""
+    admin_url = env.get("PACKS_TEST_DATABASE_URL", "")
+    parsed = urlsplit(admin_url)
+    check(parsed.scheme in ("postgres", "postgresql") and parsed.hostname in ("127.0.0.1", "localhost", "::1"),
+          "PACKS_TEST_DATABASE_URL must identify a local PostgreSQL test service")
+    check(parsed.path == "/postgres", "PACKS_TEST_DATABASE_URL must use the postgres admin database")
+    psql = shutil.which("psql")
+    check(psql, "psql is required")
+    database_url = urlunsplit(parsed._replace(path="/packs_docs_read_proof"))
+    for sql in ("DROP DATABASE IF EXISTS packs_docs_read_proof WITH (FORCE)",
+                "CREATE DATABASE packs_docs_read_proof TEMPLATE template0"):
+        run_checked([psql, "-X", "-v", "ON_ERROR_STOP=1", "-d", admin_url, "-c", sql], env)
+    env = dict(env, DATABASE_URL=database_url, PACKS_CATALOG_MAX_AGE="46800",
+               DOCS_URL="https://docs.example.invalid")
+    migrate = root / "packs-migrate"
+    run_checked([iyi, "build", "migrate.iyi", "--no-color", "-o", str(migrate)], env)
+    run_checked([str(migrate), "up"], env)
+    seed = """
+INSERT INTO packages (slug,name,module,repo,category,description,source,usage,distribution,manifest_module)
+VALUES ('proof','Proof',:'package','example/proof','other','','https://github.com/example/proof','','GitHub',:'package');
+INSERT INTO catalog_state (id,refreshed_at,modules,kept) VALUES (true,now(),1,0);
+"""
+    subprocess.run([psql, "-X", "-v", "ON_ERROR_STOP=1", "-v", "package=" + identity["selected_package"],
+                    "-d", database_url], input=seed, text=True, cwd=ROOT, env=env, check=True)
     return env
 
 
@@ -345,7 +349,7 @@ def main():
 
         packs_server = root / "packs-server"
         run_checked([iyi, "build", "packs.iyi", "--no-color", "-o", str(packs_server)], env)
-        packs_env = prepare_packs_database(root, packs_server, env, identity)
+        packs_env = prepare_packs_database(root, iyi, env, identity)
         status, _, body, counts, opened, attempted = trace_request(
             root, packs_server, strace, packs_env, store, identity["index"],
             "pack-detail", "/" + identity["selected_package"], port_key="PACKS_PORT")

@@ -11,6 +11,9 @@
 <p>We recommend doing the rest with an LLM as well: give it the shard, the migrated modules and what --check reports, and review what it writes. Then publish the module on GitHub, and it is listed here.</p>
 <h2>Honest data</h2>
 <p>Stars, forks, issues, contributors, version tags and the last push come from GitHub, as they were when the catalog was last imported. "Used by" counts the listed modules whose iyi.mod requires a module. Downloads are not counted: iyi get fetches from git, and nobody sees that.</p>
+<% if refreshed -%>
+<p>Catalog last refreshed at <%= refreshed.refreshed_at %>.</p>
+<% end -%>
 <h2>Add your package</h2>
 <p>There is nothing to fill in or send: publish your module on GitHub, and the next import of the catalog finds it. It is listed when</p>
 <ul>

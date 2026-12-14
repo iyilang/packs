@@ -1,0 +1,15 @@
+module readme_bounds_test
+
+import src/readme_bounds::{safe_readme?}
+
+assert safe_readme?("a" * (128 * 1024))
+assert !safe_readme?("a" * (128 * 1024 + 1))
+assert !safe_readme?("é" * 65537)
+assert safe_readme?("*" * 32)
+assert !safe_readme?("*" * 33)
+assert safe_readme?(("*\n" * 256))
+assert !safe_readme?(("*\n" * 257))
+assert safe_readme?("> " * 16 + "quote")
+assert !safe_readme?("> \t" * 17 + "quote")
+assert !safe_readme?("safe\r\n" + "]" * 33)
+puts "README bounds: byte, line, total, quote depth and CRLF limits passed"

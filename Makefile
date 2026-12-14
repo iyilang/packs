@@ -18,13 +18,13 @@ build-docs:
 	$(IYI) build scripts/docs_lines.iyi -o bin/docs_lines --no-color
 	$(IYI) build scripts/docs_publish.iyi -o bin/docs_publish --no-color
 	$(IYI) build scripts/docs_read_current.iyi -o bin/docs_read_current --no-color
-# Serves the directory at http://localhost:3000 (PACKS_PORT=… for another
-# port), applying pending migrations first.
+# Serves the directory at http://localhost:3000 (PACKS_PORT selects another
+# port). Run migrations before starting the server.
 serve:
 	mkdir -p bin
 	$(IYI) build packs.iyi -o bin/packs --no-color
 	./bin/packs
-# Finds the iyi modules on GitHub and writes them into data/packs.db; set
+# Finds the iyi modules on GitHub and writes them into PostgreSQL; set
 # GITHUB_TOKEN, here or in .env, for code search and a higher rate limit.
 update:
 	mkdir -p bin
@@ -46,4 +46,4 @@ check:
 test:
 	$(IYI) test
 clean:
-	rm -rf bin .cache/site_test.db
+	rm -rf bin

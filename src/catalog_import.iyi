@@ -11,6 +11,7 @@ import db/db/value::{DBValue}
 import src/catalog::{Package}
 import src/github::{rate_limited?, token_refused?}
 import src/modules::{gettable?, module_install, major_version, requirements, select_versions, dependents, module_slug, one_per_repo, moved_slugs}
+import src/readme_bounds::{safe_readme?}
 
 # Writes imported modules, their versions, and moved slugs into the catalog,
 # and drives the GitHub fetch used by update.iyi and its tests.
@@ -43,18 +44,60 @@ impl Error for ImportError
   end
 end
 
+pub struct RefreshPolicy
+  getter min_modules : Int64
+  getter required_modules : Array(String)
+  getter required_readmes : Array(String)
+
+  def initialize(@min_modules : Int64, @required_modules : Array(String), @required_readmes : Array(String))
+  end
+end
+
+pub def write_guarded(
+  db : Database,
+  records : Array(Hash(String, String)),
+  moved : Hash(String, String),
+  renamed : Hash(String, String),
+  versions : Hash(String, Array(VersionRecord)),
+  policy : RefreshPolicy
+) : Nil | DBError | ImportError
+  kept = records.count { |record| record["kept"]? == "1" }.to_i64
+  db.transaction do |tx|
+    conn = tx.connection
+    replaced = replace_modules(conn, records, moved, renamed, versions)
+    if replaced.is_a?(DBError)
+      replaced
+    else
+      rows = conn.query_all("SELECT module, readme FROM packages WHERE distribution = 'GitHub'", as: Tuple(String, String))
+      if rows.is_a?(DBError)
+        rows
+      else
+        modules = rows.map { |row| row[0] }
+        missing = policy.required_modules.select { |name| !modules.includes?(name) }
+        missing_readmes = policy.required_readmes.select { |name| !rows.any? { |row| row[0] == name && !row[1].empty? } }
+        if modules.size < policy.min_modules || !missing.empty? || !missing_readmes.empty?
+          ImportError.new("incomplete catalog: #{modules.size} modules; missing modules #{missing.join(", ")}; missing READMEs #{missing_readmes.join(", ")}")
+        else
+          result = conn.exec("INSERT INTO catalog_state (id, refreshed_at, modules, kept) VALUES (true, now(), $1, $2) ON CONFLICT (id) DO UPDATE SET refreshed_at = excluded.refreshed_at, modules = excluded.modules, kept = excluded.kept", modules.size.to_i64, kept)
+          result.is_a?(DBError) ? result : nil
+        end
+      end
+    end
+  end
+end
+
 # The columns update writes, in the order of the values `row` gives.
 pub INSERT = "INSERT INTO packages (slug, name, module, repo, category, description, source, homepage, usage, license, distribution, " +
              "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, readme, readme_base, manifest_module, default_branch) " +
-             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-             "ON CONFLICT(repo) DO UPDATE SET name=excluded.name, module=excluded.module, repo=excluded.repo, " +
+             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27) " +
+             "ON CONFLICT ((lower(repo))) DO UPDATE SET name=excluded.name, module=excluded.module, repo=excluded.repo, " +
              "category=excluded.category, description=excluded.description, source=excluded.source, homepage=excluded.homepage, usage=excluded.usage, " +
              "license=excluded.license, stars=excluded.stars, forks=excluded.forks, issues=excluded.issues, watchers=excluded.watchers, " +
              "contributors=excluded.contributors, created=excluded.created, pushed=excluded.pushed, version=excluded.version, " +
              "released=excluded.released, requires=excluded.requires, dependents=excluded.dependents, topics=excluded.topics, " +
              "readme=excluded.readme, readme_base=excluded.readme_base, manifest_module=excluded.manifest_module, default_branch=excluded.default_branch"
 
-INSERT_VERSION = "INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES (?, ?, ?, ?, ?, ?, ?)"
+INSERT_VERSION = "INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES ($1, $2, $3, $4, $5, $6, $7)"
 
 pub def env_url(name : String, fallback : String) : String
   value = ENV[name]? || ""
@@ -114,13 +157,13 @@ pub def replace_modules(
   versions : Hash(String, Array(VersionRecord)) = {} of String => Array(VersionRecord)
 ) : Nil | DBError
   renamed.each do |old, current|
-    conn.exec("UPDATE packages SET repo = ? WHERE distribution = 'GitHub' AND repo = ? AND NOT EXISTS (SELECT 1 FROM packages WHERE repo = ?)", current, old, current)!
+    conn.exec("UPDATE packages SET repo = $1 WHERE distribution = 'GitHub' AND lower(repo) = lower($2) AND NOT EXISTS (SELECT 1 FROM packages WHERE lower(repo) = lower($3))", current, old, current)!
   end
   records.each do |record|
     next if record["kept"]? == "1"
     conn.exec(INSERT, args: row(record))!
     slug = record["slug"]
-    conn.exec("DELETE FROM versions WHERE slug = ?", slug)!
+    conn.exec("DELETE FROM versions WHERE slug = $1", slug)!
     if list = versions[slug]? || versions[record["repo"].downcase]?
       list.each_with_index do |ver, idx|
         conn.exec(INSERT_VERSION, slug, idx.to_i64, ver.tag, ver.commit_sha, ver.date, ver.iyi_mod, ver.iyi_mod_state)!
@@ -129,7 +172,7 @@ pub def replace_modules(
   end
   conn.exec("DELETE FROM moved")!
   moved.each do |slug, repo|
-    conn.exec("INSERT INTO moved (slug, repo) VALUES (?, ?)", slug, repo)!
+    conn.exec("INSERT INTO moved (slug, repo) VALUES ($1, $2)", slug, repo)!
   end
   nil
 end
@@ -140,7 +183,6 @@ pub class Importer
   getter token : String
   getter failed : Array(String)
   getter refused : Array(String)
-  getter limited : Array(String)
   getter sleep_on_search : Bool
 
   def initialize(api_url : String = "https://api.github.com", raw_url : String = "https://raw.githubusercontent.com", @token : String = "", @sleep_on_search : Bool = true)
@@ -148,7 +190,6 @@ pub class Importer
     @raw_url = raw_url.rstrip('/') + "/"
     @failed = [] of String
     @refused = [] of String
-    @limited = [] of String
   end
 
   # The status and body of a GET, sent with *token* unless it is empty. Only
@@ -195,12 +236,7 @@ pub class Importer
       refused = true
     end
     if refused && rate_limited?(status, body)
-      unless @limited.includes?(owner)
-        @limited << owner
-        STDERR.puts "update: the hourly limit for requests without a token is used up; #{owner}'s modules keep their last records"
-      end
-      @failed << path
-      return nil
+      return ImportError.new("GitHub rate limited #{path} (#{status}): #{message_of(body)}")
     end
     if status == 401 || rate_limited?(status, body)
       return ImportError.new("GitHub refused #{path} (#{status}): #{message_of(body)}")
@@ -265,11 +301,7 @@ pub class Importer
       refused = true
     end
     if refused && rate_limited?(status, body)
-      unless @limited.includes?(owner)
-        @limited << owner
-        STDERR.puts "update: the hourly limit for requests without a token is used up; #{owner}'s modules keep their last records"
-      end
-      return nil
+      return ImportError.new("GitHub rate limited #{path} (#{status}): #{message_of(body)}")
     end
     if status == 401 || rate_limited?(status, body)
       return ImportError.new("GitHub refused #{path} (#{status}): #{message_of(body)}")
@@ -446,6 +478,10 @@ pub class Importer
     record["contributors"] = count >= 100 ? "100+" : count.to_s
     readme = api("repos/#{full}/readme")!
     record["readme"] = readme ? readme_text(readme) : ""
+    unless safe_readme?(record["readme"])
+      STDERR.puts "omitted unsafe README: #{record["module"]}"
+      record["readme"] = ""
+    end
     record["readme_base"] = readme ? readme_base(full, default_branch, text(readme["path"]?)) : ""
     {record, version_records}
   end
@@ -463,8 +499,8 @@ pub class Importer
   end
 
   # Runs one full import into *db*, returning the number of modules written.
-  pub def run(db : Database, url : String = "") : Int32 | ImportError
-    seeds = db.query_all("SELECT repo FROM overrides ORDER BY repo", as: String).or_panic
+  pub def run(db : Database, url : String = "", policy : RefreshPolicy? = nil) : Int32 | ImportError
+    seeds = db.query_all("SELECT repo FROM overrides ORDER BY lower(repo), repo", as: String).or_panic
     std_slugs = db.query_all("SELECT slug FROM packages WHERE distribution = 'Standard library' OR repo IS NULL OR repo = ''", as: String).or_panic
     previous = {} of String => Hash(String, String)
     db.query_all("SELECT slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
@@ -560,8 +596,14 @@ pub class Importer
     end
     moved = moved_slugs(before, renamed, records, occupied)
 
-    case written = write_modules(db, records, moved, renamed, versions_by_repo)
+    written = if policy
+                write_guarded(db, records, moved, renamed, versions_by_repo, policy)
+              else
+                write_modules(db, records, moved, renamed, versions_by_repo)
+              end
+    case written
     in DBError then return ImportError.new("cannot write the modules to #{url}: #{written.message}")
+    in ImportError then return written
     in Nil
     end
 
