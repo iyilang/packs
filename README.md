@@ -100,7 +100,7 @@ original host, while callers can supply these headers directly to the Cloud
 Run URL. This controls crawler guidance, not authorization. When the origin
 is unset, the sitemap is unavailable and all responses remain noindex.
 
-`/std`, `/` and `/browse` show the groups; `/packages` lists the community
+`/std` and `/` show the groups; `/browse` and `/packages` list the community
 packages this store documents, and says plainly that there are none in a
 std-only store.
 
