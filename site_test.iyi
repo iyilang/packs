@@ -8,85 +8,12 @@ import db/db/core::{Database}
 import db/db/errors::{DBError}
 import web/iyi_web/router::{RouteHandler}
 import web/iyi_web/harness::*
-import src/storage::{open_database}
+import src/test_database::{test_database}
 import src/site::{site_routes}
 
-# Apply this migration's statements individually, as the SQLite driver executes
-# one statement at a time.
-def apply_sql(db : Database, sql : String) : Nil | DBError
-  statement = ""
-  sql.each_line do |line|
-    next if line.strip.starts_with?("--")
-    statement += line + "\n"
-    if line.strip.ends_with?(";")
-      result = db.exec(statement)
-      return result if result.is_a?(DBError)
-      statement = ""
-    end
-  end
-  nil
-end
-
-Dir.mkdir_p(".cache")
+db = test_database("site")
 insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, dependents, pushed, version, requires, topics) " +
-         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GitHub', ?, ?, ?, ?, ?, ?)"
-
-# Upgrade a catalog with existing community records, then reverse the
-# migration. Neither direction deletes the records or alters their old data.
-UPGRADE_PATH = ".cache/site_upgrade_test.db"
-File.delete(UPGRADE_PATH) if File.exists?(UPGRADE_PATH)
-old = open_database("sqlite3:./" + UPGRADE_PATH + "?foreign_keys=on").or_panic
-migration = File.read("db/migrations/20261203090000_community_topics.sql").split("-- +miyrate Down", 2)
-versions_migration = File.read("db/migrations/20261210214123_versions.sql").split("-- +miyrate Down", 2)
-assert apply_sql(old, versions_migration[1]).nil?
-assert apply_sql(old, migration[1]).nil?
-old.exec(insert, "legacy", "Legacy", "github.com/OWNER/Legacy", "owner/legacy", "web", "kept", "https://github.com/owner/legacy",
-  "iyi get github.com/OWNER/Legacy", 1_i64, 0_i64, "", "", "", "iyi json zebra").or_panic
-old.exec(insert, "generic", "Generic", "github.com/owner/generic", "owner/generic", "data", "generic", "https://github.com/owner/generic",
-  "iyi get github.com/owner/generic", 0_i64, 0_i64, "", "", "", "iyi").or_panic
-old.exec("INSERT INTO overrides (repo, category, description) VALUES ('owner/legacy', 'web', 'kept override')").or_panic
-assert apply_sql(old, migration[0]).nil?
-assert old.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
-assert old.query_one("SELECT count(*) FROM packages WHERE slug = 'legacy' AND description = 'kept'", as: Int64).or_panic == 1
-assert old.query_one("SELECT count(*) FROM listed WHERE distribution = 'Standard library'", as: Int64).or_panic == 0
-assert old.query_one("SELECT category FROM listed WHERE slug = 'legacy'", as: String).or_panic == "json"
-assert old.query_one("SELECT description FROM listed WHERE slug = 'legacy'", as: String).or_panic == "kept override"
-assert old.query_one("SELECT usage FROM listed WHERE slug = 'legacy'", as: String).or_panic == ""
-assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
-assert old.query_one("SELECT module_status FROM listed WHERE slug = 'legacy'", as: String).or_panic == "unverified"
-assert old.query_one("SELECT count(*) FROM package_topics WHERE slug = 'legacy'", as: Int64).or_panic == 2
-assert old.query_one("SELECT category FROM listed WHERE slug = 'generic'", as: String).or_panic == "~uncategorized"
-old.exec("UPDATE packages SET manifest_module = 'github.com/Owner/Legacy/v2' WHERE slug = 'legacy'").or_panic
-assert old.query_one("SELECT usage FROM listed WHERE slug = 'legacy'", as: String).or_panic == "iyi get github.com/Owner/Legacy/v2"
-assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/Owner/Legacy/v2"
-assert old.query_one("SELECT module_status FROM listed WHERE slug = 'legacy'", as: String).or_panic == "manifest"
-old.exec("INSERT INTO packages (slug, name, module, repo, category, source, usage, distribution, topics, manifest_module) " +
-         "VALUES ('legacy', 'replaced', 'github.com/OWNER/Legacy', 'OWNER/LEGACY', 'other', 'https://example.invalid', 'changed', 'GitHub', 'iyi newly-tagged', 'github.com/Owner/Legacy/v2') " +
-         "ON CONFLICT(repo) DO UPDATE SET manifest_module=excluded.manifest_module, topics=excluded.topics").or_panic
-assert old.query_one("SELECT description FROM packages WHERE slug = 'legacy'", as: String).or_panic == "kept"
-assert old.query_one("SELECT category FROM listed WHERE slug = 'legacy'", as: String).or_panic == "newly-tagged"
-assert apply_sql(old, migration[1]).nil?
-assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
-assert old.query_one("SELECT count(*) FROM listed WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
-assert apply_sql(old, migration[0]).nil?
-assert apply_sql(old, versions_migration[0]).nil?
-assert old.query_one("SELECT default_branch FROM listed WHERE slug = 'legacy'", as: String).or_panic == ""
-old.exec("UPDATE packages SET default_branch = 'main' WHERE slug = 'legacy'").or_panic
-old.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES ('legacy', 0, 'v1.0.0', 'abc123', '2026-12-01T00:00:00Z', 'module github.com/Owner/Legacy/v2', 'present')").or_panic
-assert apply_sql(old, versions_migration[1]).nil?
-assert old.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 0
-assert old.query_one("SELECT module FROM listed WHERE slug = 'legacy'", as: String).or_panic == "github.com/OWNER/Legacy"
-assert old.query_one("SELECT description FROM listed WHERE slug = 'legacy'", as: String).or_panic == "kept override"
-assert apply_sql(old, versions_migration[0]).nil?
-assert old.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 1
-assert old.query_one("SELECT default_branch FROM listed WHERE slug = 'legacy'", as: String).or_panic == ""
-assert old.query_one("SELECT count(*) FROM packages WHERE slug = 'legacy' AND description = 'kept'", as: Int64).or_panic == 1
-old.close
-File.delete(UPGRADE_PATH)
-
-PATH = ".cache/site_test.db"
-File.delete(PATH) if File.exists?(PATH)
-db = open_database("sqlite3:./" + PATH + "?foreign_keys=on").or_panic
+         "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'GitHub', $9, $10, $11, $12, $13, $14)"
 assert db.query_one("SELECT count(*) FROM packages", as: Int64).or_panic == 43
 assert db.query_one("SELECT count(*) FROM listed", as: Int64).or_panic == 0
 db.exec(insert, "alpha", "alpha", "github.com/Owner/Alpha", "owner/alpha", "other", "first <b>bold</b>", "https://github.com/owner/alpha",
@@ -98,7 +25,7 @@ db.exec(insert, "gone", "gone", "github.com/owner/gone", "owner/gone", "data", "
 db.exec("INSERT INTO overrides (repo, category, description) VALUES ('OWNER/Alpha', 'web', 'Alpha & corrected')").or_panic
 db.exec("INSERT INTO overrides (repo, hidden) VALUES ('owner/gone', 1)").or_panic
 assert db.exec("INSERT INTO overrides (repo, category) VALUES ('a/b', 'nowhere')").is_a?(DBError)
-db.exec("UPDATE packages SET manifest_module = ?, readme = ?, readme_base = ? WHERE slug = 'alpha'",
+db.exec("UPDATE packages SET manifest_module = $1, readme = $2, readme_base = $3 WHERE slug = 'alpha'",
   "github.com/Owner/Alpha", "# Alpha\n\nRead the [guide](docs/guide.md).\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))", "https://github.com/owner/alpha/blob/main/").or_panic
 
 app = RouteHandler.new(site_routes(db))
@@ -288,4 +215,3 @@ assert occurrences(llms.body, "](#{SITE}/github.com/") == TOTAL
 db.close
 status, down = get(app, "/")
 assert status == 503 && down.includes?("The directory is resting.")
-File.delete(PATH)

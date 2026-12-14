@@ -5,9 +5,9 @@ The website is available at [https://packs.iyi.dev](https://packs.iyi.dev).
 A package directory written in iyi, inspired by the
 [Ruby Toolbox](https://www.ruby-toolbox.com/). One iyi program serves it:
 [iyi-web](https://github.com/sdogruyol/iyi-web) answers the requests and
-renders the pages, and the catalog lives in one SQLite file,
-`data/packs.db`, read through [iyi-db](https://github.com/iyilang/db) and
-[iyi-sqlite](https://github.com/iyilang/sqlite). Its schema and the
+renders the pages, and the catalog lives in PostgreSQL, read through
+[iyi-db](https://github.com/iyilang/db) and
+[iyi-pg](https://github.com/iyilang/pg). Its schema and the
 hand-written part of the catalog are
 [miyrate](https://github.com/iyilang/miyrate) migrations.
 
@@ -17,34 +17,26 @@ sorting done by the server.
 
 ## Getting started
 
-Requirements: **iyi 0.22.0 or later**, `make`, and the SQLite library:
-
-- **Linux:** `apt install libsqlite3-dev`.
-- **macOS:** the system's.
-- **Windows:** `sqlite3.lib` and `sqlite3.dll` in a directory named by
-  `IYI_LIBRARY_PATH`. Take `sqlite-dll-win-x64-*.zip` from SQLite's
-  [download page](https://sqlite.org/download.html) and make the import
-  library in a Visual Studio developer prompt:
-  `lib /def:sqlite3.def /out:sqlite3.lib /machine:x64`.
+Requirements: **iyi 0.22.0 or later**, `make`, and PostgreSQL 16.
 
 From the project root:
 
 ```sh
-make serve       # http://localhost:3000
+export DATABASE_URL='postgres://postgres:password@localhost:5432/packs?sslmode=disable'
+make migrate     # applies the catalog schema
 make update      # fills the catalog with the iyi modules on GitHub
+make serve       # http://localhost:3000
 ```
 
-`data/packs.db` is not in git. The first start creates it and applies the
-migrations, which bring the categories and the standard library; `make
-update` adds the modules on GitHub. The server applies pending migrations
-before it listens.
+Create the PostgreSQL database before running migrations. Migrations add the
+categories and standard library; `make update` adds the modules on GitHub.
+The server checks the schema version and never applies migrations.
 
 `PACKS_PORT` sets the port the site listens on: `PACKS_PORT=8080 make serve`.
 `-p` on the command line comes before it, and iyi-web's `PORT` after it.
 `PACKS_URL` is the address the site is served at, `https://packs.iyi.dev`
 unless set; canonical links, the sitemap and link previews use it.
-`DATABASE_URL` names another catalog, e.g.
-`DATABASE_URL='sqlite3:./other.db?foreign_keys=on'`. `IYI_WEB_ENV=production`
+`DATABASE_URL` is required and names the catalog. `IYI_WEB_ENV=production`
 hides error details from visitors.
 `PACKS_DOCS_DIR` points to the API docs the site serves itself, defaulting
 to `./data/docs`.
@@ -57,7 +49,7 @@ directory behaves as before.
 `make build-docs IYI=/path/to/iyi` builds the renderer, import-line generator,
 publisher and store reader. On a cold compiler cache, the build uses Git over
 HTTPS to fetch the module graph pinned by `iyi.mod` and `iyi.sum`. It includes
-iyi-web and the db, sqlite, miyrate and pg repositories. Keep the same
+iyi-web and the db, miyrate and pg repositories. Keep the same
 `IYI_CACHE_DIR` for the subsequent bake. Installing the C toolchain and
 downloading the iyi release archive also require network access.
 
@@ -189,7 +181,7 @@ DELETE FROM overrides WHERE repo = 'someone/some-module';
 ```
 
 ```sh
-make migrate                 # applies it; the server also does when it starts
+make migrate                 # applies it before the new server is deployed
 make migrate ARGS=status     # or down, redo, dbversion
 ```
 
@@ -244,8 +236,7 @@ organization's repositories without the token, under the 60 requests an
 hour; a module it cannot read that way keeps its record from the last run.
 
 The imported modules are replaced in one transaction, so a running server
-never shows half an import. The catalog is in SQLite's WAL mode, so the
-server's readers never keep the import from committing.
+never shows half an import.
 
 Downloads are not counted: `iyi get` fetches from git, which no one can see.
 
@@ -256,8 +247,11 @@ make check       # type-checks the server, the import and the migration tool
 make test        # the import rules, and every route against a scratch catalog
 ```
 
-`site_test.iyi` migrates a scratch catalog in `.cache/`, adds modules and
-overrides, and sends requests through the router in-process: listing order,
+Set `PACKS_TEST_DATABASE_URL` to a PostgreSQL administrator URL for the
+database tests. Each scenario creates a separate test database. The database
+tests skip when the variable is missing and fail in CI when it is missing.
+`site_test.iyi` adds modules and overrides, and sends requests through the
+router in-process: listing order,
 categories, search, sorting, escaping, package pages, JSON, redirects, 404s,
 and the 503 page when the catalog cannot be read.
 
@@ -265,7 +259,7 @@ and the 503 page when the catalog cannot be read.
 
 - `packs.iyi`: the server; `update.iyi`: the GitHub import; `migrate.iyi`:
   miyrate's command line.
-- `src/storage.iyi`: opens the catalog and applies the migrations.
+- `src/storage.iyi`: checks the catalog schema and applies migrations.
 - `src/catalog.iyi`: the row types and the queries.
 - `src/site.iyi`: the routes, the pages and their helpers.
 - `src/modules.iyi`: the import rules, and the dates shown.
@@ -274,7 +268,6 @@ and the 503 page when the catalog cannot be read.
 - `src/markdown.iyi`: READMEs as HTML.
 - `src/views/`: the `.eiy` templates.
 - `db/migrations/`: the schema and the hand-written catalog.
-- `data/packs.db`: the catalog, not in git.
 - `public/`: CSS, JavaScript, the logo and the link preview card, served as static files.
 - `modules_test.iyi`, `github_test.iyi`, `markdown_test.iyi`, `site_test.iyi`: the tests.
 

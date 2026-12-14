@@ -1,0 +1,32 @@
+module storage_test
+
+import db
+import db/db/core::{Database}
+import db/db/errors::{DBError}
+import miyrate
+import miyrate/miyrate/errors::{MiyrateError}
+import src/storage::{open_catalog, migrate_catalog}
+import src/test_database::{test_database_url}
+
+url = test_database_url("storage")
+empty = Db.open(url).or_panic
+result = open_catalog(url)
+assert result.is_a?(MiyrateError)
+assert result.as(MiyrateError).message.includes?("catalog schema 0 is older than this build's")
+assert empty.query_one("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'miyrate_db_version'", as: Int64).or_panic == 0
+empty.close
+writer = migrate_catalog(url).or_panic
+writer.exec("DO $$ BEGIN CREATE ROLE packs_test_reader LOGIN PASSWORD 'packs'; EXCEPTION WHEN duplicate_object THEN NULL; END $$").or_panic
+writer.exec("GRANT packs_read TO packs_test_reader").or_panic
+reader_url = "postgres://packs_test_reader:packs@" + url.split("@", 2)[1]
+reader = open_catalog(reader_url).or_panic
+assert reader.query_one("SELECT count(*) FROM categories", as: Int64).or_panic == 6
+assert reader.exec("INSERT INTO categories (slug, name, description, icon, position) VALUES ('bad', 'bad', '', '', 99)").is_a?(DBError)
+reader.close
+assert Miyrate.down(writer).nil?
+assert Miyrate.down(writer).nil?
+assert writer.query_one("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'packages'", as: Int64).or_panic == 0
+assert Miyrate.up(writer).nil?
+assert writer.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
+writer.close
+puts "storage: reader can select, cannot insert, and missing schema stays untouched"

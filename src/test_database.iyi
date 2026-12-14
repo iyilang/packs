@@ -1,0 +1,30 @@
+module src/test_database
+
+import std/env::{ENV}
+import db
+import pg
+import db/db/core::{Database}
+import src/storage::{migrate_catalog}
+
+pub def test_database_url(name : String) : String
+  admin_url = ENV["PACKS_TEST_DATABASE_URL"]? || ""
+  if admin_url.empty?
+    raise "PACKS_TEST_DATABASE_URL is required in CI" if ENV["CI"]? == "true"
+    puts "skipping database tests: PACKS_TEST_DATABASE_URL is unset"
+    exit 0
+  end
+  database_name = "packs_t_" + name
+  admin = Db.open(admin_url).or_panic
+  admin.exec("DROP DATABASE IF EXISTS #{database_name} WITH (FORCE)").or_panic
+  admin.exec("CREATE DATABASE #{database_name} TEMPLATE template0").or_panic
+  admin.close
+  parts = admin_url.split("?", 2)
+  base = parts[0].split('/')
+  base[base.size - 1] = database_name
+  url = base.join('/') + (parts.size == 2 ? "?" + parts[1] : "")
+  url
+end
+
+pub def test_database(name : String) : Database
+  migrate_catalog(test_database_url(name)).or_panic
+end

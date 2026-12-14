@@ -9,7 +9,7 @@ import web/iyi_web/router::{RouteHandler}
 import web/iyi_web/harness::*
 import src/docs_locator::{DocsLocator, docs_license_allowed?, valid_docs_url}
 import src/docs_store::{DocsStore}
-import src/storage::{open_database}
+import src/test_database::{test_database}
 import src/site::{site_routes}
 
 # DOCS_URL validation runs whenever DOCS_DIR or DOCS_URL is non-empty.
@@ -107,11 +107,10 @@ assert local_only.package_link("github.com/iyilang/db", "GPL-3.0").nil?
 assert !local_only.latest_built?("github.com/iyilang/db", "v0.6.0", "")
 
 # Statuses and site routes still answer after renaming @v/list once built.
-db_path = tmp + "/catalog.db"
-db = open_database("sqlite3:" + db_path + "?foreign_keys=on").or_panic
-db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+db = test_database("docs_locator")
+db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
   "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT", "v0.6.0").or_panic
-db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license, version) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
   "split", "split", "github.com/example/split", "example/split", "data", "", "https://github.com/example/split", "", "GitHub", "MIT", "v0.2.0").or_panic
 app = RouteHandler.new(site_routes(db, "", "", local_copy))
 cached_locator = DocsLocator.new("", "", local_copy)
@@ -198,8 +197,8 @@ s_broken_old = mixed.version("github.com/example/broken", "v1.0.0", "")
 assert s_broken_old.state == "built" && s_broken_old.href == "https://docs.iyi.dev/github.com/example/broken@v1.0.0"
 assert mixed.package_link("github.com/example/broken", "") == {"https://docs.iyi.dev/github.com/example/broken@v1.0.0", "v1.0.0"}
 assert !mixed.latest_built?("github.com/example/broken", "v1.1.0", "")
-broken_db = open_database("sqlite3:" + tmp + "/broken-catalog.db?foreign_keys=on").or_panic
-broken_db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+broken_db = test_database("docs_locator_broken")
+broken_db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
   "broken", "broken", "github.com/example/broken", "example/broken", "other", "", "https://github.com/example/broken", "", "GitHub").or_panic
 broken_app = RouteHandler.new(site_routes(broken_db, store_root, "https://docs.iyi.dev", local_copy))
 broken_page = dispatch(broken_app, "GET", "/github.com/example/broken").response

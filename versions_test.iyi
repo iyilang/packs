@@ -12,25 +12,13 @@ import db/db/errors::{DBError}
 import miyrate
 import src/catalog::{Package}
 import src/catalog_import::{Importer, VersionRecord, write_modules, replace_modules, env_url}
-import src/storage::{open_database}
+import src/test_database::{test_database}
 import src/versions::{Version, Requirement, Manifest, versions_of, find_by_module}
 
-def delete_db(path : String) : Nil
-  [path, path + "-wal", path + "-shm"].each do |f|
-    File.delete(f) if File.exists?(f)
-  end
-end
-
-Dir.mkdir_p(".cache")
-
-# 1. Migration down/up on a populated catalog keeps packages, overrides, and moved rows.
-MIG_PATH = ".cache/versions_mig_test.db"
-delete_db(MIG_PATH)
-mig_url = "sqlite3:./" + MIG_PATH + "?foreign_keys=on"
-mig_db = open_database(mig_url).or_panic
+mig_db = test_database("versions_mig")
 
 pkg_insert = "INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, stars, pushed, version, released, requires, topics, manifest_module, default_branch) " +
-             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'GitHub', ?, ?, ?, ?, ?, ?, ?, ?)"
+             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'GitHub', $9, $10, $11, $12, $13, $14, $15, $16)"
 mig_db.exec(pkg_insert, "alpha", "Alpha", "github.com/owner/alpha", "owner/alpha", "other", "Alpha desc", "https://github.com/owner/alpha",
   "iyi get github.com/owner/alpha", 5_i64, "2026-12-01T00:00:00Z", "v0.2.0", "2026-11-01T00:00:00Z", "", "iyi json", "github.com/owner/alpha", "main").or_panic
 mig_db.exec(pkg_insert, "beta", "Beta", "github.com/owner/beta", "owner/beta", "other", "Beta desc", "https://github.com/owner/beta",
@@ -40,24 +28,9 @@ mig_db.exec("INSERT INTO moved (slug, repo) VALUES ('old-alpha', 'owner/alpha')"
 mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES " +
             "('alpha', 0, 'v0.2.0', 'sha2', '2026-11-01T00:00:00Z', 'module github.com/owner/alpha', 'present')").or_panic
 
-assert Miyrate.down(mig_db).nil?
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 0
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'packages_github_module'", as: Int64).or_panic == 0
 assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
-assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'GitHub'", as: Int64).or_panic == 2
 assert mig_db.query_one("SELECT description FROM listed WHERE slug = 'beta'", as: String).or_panic == "Beta override"
-assert mig_db.query_one("SELECT module_status FROM listed WHERE slug = 'alpha'", as: String).or_panic == "manifest"
-assert mig_db.query_one("SELECT repo FROM moved WHERE slug = 'old-alpha'", as: String).or_panic == "owner/alpha"
-assert mig_db.query_one("SELECT default_branch FROM listed WHERE slug = 'alpha'", as: String).is_a?(DBError)
-
-assert Miyrate.up(mig_db).nil?
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'versions'", as: Int64).or_panic == 1
-assert mig_db.query_one("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'packages_github_module'", as: Int64).or_panic == 1
-assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
-assert mig_db.query_one("SELECT count(*) FROM packages WHERE distribution = 'GitHub'", as: Int64).or_panic == 2
-assert mig_db.query_one("SELECT description FROM listed WHERE slug = 'beta'", as: String).or_panic == "Beta override"
-assert mig_db.query_one("SELECT repo FROM moved WHERE slug = 'old-alpha'", as: String).or_panic == "owner/alpha"
-assert mig_db.query_one("SELECT default_branch FROM listed WHERE slug = 'alpha'", as: String).or_panic == ""
+mig_db.exec("DELETE FROM versions WHERE slug = 'alpha'").or_panic
 
 # Schema constraints: bad tag, mismatched iyi_mod/state, and duplicate GitHub module path fail.
 assert mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod_state) VALUES ('alpha', 0, 'latest', 's1', 'absent')").is_a?(DBError)
@@ -70,7 +43,7 @@ assert mig_db.exec(pkg_insert, "dup-alpha", "Dup", "github.com/OWNER/ALPHA", "ow
 mig_db.exec("UPDATE packages SET default_branch = 'main' WHERE slug = 'alpha'").or_panic
 mig_db.exec("INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES " +
             "('alpha', 1, 'v0.2.0', 'sha2', NULL, NULL, 'absent'), " +
-            "('alpha', 0, 'v0.3.0', 'sha3', '2026-12-01T00:00:00Z', ?, 'present'), " +
+            "('alpha', 0, 'v0.3.0', 'sha3', '2026-12-01T00:00:00Z', $1, 'present'), " +
             "('alpha', 2, 'v0.1.0', 'sha1', '2026-10-01T00:00:00Z', NULL, 'unknown')",
   "\uFEFF# hdr\nmodule github.com/owner/alpha\nrequire github.com/x/y v0.1.0 as y\nrequire github.com/z/w v0.2.0\nreplace github.com/x/y => ../y\n").or_panic
 
@@ -131,7 +104,6 @@ assert mig_db.query_one("SELECT default_branch FROM packages WHERE slug = 'beta'
 assert versions_of(mig_db, "beta").or_panic.map(&.tag) == ["v0.4.0"]
 
 mig_db.close
-delete_db(MIG_PATH)
 
 # 4. Stub-server end-to-end runs covering GraphQL, REST fallback, no-token,
 # org-refusal, kept survival on 500, and per-tag failures never adding to FAILED.
@@ -333,14 +305,13 @@ NOTOKEN_DB = ".cache/versions_notoken_test.db"
 ORGBAD_DB = ".cache/versions_orgbad_test.db"
 REST_DB = ".cache/versions_rest_test.db"
 PAGING_DB = ".cache/versions_paging_test.db"
-[STUB_DB, NOTOKEN_DB, ORGBAD_DB, REST_DB, PAGING_DB].each { |p| delete_db(p) }
 
-db_a = open_database("sqlite3:./" + STUB_DB + "?foreign_keys=on").or_panic
-db_c = open_database("sqlite3:./" + NOTOKEN_DB + "?foreign_keys=on").or_panic
+db_a = test_database("versions_stub")
+db_c = test_database("versions_notoken")
 db_c.exec("INSERT INTO overrides (repo) VALUES ('owner/alpha')").or_panic
-db_d = open_database("sqlite3:./" + ORGBAD_DB + "?foreign_keys=on").or_panic
-db_e = open_database("sqlite3:./" + REST_DB + "?foreign_keys=on").or_panic
-db_p = open_database("sqlite3:./" + PAGING_DB + "?foreign_keys=on").or_panic
+db_d = test_database("versions_orgbad")
+db_e = test_database("versions_rest")
+db_p = test_database("versions_paging")
 done = Channel(Nil).new
 group do |g|
   g.spawn do
@@ -444,11 +415,10 @@ end
 
 [db_a, db_c, db_d, db_e, db_p].each(&.close)
 
-[STUB_DB, NOTOKEN_DB, ORGBAD_DB, REST_DB, PAGING_DB].each { |p| delete_db(p) }
 
 assert env_url("IYI_PACKS_UNSET_URL_TEST", "https://api.github.com") == "https://api.github.com"
 ENV["IYI_PACKS_CUSTOM_URL_TEST"] = "http://127.0.0.1:9999"
 assert env_url("IYI_PACKS_CUSTOM_URL_TEST", "https://api.github.com") == "http://127.0.0.1:9999"
 ENV.delete("IYI_PACKS_CUSTOM_URL_TEST")
 
-puts "versions: migration down/up, manifest parsing, readers, and stub import passed"
+puts "versions: manifest parsing, readers, and stub import passed"

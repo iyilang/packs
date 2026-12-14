@@ -1,5 +1,5 @@
 # miyrate's command line for the catalog: `up`, `down`, `redo`, `status`,
-# `dbversion` and `scaffold NAME`, on DATABASE_URL or data/packs.db. Run
+# `dbversion` and `scaffold NAME`, on the required DATABASE_URL. Run
 # from the project directory:
 #
 #   iyi run migrate.iyi -- status

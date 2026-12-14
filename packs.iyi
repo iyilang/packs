@@ -1,13 +1,13 @@
 # iyipacks: the directory of the iyi standard library and the iyi modules on
-# GitHub, served from the catalog in SQLite. Run from the project directory:
+# GitHub, served from the catalog in PostgreSQL. Run from the project directory:
 #
 #   iyi run packs.iyi                 # http://localhost:3000
 #   PACKS_PORT=8080 iyi run packs.iyi
 #
 # The port is `-p`'s, else PACKS_PORT's, else PORT's, else 3000.
 #
-# DATABASE_URL names the catalog (default sqlite3:./data/packs.db); pending
-# migrations in db/migrations are applied before the server listens.
+# DATABASE_URL names the catalog. The server checks the schema before listening;
+# run the catalog migration job before switching to a newer server build.
 module packs
 
 import std/env::{ENV}

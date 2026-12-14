@@ -9,19 +9,17 @@ import std/regex
 import std/text
 import web/iyi_web/router::{RouteHandler}
 import web/iyi_web/harness::*
-import src/storage::{open_database}
+import src/test_database::{test_database}
 import src/site::{site_routes}
 import src/docs::{module_content, doc_module}
 
 ENV["PACKS_DOCS_DIR"] = "testdata/docs"
 Dir.mkdir_p(".cache")
-path = ".cache/docs_routes_test.db"
-File.delete(path) if File.exists?(path)
-db = open_database("sqlite3:./" + path + "?foreign_keys=on").or_panic
-db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+db = test_database("docs_routes")
+db.exec("INSERT INTO packages (slug, name, module, repo, category, description, source, usage, distribution, license) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
   "db", "db", "github.com/iyilang/db", "iyilang/db", "data", "Database API for iyi", "https://github.com/iyilang/db", "iyi get github.com/iyilang/db", "GitHub", "MIT").or_panic
 db.exec("INSERT INTO versions (slug, position, tag, commit_sha, iyi_mod_state) VALUES ('db', 0, 'v0.6.0', 'abc', 'absent'), ('db', 1, 'v0.5.0', 'def', 'absent'), ('db', 2, 'v0.4.0', 'ghi', 'absent')").or_panic
-db.exec("UPDATE versions SET iyi_mod = ?, iyi_mod_state = 'present' WHERE slug = 'db' AND tag = 'v0.5.0'", "module github.com/other/db\nrequire github.com/example/library v1.2.3 as library\nreplace github.com/example/library => ../library").or_panic
+db.exec("UPDATE versions SET iyi_mod = $1, iyi_mod_state = 'present' WHERE slug = 'db' AND tag = 'v0.5.0'", "module github.com/other/db\nrequire github.com/example/library v1.2.3 as library\nreplace github.com/example/library => ../library").or_panic
 app = RouteHandler.new(site_routes(db))
 
 def get(app : RouteHandler, path : String) : {Int32, String}
@@ -105,6 +103,6 @@ assert get(app, base)[0] == 200
 attack = JSON.parse("{\"module\":\"evil\",\"api\":{\"types\":[],\"impls\":[],\"functions\":[{\"name\":\"f\",\"rendered\":\"def f\",\"doc\":\"A <script>alert(1)</script> comment\"}]}}")
 rendered = module_content(attack, "github.com/iyilang/db")
 assert rendered.includes?("&lt;script&gt;") && !rendered.includes?("<script>")
-db.exec("UPDATE packages SET license = ? WHERE slug = ?", "NOASSERTION", "db").or_panic
+db.exec("UPDATE packages SET license = $1 WHERE slug = $2", "NOASSERTION", "db").or_panic
 assert get(app, base)[0] == 200
 assert get(app, base)[1].includes?("licence is not on the redistribution allowlist")
