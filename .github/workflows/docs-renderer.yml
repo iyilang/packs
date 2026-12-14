@@ -101,6 +101,20 @@ jobs:
   renderer:
     name: Docs renderer native and wasm
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: packs
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PACKS_TEST_DATABASE_URL: postgres://postgres:packs@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install pinned compiler and WASI SDK
@@ -110,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y libsqlite3-dev strace
+          sudo apt-get install -y postgresql-client strace
           mkdir -p "$RUNNER_TEMP/docs-toolchain/iyi" "$RUNNER_TEMP/docs-toolchain/wasi"
           cd "$RUNNER_TEMP/docs-toolchain/iyi"
           gh release download v0.22.0 --repo iyilang/iyi --pattern 'iyi-0.22.0-linux-x86_64.tar.gz' --pattern SHA256SUMS
