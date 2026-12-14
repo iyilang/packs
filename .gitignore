@@ -1,6 +1,7 @@
 /bin/
 /.cache/
 /.env
+/.disk-keep
 /data/packs.db
 /data/packs.db-*
 *.exe
