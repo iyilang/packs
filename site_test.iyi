@@ -29,6 +29,10 @@ db.exec("UPDATE packages SET manifest_module = $1, readme = $2, readme_base = $3
   "github.com/Owner/Alpha", "# Alpha\n\nRead the [guide](docs/guide.md).\n\n<script>alert(1)</script>\n\n[x](javascript:alert(1))", "https://github.com/owner/alpha/blob/main/").or_panic
 
 app = RouteHandler.new(site_routes(db))
+missing_health = dispatch(app, "GET", "/health/catalog").response
+assert missing_health.status_code == 503 && missing_health.body.includes?("\"refreshed_at\":null")
+assert missing_health.headers["Cache-Control"] == "no-store"
+assert missing_health.headers["X-Robots-Tag"] == "noindex"
 TOTAL = 2
 
 def get(app : RouteHandler, path : String, query : String = "") : {Int32, String}

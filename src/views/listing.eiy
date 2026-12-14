@@ -11,6 +11,9 @@
 
 <div class="stats">
 <span><b><%= total %></b> packages</span>
+<% if refreshed -%>
+<span>Catalog refreshed <%= ago(refreshed.refreshed_at, now) %></span>
+<% end -%>
 <span><b><%= categories.size %></b> categories</span>
 <span><span class="dot"></span> Served by iyi</span>
 <span class="stats-note">A small ecosystem. A good beginning.</span>

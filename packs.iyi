@@ -28,6 +28,12 @@ if packs_port = ENV["PACKS_PORT"]?
   end
   config.port = port
 end
+max_age_raw = ENV["PACKS_CATALOG_MAX_AGE"]? || ""
+max_age = max_age_raw.to_i64?
+unless max_age && max_age > 0
+  STDERR.puts "PACKS_CATALOG_MAX_AGE must be a positive number of seconds"
+  exit 1
+end
 docs_root = ENV["DOCS_DIR"]? || ""
 raw_docs_url = ENV["DOCS_URL"]? || ""
 docs_url = valid_docs_url(docs_root, raw_docs_url) || raise (docs_root.empty? ? "DOCS_URL must be an HTTP(S) origin" : "DOCS_URL must be an HTTP(S) origin when DOCS_DIR is set")
@@ -51,6 +57,6 @@ static_headers do |env, path, info|
   env.response.headers["Cache-Control"] = versioned ? "public, max-age=31536000, immutable" : "public, max-age=86400"
 end
 
-mount site_routes(database, docs_root, docs_url)
+mount site_routes(database, docs_root, docs_url, catalog_max_age: max_age)
 
 run

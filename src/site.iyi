@@ -27,9 +27,10 @@ import src/search_page::{search_url}
 import src/docs_locator::{DocsLocator, LocalDocsIndex, docs_license_allowed?, valid_local_version?}
 import src/versions::{versions_of}
 import src/module_page::{ModulePage}
+import src/catalog_state::{catalog_state, CatalogState}
 
 # The pages of the directory, rendered on each request from the catalog in
-# SQLite. The HTML is in the `.eiy` templates under src/views/, compiled into
+# PostgreSQL. The HTML is in the `.eiy` templates under src/views/, compiled into
 # the program; a template sees the locals of the method that renders it and
 # escapes every value it prints unless it is passed through `raw`.
 
@@ -86,6 +87,7 @@ def listing_page(db : Database, category : String, query : String, sort : String
   sort = DEFAULT_SORT unless SORT_LABELS.any? { |option| option[0] == sort }
   packages = packages(db, query, category, sort)!
   total = package_count(db)!
+  refreshed = catalog_state(db)!
   now = Time.utc
   plain = query.strip.empty? && sort == DEFAULT_SORT
   chosen = categories.find { |c| c.slug == category }
@@ -253,7 +255,8 @@ def package_summary(pack : Package, users : Int32) : String
   parts.join(" ")
 end
 
-def about_page : String
+def about_page(db : Database) : String | DBError
+  refreshed = catalog_state(db)!
   meta = Meta.new("About iyipacks, the iyi package directory", "What iyipacks lists, how an iyi module gets listed, and where its numbers come from.", "/about")
   render "views/about.eiy", "views/layout.eiy"
 end
@@ -273,7 +276,7 @@ end
 
 # The site as one router over *db*. packs.iyi serves it; a test dispatches
 # requests to it in-process.
-pub def site_routes(db : Database, docs_root : String = "", docs_url : String = "", local_root : String = docs_dir) : Router
+pub def site_routes(db : Database, docs_root : String = "", docs_url : String = "", local_root : String = docs_dir, catalog_max_age : Int64 = 0_i64) : Router
   local_index = LocalDocsIndex.load(local_root)
   router = Router.new
   router.before do |env|
@@ -327,7 +330,7 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
   end
 
   router.get "/about" do |env|
-    about_page
+    about_page(db)
   end
 
   router.get "/packages.json" do |env|
@@ -380,6 +383,20 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
       in DBError then listed
       in Array(Package) then env.text(llms_txt(found, listed), content_type: "text/markdown; charset=utf-8")
       end
+    end
+  end
+
+  router.get "/health/catalog" do |env|
+    env.response.headers["Cache-Control"] = "no-store"
+    env.response.headers["X-Robots-Tag"] = "noindex"
+    state = catalog_state(db)
+    if state.is_a?(CatalogState)
+      stale = state.age_seconds > catalog_max_age
+      env.response.status_code = stale ? 503 : 200
+      env.text(%({"refreshed_at":"#{state.refreshed_at}","age_seconds":#{state.age_seconds},"modules":#{state.modules},"kept":#{state.kept},"stale":#{stale}}), content_type: "application/json")
+    else
+      env.response.status_code = 503
+      env.text(%({"refreshed_at":null,"age_seconds":0,"modules":0,"kept":0,"stale":true}), content_type: "application/json")
     end
   end
 

@@ -1,0 +1,20 @@
+module src/catalog_state
+
+import db/db/core::{Database}
+import db/db/errors::{DBError}
+
+pub struct CatalogState
+  getter refreshed_at : String
+  getter age_seconds : Int64
+  getter modules : Int64
+  getter kept : Int64
+
+  def initialize(@refreshed_at : String, @age_seconds : Int64, @modules : Int64, @kept : Int64)
+  end
+end
+
+pub def catalog_state(db : Database) : CatalogState | Nil | DBError
+  row = db.query_one?("SELECT to_char(refreshed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), GREATEST(0, EXTRACT(EPOCH FROM now() - refreshed_at)::bigint), modules, kept FROM catalog_state WHERE id = true", as: Tuple(String, Int64, Int64, Int64))!
+  return nil unless row
+  CatalogState.new(row[0], row[1], row[2], row[3])
+end

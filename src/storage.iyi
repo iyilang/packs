@@ -39,11 +39,8 @@ pub def open_catalog(url : String) : Database | MiyrateError | DBError
   database
 end
 
-# A separate connection holds the lock across the migrations.
-pub def migrate_catalog(url : String) : Database | MiyrateError | DBError
-  lock = Db.connect(url)!
-  defer lock.close
-  lock.exec("SELECT pg_advisory_lock(728300218, 1)")!
+# The caller must hold the catalog advisory lock.
+pub def migrate_catalog_locked(url : String) : Database | MiyrateError | DBError
   database = Db.open(url)!
   Miyrate.connection_url = url
   result = Miyrate.up(database)
@@ -52,4 +49,11 @@ pub def migrate_catalog(url : String) : Database | MiyrateError | DBError
     return result
   end
   database
+end
+
+pub def migrate_catalog(url : String) : Database | MiyrateError | DBError
+  lock = Db.connect(url)!
+  defer lock.close
+  lock.exec("SELECT pg_advisory_lock(728300218, 1)")!
+  migrate_catalog_locked(url)
 end

@@ -9,10 +9,15 @@ import std/mutex::{Mutex}
 import std/socket::{IyiSocket}
 import std/text
 import db/db/errors::{DBError}
+import db/db/core::{Database}
 import miyrate
 import src/catalog::{Package}
-import src/catalog_import::{Importer, VersionRecord, write_modules, replace_modules, env_url}
-import src/test_database::{test_database}
+import src/catalog_import::{Importer, ImportError, RefreshPolicy, VersionRecord, write_modules, replace_modules, env_url}
+import src/refresh::{refresh_policy, run_refresh}
+import src/test_database::{test_database, test_url}
+import src/site::{site_routes}
+import web/iyi_web/router::{RouteHandler}
+import web/iyi_web/harness::*
 import src/versions::{Version, Requirement, Manifest, versions_of, find_by_module}
 
 mig_db = test_database("versions_mig")
@@ -112,11 +117,13 @@ class StubState
   property version_api_calls : Int32
   property graphql_calls : Int32
   property raw_auth_headers : Int32
+  property requests : Int32
 
   def initialize(@mode : String = "token_graphql")
     @version_api_calls = 0
     @graphql_calls = 0
     @raw_auth_headers = 0
+    @requests = 0
   end
 
   def reset(mode : String) : Nil
@@ -124,6 +131,14 @@ class StubState
     @version_api_calls = 0
     @graphql_calls = 0
     @raw_auth_headers = 0
+    @requests = 0
+  end
+end
+
+def snapshot(db : Database) : Array(String)
+  ["packages", "versions", "moved", "catalog_state"].map do |table|
+    result = db.query_one("SELECT count(*), md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' ORDER BY row_to_json(t)::text), '')) FROM #{table} t", as: Tuple(Int64, String)).or_panic
+    "#{table}=#{result[0]}:#{result[1]}"
   end
 end
 
@@ -135,9 +150,9 @@ def text_resp(status : Int32, body : String) : Response
   Response.new(status, body, {"Content-Type" => "text/plain"})
 end
 
-def repo_json(full : String, default_branch : String) : String
+def repo_json(full : String, default_branch : String, description : String = "desc") : String
   name = full.split('/', 2)[1]
-  %({"full_name":"#{full}","name":"#{name}","private":false,"default_branch":"#{default_branch}","topics":["iyi","tools"],"description":"desc","html_url":"https://github.com/#{full}","homepage":"","license":{"spdx_id":"MIT"},"stargazers_count":5,"forks_count":1,"open_issues_count":0,"subscribers_count":2,"created_at":"2026-01-01T00:00:00Z","pushed_at":"2026-12-08T00:00:00Z"})
+  %({"full_name":"#{full}","name":"#{name}","private":false,"default_branch":"#{default_branch}","topics":["iyi","tools"],"description":"#{description}","html_url":"https://github.com/#{full}","homepage":"","license":{"spdx_id":"MIT"},"stargazers_count":5,"forks_count":1,"open_issues_count":0,"subscribers_count":2,"created_at":"2026-01-01T00:00:00Z","pushed_at":"2026-12-08T00:00:00Z"})
 end
 
 def search_json(repos : Array(String)) : String
@@ -146,22 +161,28 @@ def search_json(repos : Array(String)) : String
 end
 
 state = Mutex.new { StubState.new("token_graphql") }
-listener = IyiSocket.listen("127.0.0.1", 0)
-port = listener.local_port
-api_base = "http://127.0.0.1:#{port}/api"
-raw_base = "http://127.0.0.1:#{port}/raw"
 
 def handle_stub(req : Request, state : Mutex(StubState)) : Response
   mode = ""
   raw_with_auth = req.path.starts_with?("/raw/") && !req.header("Authorization").nil?
   state.lock do |s|
     mode = s.mode
+    s.requests += 1
     s.raw_auth_headers += 1 if raw_with_auth
   end.or_panic
 
+  if req.path.starts_with?("/api/search/")
+    return json_resp(401, %({"message":"Bad credentials"})) if mode == "bad_token"
+    return json_resp(403, %({"message":"API rate limit exceeded"})) if mode == "rate_403"
+    return json_resp(429, %({"message":"rate limit"})) if mode == "rate_429"
+  end
+  if req.path == "/api/repos/owner/alpha/readme"
+    return json_resp(200, %({"encoding":"base64","content":"IyBBbHBoYQ==","path":"README.md"}))
+  end
+
   if req.path == "/api/search/code"
     list = case mode
-           when "token_graphql", "keep_alpha", "rest_fallback"
+           when "token_graphql", "keep_alpha", "rest_fallback", "floor_change"
              ["owner/alpha", "owner/ccharts", "owner/itui", "owner/notag"]
            when "no_token"
              ["owner/alpha"]
@@ -230,7 +251,7 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
   case req.path
   when "/api/repos/owner/alpha"
     return json_resp(500, %({"message":"boom"})) if mode == "keep_alpha"
-    return json_resp(200, repo_json("owner/alpha", "main"))
+    return json_resp(200, repo_json("owner/alpha", "main", mode == "floor_change" ? "changed description" : "desc"))
   when "/api/repos/owner/ccharts"
     return json_resp(200, repo_json("owner/ccharts", "master"))
   when "/api/repos/owner/itui"
@@ -313,18 +334,20 @@ db_d = test_database("versions_orgbad")
 db_e = test_database("versions_rest")
 db_p = test_database("versions_paging")
 done = Channel(Nil).new
+ports = Channel(Int32).new
 group do |g|
-  g.spawn do
-    Server.serve(listener, workers: 1) { |req| handle_stub(req, state) }
-  end
-
-  g.spawn do
-    done.receive
-    listener.close
-  end
-
   g.spawn(unit: :new) do
-    defer done.send(nil)
+    listener = IyiSocket.listen("127.0.0.1", 0)
+    ports.send(listener.local_port)
+    group do |server|
+      server.spawn { Server.serve(listener, workers: 1) { |req| handle_stub(req, state) } }
+      server.spawn { done.receive; listener.close }
+    end
+  end
+
+  port = ports.receive
+    api_base = "http://127.0.0.1:#{port}/api"
+    raw_base = "http://127.0.0.1:#{port}/raw"
     # Scenario A: With token + GraphQL batching + partial tag failure + major filter + 0-tag repo.
     # Opened above on main unit before spawning worker.
     imp_a = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
@@ -334,6 +357,48 @@ group do |g|
     assert state.get { |s| s.raw_auth_headers }.or_panic == 0
     assert state.get { |s| s.graphql_calls }.or_panic == 3
     assert state.get { |s| s.version_api_calls }.or_panic <= 4 + 6
+
+    db_a.exec("INSERT INTO moved (slug, repo) VALUES ('test-old', 'owner/alpha')").or_panic
+    db_a.exec("INSERT INTO catalog_state (id, refreshed_at, modules, kept) VALUES (true, '2020-01-01T00:00:00Z', 4, 0)").or_panic
+    policy = RefreshPolicy.new(4_i64, ["github.com/owner/alpha"], ["github.com/owner/alpha"])
+    url = test_url("versions_stub")
+    assert run_refresh(url, "test-token", policy, api_base, raw_base, false) == 4
+    fresh = db_a.query_one("SELECT refreshed_at > '2020-01-01T00:00:00Z' FROM catalog_state WHERE id", as: Bool).or_panic
+    assert fresh
+    baseline = snapshot(db_a)
+    ["bad_token", "rate_403", "rate_429"].each do |failure|
+      state.lock { |s| s.reset(failure) }.or_panic
+      assert run_refresh(url, "test-token", policy, api_base, raw_base, false).is_a?(ImportError)
+      after = snapshot(db_a)
+      assert after == baseline
+      puts "#{failure}: #{after.join(" ")}"
+    end
+    state.lock { |s| s.reset("floor_change") }.or_panic
+    too_high = RefreshPolicy.new(99_i64, ["github.com/owner/alpha"], ["github.com/owner/alpha"])
+    assert run_refresh(url, "test-token", too_high, api_base, raw_base, false).is_a?(ImportError)
+    after_floor = snapshot(db_a)
+    assert after_floor == baseline
+    puts "floor: #{after_floor.join(" ")}"
+    missing_module = RefreshPolicy.new(4_i64, ["github.com/missing/module"], ["github.com/owner/alpha"])
+    assert run_refresh(url, "test-token", missing_module, api_base, raw_base, false).is_a?(ImportError)
+    assert snapshot(db_a) == baseline
+    missing_readme = RefreshPolicy.new(4_i64, ["github.com/owner/alpha"], ["github.com/owner/notag"])
+    assert run_refresh(url, "test-token", missing_readme, api_base, raw_base, false).is_a?(ImportError)
+    assert snapshot(db_a) == baseline
+    state.lock { |s| s.reset("token_graphql") }.or_panic
+    ENV["PACKS_REQUIRE_TOKEN"] = "1"
+    assert refresh_policy("").is_a?(ImportError)
+    assert refresh_policy("test-token").is_a?(ImportError)
+    assert run_refresh(url, "", policy, api_base, raw_base, false).is_a?(ImportError)
+    assert state.get { |s| s.requests }.or_panic == 0
+    after_empty = snapshot(db_a)
+    assert after_empty == baseline
+    puts "empty_token requests=0: #{after_empty.join(" ")}"
+    ENV.delete("PACKS_REQUIRE_TOKEN")
+    bad_url = "postgres://postgres:secret-not-for-logs@127.0.0.1:1/postgres?sslmode=disable"
+    failed_connection = run_refresh(bad_url, "test-token", policy, api_base, raw_base, false)
+    assert failed_connection.is_a?(ImportError) && !failed_connection.as(ImportError).message.includes?("secret-not-for-logs")
+    state.lock { |s| s.reset("token_graphql") }.or_panic
 
     alpha_pkg = find_by_module(db_a, "github.com/owner/alpha").or_panic || raise "alpha missing"
     assert alpha_pkg.default_branch == "main"
@@ -410,8 +475,18 @@ group do |g|
     many_vers = versions_of(db_p, "many").or_panic
     assert many_vers.size == 50 && many_vers[0].tag == "v0.120.0" && many_vers[49].tag == "v0.71.0"
     assert (find_by_module(db_p, "github.com/owner/many").or_panic || raise "many").version == "v0.120.0"
-  end
+  done.send(nil)
 end
+
+app = RouteHandler.new(site_routes(db_a, catalog_max_age: 46800_i64))
+healthy = dispatch(app, "GET", "/health/catalog").response
+assert healthy.status_code == 200 && healthy.body.includes?("\"stale\":false")
+assert healthy.headers["Cache-Control"] == "no-store" && healthy.headers["X-Robots-Tag"] == "noindex"
+assert dispatch(app, "GET", "/").response.body.includes?("Catalog refreshed today")
+assert dispatch(app, "GET", "/about").response.body.includes?("Catalog last refreshed at ")
+db_a.exec("UPDATE catalog_state SET refreshed_at = now() - interval '2 days'").or_panic
+stale = dispatch(app, "GET", "/health/catalog").response
+assert stale.status_code == 503 && stale.body.includes?("\"stale\":true")
 
 [db_a, db_c, db_d, db_e, db_p].each(&.close)
 

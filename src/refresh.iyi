@@ -1,0 +1,52 @@
+module src/refresh
+
+import std/env::{ENV}
+import db
+import db/db/errors::{DBError}
+import miyrate/miyrate/errors::{MiyrateError}
+import src/storage::{migrate_catalog_locked, redacted_url}
+import src/catalog_import::{Importer, ImportError, RefreshPolicy}
+
+pub def refresh_policy(token : String) : RefreshPolicy | ImportError
+  if ENV["PACKS_REQUIRE_TOKEN"]? == "1" && token.empty?
+    return ImportError.new("GITHUB_TOKEN is required")
+  end
+  raw_min = ENV["PACKS_MIN_MODULES"]? || ""
+  min = raw_min.to_i64?
+  modules = (ENV["PACKS_REQUIRED_MODULES"]? || "").split(',').map(&.strip).reject(&.empty?)
+  readmes = (ENV["PACKS_REQUIRED_READMES"]? || "").split(',').map(&.strip).reject(&.empty?)
+  unless min && min > 0 && !modules.empty? && !readmes.empty?
+    return ImportError.new("PACKS_MIN_MODULES, PACKS_REQUIRED_MODULES and PACKS_REQUIRED_READMES are required")
+  end
+  RefreshPolicy.new(min, modules, readmes)
+end
+
+pub def run_refresh(url : String, token : String, policy : RefreshPolicy, api_url : String, raw_url : String, sleep_on_search : Bool = true) : Int32 | ImportError
+  if ENV["PACKS_REQUIRE_TOKEN"]? == "1" && token.empty?
+    return ImportError.new("GITHUB_TOKEN is required")
+  end
+  if policy.min_modules <= 0 || policy.required_modules.empty? || policy.required_readmes.empty?
+    return ImportError.new("catalog floor settings are required")
+  end
+  lock = Db.connect(url)
+  return ImportError.new("cannot connect to #{redacted_url(url)}") if lock.is_a?(DBError)
+  defer lock.close
+  locked = lock.exec("SELECT pg_advisory_lock(728300218, 1)")
+  return ImportError.new("cannot acquire catalog lock: #{locked.message}") if locked.is_a?(DBError)
+  opened = migrate_catalog_locked(url)
+  if opened.is_a?(DBError) || opened.is_a?(MiyrateError)
+    return ImportError.new("cannot migrate catalog at #{redacted_url(url)}: #{opened.message.split(url).join(redacted_url(url))}")
+  end
+  db = opened
+  defer db.close
+  importer = Importer.new(api_url, raw_url, token, sleep_on_search: sleep_on_search)
+  written = importer.run(db, redacted_url(url), policy)
+  return written if written.is_a?(ImportError)
+  audit = db.query_one("SELECT COALESCE((SELECT rolsuper::text FROM pg_roles WHERE rolname = 'packs_reader'), 'missing'), COALESCE((SELECT rolcreaterole::text FROM pg_roles WHERE rolname = 'packs_reader'), 'missing'), CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'packs_reader') AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cloudsqlsuperuser') THEN pg_has_role('packs_reader', 'cloudsqlsuperuser', 'MEMBER')::text ELSE 'missing' END", as: Tuple(String, String, String))
+  if audit.is_a?(DBError)
+    STDERR.puts "reader_audit: unavailable"
+  else
+    puts "reader_audit: superuser=#{audit[0]} createrole=#{audit[1]} cloudsqlsuperuser_member=#{audit[2]}"
+  end
+  written
+end
