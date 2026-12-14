@@ -5,8 +5,12 @@ import db/db/core::{Database}
 import db/db/errors::{DBError}
 import miyrate
 import miyrate/miyrate/errors::{MiyrateError}
-import src/storage::{open_catalog, migrate_catalog}
+import src/storage::{open_catalog, migrate_catalog, redacted_url, redacted_message}
 import src/test_database::{test_database_url}
+
+secret_url = "postgres://packs_writer:do-not-log@/packs?host=/cloudsql/example"
+assert redacted_url(secret_url) == "postgres://packs_writer@/packs?host=/cloudsql/example"
+assert !redacted_message("failed #{secret_url} password do-not-log", secret_url).includes?("do-not-log")
 
 url = test_database_url("storage")
 empty = Db.open(url).or_panic

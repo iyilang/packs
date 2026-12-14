@@ -25,6 +25,17 @@ pub def redacted_url(url : String) : String
   prefix[0] + "://" + prefix[1].split(":", 2)[0] + "@" + parts[1]
 end
 
+pub def redacted_message(message : String, url : String) : String
+  safe = message.split(url).join(redacted_url(url))
+  scheme = url.split("://", 2)
+  return safe if scheme.size != 2
+  authority = scheme[1].split("@", 2)
+  return safe if authority.size != 2
+  userinfo = authority[0].split(":", 2)
+  return safe if userinfo.size != 2 || userinfo[1].empty?
+  safe.split(userinfo[1]).join("[redacted]")
+end
+
 # The website only reads the version table, never creates it.
 pub def open_catalog(url : String) : Database | MiyrateError | DBError
   database = Db.open(url)!

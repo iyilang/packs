@@ -4,7 +4,7 @@ import std/env::{ENV}
 import db
 import db/db/errors::{DBError}
 import miyrate/miyrate/errors::{MiyrateError}
-import src/storage::{migrate_catalog_locked, redacted_url}
+import src/storage::{migrate_catalog_locked, redacted_url, redacted_message}
 import src/catalog_import::{Importer, ImportError, RefreshPolicy}
 
 pub def refresh_policy(token : String) : RefreshPolicy | ImportError
@@ -32,16 +32,16 @@ pub def run_refresh(url : String, token : String, policy : RefreshPolicy, api_ur
   return ImportError.new("cannot connect to #{redacted_url(url)}") if lock.is_a?(DBError)
   defer lock.close
   locked = lock.exec("SELECT pg_advisory_lock(728300218, 1)")
-  return ImportError.new("cannot acquire catalog lock: #{locked.message}") if locked.is_a?(DBError)
+  return ImportError.new("cannot acquire catalog lock: #{redacted_message(locked.message, url)}") if locked.is_a?(DBError)
   opened = migrate_catalog_locked(url)
   if opened.is_a?(DBError) || opened.is_a?(MiyrateError)
-    return ImportError.new("cannot migrate catalog at #{redacted_url(url)}: #{opened.message.split(url).join(redacted_url(url))}")
+    return ImportError.new("cannot migrate catalog at #{redacted_url(url)}: #{redacted_message(opened.message, url)}")
   end
   db = opened
   defer db.close
   importer = Importer.new(api_url, raw_url, token, sleep_on_search: sleep_on_search)
   written = importer.run(db, redacted_url(url), policy)
-  return written if written.is_a?(ImportError)
+  return ImportError.new(redacted_message(written.message, url)) if written.is_a?(ImportError)
   audit = db.query_one("SELECT COALESCE((SELECT rolsuper::text FROM pg_roles WHERE rolname = 'packs_reader'), 'missing'), COALESCE((SELECT rolcreaterole::text FROM pg_roles WHERE rolname = 'packs_reader'), 'missing'), CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'packs_reader') AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cloudsqlsuperuser') THEN pg_has_role('packs_reader', 'cloudsqlsuperuser', 'MEMBER')::text ELSE 'missing' END", as: Tuple(String, String, String))
   if audit.is_a?(DBError)
     STDERR.puts "reader_audit: unavailable"

@@ -17,7 +17,7 @@ import db/db/errors::{DBError}
 import miyrate/miyrate/errors::{MiyrateError}
 import web/iyi_web/config::{config}
 import web/iyi_web/dsl::*
-import src/storage::{database_url, open_catalog, redacted_url}
+import src/storage::{database_url, open_catalog, redacted_url, redacted_message}
 import src/site::{site_routes}
 
 if packs_port = ENV["PACKS_PORT"]?
@@ -43,7 +43,7 @@ url = database_url
 database = case opened = open_catalog(url)
            in Database then opened
            in MiyrateError, DBError
-             STDERR.puts "cannot open the catalog at " + redacted_url(url) + ": " + opened.message.split(url).join(redacted_url(url))
+             STDERR.puts "cannot open the catalog at " + redacted_url(url) + ": " + redacted_message(opened.message, url)
              exit 1
            end
 
