@@ -6,11 +6,17 @@
 #   iyi run migrate.iyi -- scaffold hide_some_module
 module migrate
 
-import sqlite
+import pg
+import db
 import miyrate/miyrate/cli
 import miyrate/miyrate/db
 import src/storage::{database_url}
 
-Miyrate::Db.connection_url = database_url
+url = database_url
+Miyrate::Db.connection_url = url
+lock = Db.connect(url).or_panic
+lock.exec("SELECT pg_advisory_lock(728300218, 1)").or_panic
 Miyrate::Cli.setup_log
-exit Miyrate::Cli.run(Program.args)
+status = Miyrate::Cli.run(Program.args)
+lock.close
+exit status

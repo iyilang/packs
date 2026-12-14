@@ -89,7 +89,7 @@ pub def categories(db : Database) : Array(Category) | DBError
                "SELECT t.topic AS slug, t.topic AS name, 'GitHub topic: ' || t.topic || '.' AS description, '' AS icon, count(*) AS count " +
                "FROM package_topics t JOIN listed l ON l.slug = t.slug GROUP BY t.topic " +
                "UNION ALL SELECT '~uncategorized', 'Uncategorized', 'No specific GitHub topics.', '', count(*) FROM listed " +
-               "WHERE category = '~uncategorized' HAVING count(*) > 0) " +
+               "WHERE category = '~uncategorized' HAVING count(*) > 0) categories " +
                "ORDER BY (slug = '~uncategorized'), name", as: Category)
 end
 
@@ -102,9 +102,9 @@ end
 pub def packages(db : Database, query : String = "", category : String = "", sort : String = "packages") : Array(Package) | DBError
   needle = query.strip.downcase
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-               "WHERE (?1 = '' OR (?1 = '~uncategorized' AND category = ?1) " +
-               "OR slug IN (SELECT slug FROM package_topics WHERE topic = ?1)) " +
-               "AND (?2 = '' OR instr(lower(name || ' ' || slug || ' ' || description || ' ' || topics), ?2) > 0) " +
+               "WHERE ($1 = '' OR ($1 = '~uncategorized' AND category = $1) " +
+               "OR slug IN (SELECT slug FROM package_topics WHERE topic = $1)) " +
+               "AND ($2 = '' OR strpos(lower(name || ' ' || slug || ' ' || description || ' ' || topics), $2) > 0) " +
                "ORDER BY " + order_by(sort), category, needle, as: Package)
 end
 
@@ -120,29 +120,29 @@ pub def search_packages(db : Database, query : String, topic : String, license :
           else "dependents IS NULL, dependents DESC, stars IS NULL, stars DESC, " + DEFAULT_ORDER
           end
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-    "WHERE (?1 = '' OR instr(lower(name || ' ' || module || ' ' || COALESCE(repo, '') || ' ' || description || ' ' || topics), ?1) > 0) " +
-    "AND (?2 = '' OR (?2 = '~uncategorized' AND category = ?2) OR slug IN (SELECT slug FROM package_topics WHERE topic = ?2)) " +
-    "AND (?3 = '' OR (?3 = '~none' AND license = '') OR license = ?3) " +
-    "AND COALESCE(stars, 0) >= ?4 ORDER BY " + order,
+    "WHERE ($1 = '' OR strpos(lower(name || ' ' || module || ' ' || COALESCE(repo, '') || ' ' || description || ' ' || topics), $1) > 0) " +
+    "AND ($2 = '' OR ($2 = '~uncategorized' AND category = $2) OR slug IN (SELECT slug FROM package_topics WHERE topic = $2)) " +
+    "AND ($3 = '' OR ($3 = '~none' AND license = '') OR license = $3) " +
+    "AND COALESCE(stars, 0) >= $4 ORDER BY " + order,
     query.strip.downcase, topic, license, min_stars, as: Package)
 end
 
 pub def find_package(db : Database, slug : String) : Package | Nil | DBError
-  db.query_one?("SELECT #{COLUMNS} FROM listed WHERE slug = ?", slug, as: Package)
+  db.query_one?("SELECT #{COLUMNS} FROM listed WHERE slug = $1", slug, as: Package)
 end
 
 # The slug of the listed module that *slug* belonged to before its slug
 # changed, as when its repository was renamed; nil for none.
 pub def moved_to(db : Database, slug : String) : String | Nil | DBError
-  db.query_one?("SELECT l.slug FROM moved m JOIN listed l ON l.repo = m.repo WHERE m.slug = ?", slug, as: String)
+  db.query_one?("SELECT l.slug FROM moved m JOIN listed l ON lower(l.repo) = lower(m.repo) WHERE m.slug = $1", slug, as: String)
 end
 
 # The listed packages whose iyi.mod requires the module at *path*, by name.
 pub def used_by(db : Database, path : String) : Array(Package) | DBError
   return [] of Package if path.empty?
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-               "WHERE instr(' ' || lower(requires) || ' ', ' ' || lower(?1) || ' ') > 0 " +
-               "AND EXISTS (SELECT 1 FROM listed known WHERE known.module_status = 'manifest' AND lower(known.module) = lower(?1)) " +
+               "WHERE strpos(' ' || lower(requires) || ' ', ' ' || lower($1) || ' ') > 0 " +
+               "AND EXISTS (SELECT 1 FROM listed known WHERE known.module_status = 'manifest' AND lower(known.module) = lower($1)) " +
                "ORDER BY lower(name), slug", path, as: Package)
 end
 
@@ -159,6 +159,6 @@ end
 # A module's README as GitHub serves it, and the address its relative links
 # are read against; empty for none.
 pub def readme(db : Database, slug : String) : {String, String} | DBError
-  found = db.query_one?("SELECT readme, readme_base FROM packages WHERE slug = ?", slug, as: Tuple(String, String))!
+  found = db.query_one?("SELECT readme, readme_base FROM packages WHERE slug = $1", slug, as: Tuple(String, String))!
   found || {"", ""}
 end

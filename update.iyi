@@ -22,7 +22,7 @@ import db/db/core::{Database}
 import db/db/errors::{DBError}
 import miyrate/miyrate/errors::{MiyrateError}
 import src/catalog_import::{Importer, ImportError, env_url}
-import src/storage::{database_url, open_database}
+import src/storage::{database_url, migrate_catalog, redacted_url}
 
 def stop(message : String) : NoReturn
   STDERR.puts "update: " + message
@@ -30,9 +30,9 @@ def stop(message : String) : NoReturn
 end
 
 url = database_url
-db = case opened = open_database(url)
+db = case opened = migrate_catalog(url)
      in Database then opened
-     in MiyrateError, DBError then stop("cannot open the catalog at #{url}: #{opened.message}")
+     in MiyrateError, DBError then stop("cannot open the catalog at #{redacted_url(url)}: #{opened.message.split(url).join(redacted_url(url))}")
      end
 
 api_url = env_url("GITHUB_API_URL", "https://api.github.com")
@@ -40,10 +40,10 @@ raw_url = env_url("GITHUB_RAW_URL", "https://raw.githubusercontent.com")
 token = ENV["GITHUB_TOKEN"]? || ""
 
 importer = Importer.new(api_url, raw_url, token)
-written = importer.run(db, url)
+written = importer.run(db, redacted_url(url))
 case written
 in ImportError then stop(written.message)
 in Int32
   db.close
-  puts "iyipacks → #{written} modules written to #{url}"
+  puts "iyipacks: #{written} modules written to #{redacted_url(url)}"
 end

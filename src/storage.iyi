@@ -1,34 +1,55 @@
 module src/storage
 
+import std/dir::{Dir}
 import std/env::{ENV}
 import db
-import sqlite
+import pg
 import db/db/core::{Database}
 import db/db/errors::{DBError}
 import miyrate
+import miyrate/miyrate/db
 import miyrate/miyrate/errors::{MiyrateError}
 
-# The catalog lives in one SQLite file. Its schema and the hand-written part
-# of the catalog (categories, the standard library, overrides) are the
-# miyrate migrations in db/migrations; `make update` writes the modules it
-# imports from GitHub. Run from the project directory: the default file and
-# the migrations are found relative to it.
-
-# Foreign keys are enforced, so a package cannot name an unknown category.
-# The file is in WAL mode, so readers never stop `make update` from
-# committing: with a rollback journal, one reader left inside a read
-# transaction made every write fail with "database is locked". A writer
-# waits up to five seconds for another writer to finish.
-pub DEFAULT_URL = "sqlite3:./data/packs.db?foreign_keys=on&busy_timeout=5000&journal_mode=wal"
-
 pub def database_url : String
-  ENV["DATABASE_URL"]? || DEFAULT_URL
+  url = ENV["DATABASE_URL"]? || ""
+  raise "DATABASE_URL is required" if url.empty?
+  url
 end
 
-# The pool at *url*, with every pending migration applied.
-pub def open_database(url : String) : Database | MiyrateError | DBError
+# Do not put credentials in application logs.
+pub def redacted_url(url : String) : String
+  parts = url.split("@", 2)
+  return url if parts.size != 2
+  prefix = parts[0].split("://", 2)
+  return "[redacted]" if prefix.size != 2
+  prefix[0] + "://" + prefix[1].split(":", 2)[0] + "@" + parts[1]
+end
+
+# The website only reads the version table, never creates it.
+pub def open_catalog(url : String) : Database | MiyrateError | DBError
+  database = Db.open(url)!
+  versions = Dir.entries("db/migrations").select { |name| name.ends_with?(".sql") }.map { |name| name.split("_", 2)[0].to_i64? || 0_i64 }
+  need = versions.empty? ? 0_i64 : versions.sorted.last
+  rows = Miyrate::Db.get_versions_last_first_order(database)
+  current = rows.is_a?(DBError) ? 0_i64 : Miyrate.extract_dbversion(rows)
+  if current < need
+    database.close
+    return MiyrateError.new("catalog schema #{current} is older than this build's #{need}; run iyi-packs-catalog")
+  end
+  database
+end
+
+# A separate connection holds the lock across the migrations.
+pub def migrate_catalog(url : String) : Database | MiyrateError | DBError
+  lock = Db.connect(url)!
+  defer lock.close
+  lock.exec("SELECT pg_advisory_lock(728300218, 1)")!
   database = Db.open(url)!
   Miyrate.connection_url = url
-  Miyrate.up(database)!
+  result = Miyrate.up(database)
+  if result.is_a?(DBError) || result.is_a?(MiyrateError)
+    database.close
+    return result
+  end
   database
 end
