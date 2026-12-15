@@ -36,20 +36,30 @@
 <script type="application/ld+json"><%= raw(meta.structured) %></script>
 <% end -%>
 <link rel="stylesheet" href="/style.css?v=<%= ASSET_VERSION %>">
+<link rel="stylesheet" href="/docs-assets/masthead.css">
 <script src="/app.js?v=<%= ASSET_VERSION %>" defer></script>
+<script src="/docs-assets/masthead.js" defer></script>
 </head>
 <body>
 <a class="skip-link" href="#main">Skip to content</a>
 <div class="shell">
-<header>
-<a class="logo" href="/" aria-label="iyipacks home"><span class="logo-mark"><%= raw(LOGO) %></span><span class="logo-name"><b>iyi</b>packs<span class="accent">.</span></span></a>
-<nav aria-label="Main navigation">
-<a href="/#catalog">Packages</a>
-<a href="/#categories">Categories</a>
-<a href="/about">About</a>
-</nav>
-<a class="header-link" href="https://iyi.dev/" target="_blank" rel="noopener noreferrer">iyi language ↗</a>
-</header>
+<header class="iyi-masthead"><div class="iyi-masthead-inner">
+<a class="iyi-wordmark" href="https://iyi.dev/" aria-label="iyi, home"><img src="/docs-assets/mascot-28.webp" alt="" width="28" height="26"><span>iyi</span></a>
+<nav id="site-nav" aria-label="Sections"><ul>
+<li><a href="https://iyi.dev/why/">Why iyi</a></li>
+<li><a href="https://guides.iyi.dev/">Guides</a></li>
+<li><a href="https://iyi.dev/agents/">Agents</a></li>
+<li><a href="https://iyi.dev/blog/">Blog</a></li>
+<li><a href="https://iyi.dev/install/">Install</a></li>
+<li><a href="https://try.iyi.dev/">Try</a></li>
+<li><a href="https://docs.iyi.dev/">Docs</a></li>
+<li><a href="https://packs.iyi.dev/" aria-current="page">Packages</a></li>
+<li><a href="https://forum.iyi.dev/">Forum</a></li>
+<li><a href="https://github.com/iyilang/iyi">GitHub</a></li>
+</ul></nav>
+<button class="iyi-menu-toggle" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Toggle menu">&#9776;</button>
+</div></header>
+<nav class="iyi-secondary" aria-label="Package directory"><a href="/#catalog">Browse packages</a><a href="/#categories">Categories</a><a href="/about">About</a></nav>
 <main id="main" tabindex="-1"><%= content %></main>
 <section class="closing">
 <div class="eyebrow">THE FIRST PACKAGES. YOURS COULD BE NEXT.</div>
