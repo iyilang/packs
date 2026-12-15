@@ -86,7 +86,10 @@ jobs:
       - name: Check Packs
         shell: stoop sh {0}
         run: make check IYI="$RUNNER_TEMP/packs-toolchain/iyi/bin/iyi"
+      # PostgreSQL is started outside the traced command.
       - name: Test Packs
+        env:
+          STOOP_FULL: "1"
         shell: stoop sh {0}
         run: make test IYI="$RUNNER_TEMP/packs-toolchain/iyi/bin/iyi"
       - name: Build Packs
