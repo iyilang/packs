@@ -56,6 +56,21 @@ end
 
 home = dispatch(app, "GET", "/").response
 assert home.status_code == 200
+nav = home.body.split("<nav id=\"site-nav\"", 2)[1].split("</nav>", 2)[0]
+expected = [
+  {"https://iyi.dev/why/", "Why iyi"}, {"https://guides.iyi.dev/", "Guides"},
+  {"https://iyi.dev/agents/", "Agents"}, {"https://iyi.dev/blog/", "Blog"},
+  {"https://iyi.dev/install/", "Install"}, {"https://try.iyi.dev/", "Try"},
+  {"https://docs.iyi.dev/", "Docs"}, {"https://packs.iyi.dev/", "Packages"},
+  {"https://forum.iyi.dev/", "Forum"}, {"https://github.com/iyilang/iyi", "GitHub"},
+]
+links = nav.split("<li><a href=\"")
+assert links.size == expected.size + 1
+expected.each_with_index do |entry, i|
+  assert links[i + 1].starts_with?(entry[0] + "\"")
+  assert links[i + 1].includes?(">" + entry[1] + "</a>")
+end
+assert nav.includes?("href=\"https://packs.iyi.dev/\" aria-current=\"page\"")
 assert (home.headers["Content-Security-Policy"]? || "").includes?("script-src 'self'")
 assert home.headers["X-Content-Type-Options"]? == "nosniff"
 listed = cards(home.body)
