@@ -237,7 +237,11 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
             if marker not in captured['stderr']:
                 infrastructure = infrastructure or 'start marker missing'
             if status < 0 and not failure:
-                infrastructure = infrastructure or 'launcher terminated'
+                if action in ('doc', 'check') and marker in captured['stderr'] and status in (-signal.SIGKILL, -signal.SIGABRT, -signal.SIGXCPU):
+                    captured['stderr'].extend(f'compiler terminated by signal {-status}\n'.encode())
+                    status = 1
+                else:
+                    infrastructure = infrastructure or 'launcher terminated'
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         infrastructure = str(error)
         if process is not None and Path(temporary).exists():

@@ -5,6 +5,7 @@ import json
 import os
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 os.environ['DOCS_SANDBOX_BACKEND'] = 'confine'
@@ -30,11 +31,15 @@ def sandbox(image, workspace, action, *args, stdout_sink=None, **kwargs):
     return 0, b'', b'IYI_DOCS_FETCH_STARTED\n'
 
 
+started = time.monotonic()
 with tempfile.TemporaryDirectory(dir='/scratch') as tmp:
     docs_build.docs_sandbox.run = sandbox
     result = Path(tmp) / 'result'
     record = docs_build.build('0' * 64, 'github.com/iyilang/jwt', 'v0.1.0', 'a' * 40,
                               'jwt', '0.22.0', '/opt/docs/bin/docs_lines', result)
-    if record['docs']['status'] != 'failed' or record['docs']['kind'] != 'budget':
-        raise SystemExit('flood was not classified as failed/budget: ' + json.dumps(record['docs']))
-    print('flood: failed/budget')
+    if record['docs']['status'] != 'failed' or record['docs']['kind'] not in ('budget', 'compile'):
+        raise SystemExit('flood did not produce a bounded build failure: ' + json.dumps(record['docs']))
+    elapsed = time.monotonic() - started
+    if elapsed > docs_confine.TIMEOUTS['doc'] + 15:
+        raise SystemExit(f'flood exceeded its phase deadline: {elapsed:.2f}s')
+    print(f"flood: failed/{record['docs']['kind']} seconds={elapsed:.2f}")

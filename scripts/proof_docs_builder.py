@@ -63,6 +63,15 @@ def inspect_probe(port, fixture):
     print(body.decode(), end='')
 
 
+def memory_metrics(name):
+    output = command('docker', 'exec', name, 'sh', '-c',
+                     'cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events',
+                     capture=True).splitlines()
+    peak, maximum = int(output[0]), int(output[1])
+    events = dict(line.split() for line in output[2:])
+    return peak, maximum, int(events['oom_kill'])
+
+
 def main():
     try:
         command('docker', 'build', '--file', str(ROOT / 'docker/docs-pipeline.Dockerfile'), '--tag', IMAGE, str(ROOT))
@@ -97,8 +106,25 @@ def main():
             raise RuntimeError('jwt build result invalid')
         print(f"jwt: {record['docs']['status']} package={export['package']} compiler={export['compiler']} pipeline={record['build']['image']}")
         print(log, end='')
+        _, _, oom_before = memory_metrics(NAMES[0])
         command('docker', 'exec', '-e', 'PYTHONPATH=/opt/docs/scripts', NAMES[0],
                 'python3', '/opt/docs/fixtures/docs-builder/flood_check.py')
+        peak, maximum, oom_after = memory_metrics(NAMES[0])
+        if maximum != 4 * 1024 ** 3 or peak > maximum or oom_after != oom_before:
+            raise RuntimeError(f'flood exceeded memory budget: peak={peak} max={maximum} oom_kill={oom_after - oom_before}')
+        print(f'flood: memory_peak_bytes={peak} memory_limit_bytes={maximum} oom_kill_delta={oom_after - oom_before}')
+        command('docker', 'exec', NAMES[0], 'python3', '-c',
+                'import os; assert not os.listdir("/scratch"), "scratch not wiped after flood"')
+        status, _, health_after = request(port, '/health')
+        if status != 200 or not json.loads(health_after).get('confined'):
+            raise RuntimeError('builder did not survive the flood')
+        status, headers, result = request(port, '/build', 'POST', body,
+                                          {'Content-Type': 'application/json', 'X-Docs-Expect-Revision': 'test-revision'})
+        with tarfile.open(fileobj=io.BytesIO(result), mode='r:gz') as archive:
+            again = json.load(archive.extractfile('record.json'))
+        if status != 200 or headers.get('X-Docs-Pipeline') != health['pipeline'] or again['docs']['status'] != 'built':
+            raise RuntimeError('build after flood failed')
+        print('post-flood: scratch empty, supervisor healthy, next jwt build succeeded')
     finally:
         for name in NAMES:
             subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
