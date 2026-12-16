@@ -26,7 +26,7 @@ pub struct ModulePage
   def initialize(@pack : Package, @versions : Array(Version), @selected : Version?, @explicit : Bool, @users : Array(Package), locator : DocsLocator)
     selected = @selected
     tag = selected ? selected.tag : ""
-    @docs = locator.version(@pack.module, tag, @pack.license)
+    @docs = @pack.kind == "application" ? DocsState.new("not_built", "application") : locator.version(@pack.module, tag, @pack.license)
     manifest = selected ? selected.manifest : nil
     path = (manifest ? manifest.module : nil) || @pack.module
     @alias_name = package_alias(path)
@@ -35,7 +35,7 @@ pub struct ModulePage
     @refused = manifest && manifest.module && !gettable_path("module " + path, @pack.repo || "") ? "iyi get refuses this tag: its iyi.mod names #{path}" : nil
     @import_example = nil
     @checked = nil
-    record = locator.store_record(@pack.module, tag)
+    record = @pack.kind == "application" ? nil : locator.store_record(@pack.module, tag)
     @store_verified = @docs.source != "store" || !record.nil?
     @docs = DocsState.new("none", "Documentation status is unavailable.", nil, "store") unless @store_verified
     if record
@@ -73,16 +73,21 @@ pub struct ModulePage
   def markdown : String
     String.build do |buffer|
       buffer << "# " << @pack.name << "\n\n`" << @pack.module << "`\n\n" << @pack.description << "\n\n"
-      buffer << "- Stars: " << (@pack.stars || 0).to_s << "\n- Dependents: " << @users.size.to_s << "\n- License: " << (@pack.license.empty? ? "not declared" : @pack.license) << "\n- Topics: " << (@pack.topics.empty? ? "none" : @pack.topics) << "\n- Repository: " << @pack.source << "\n"
+      buffer << "This is an application, not a package.\n\n" if @pack.kind == "application"
+      buffer << "- Stars: " << (@pack.stars || 0).to_s << "\n"
+      buffer << "- Dependents: " << @users.size.to_s << "\n" unless @pack.kind == "application"
+      buffer << "- License: " << (@pack.license.empty? ? "not declared" : @pack.license) << "\n- Topics: " << (@pack.topics.empty? ? "none" : @pack.topics) << "\n- Repository: " << @pack.source << "\n"
       if href = @docs.href
         buffer << "- Docs: " << href << "\n" if @docs.state == "built"
       end
-      buffer << "\n## Installation\n\n```sh\n" << @get << "\n```\n\n"
-      if line = @requirement
-        buffer << "```\n" << line << "\n```\n\n"
-      end
-      if line = @import_example
-        buffer << "```iyi\n" << line << "\n```\n\n"
+      unless @pack.kind == "application"
+        buffer << "\n## Installation\n\n```sh\n" << @get << "\n```\n\n"
+        if line = @requirement
+          buffer << "```\n" << line << "\n```\n\n"
+        end
+        if line = @import_example
+          buffer << "```iyi\n" << line << "\n```\n\n"
+        end
       end
       if version = @selected
         buffer << "## " << version.tag << "\n\n- Tagged: " << (version.date || "unknown") << "\n- Commit: " << version.commit_sha << "\n- API docs: " << @docs.state << "\n\n## Requires\n\n"
@@ -107,6 +112,7 @@ pub struct ModulePage
       json.object do
         json.field("schema", 1)
         json.field("module", @pack.module)
+        json.field("kind", @pack.kind)
         json.field("url", "/" + @pack.module)
         json.field("slug", @pack.slug)
         json.field("name", @pack.name)
@@ -174,13 +180,17 @@ pub struct ModulePage
           end
         end
         json.field("install") do
-          json.object do
-            json.field("get", @get)
-            json.field("alias", @alias_name)
-            json.field("require", @requirement)
-            json.field("import", @import_example)
-            json.field("refused", @refused)
-            json.field("checked", @checked)
+          if @pack.kind == "application"
+            json.null
+          else
+            json.object do
+              json.field("get", @get)
+              json.field("alias", @alias_name)
+              json.field("require", @requirement)
+              json.field("import", @import_example)
+              json.field("refused", @refused)
+              json.field("checked", @checked)
+            end
           end
         end
         json.field("docs") do
