@@ -48,6 +48,8 @@ DO $$ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM record FROM docs_builds; RAISE EXCEPTION 'record read was allowed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM attempt_day FROM docs_builds; RAISE EXCEPTION 'attempt day read was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM attempts, next_attempt_at FROM docs_requests; RAISE EXCEPTION 'retry read was allowed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM * FROM listed; RAISE EXCEPTION 'listed read was allowed';
@@ -55,6 +57,14 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 SET LOCAL ROLE docs_worker;
+UPDATE docs_builds SET attempts = 4, attempt_day = (now() AT TIME ZONE 'UTC')::date - 1;
+UPDATE docs_builds SET attempts = CASE WHEN attempt_day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date THEN 0 ELSE attempts END + 1,
+  attempt_day = (now() AT TIME ZONE 'UTC')::date;
+DO $$ BEGIN
+  IF (SELECT attempts FROM docs_builds WHERE module = 'github.com/fixture/module') <> 1 THEN
+    RAISE EXCEPTION 'attempt count did not reset on new UTC day';
+  END IF;
+END $$;
 UPDATE docs_requests SET attempts = 1, next_attempt_at = now(), reason_kind = 'application';
 DO $$ BEGIN
   BEGIN DELETE FROM docs_requests; RAISE EXCEPTION 'worker delete was allowed';

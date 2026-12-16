@@ -108,3 +108,13 @@ jobs:
       - name: Build Packs
         shell: stoop sh {0}
         run: make build IYI="$RUNNER_TEMP/packs-toolchain/iyi/bin/iyi"
+      - name: Test docs database schema
+        env:
+          STOOP_FULL: "1"
+        shell: stoop sh {0}
+        run: |
+          export DATABASE_URL="$PACKS_TEST_DATABASE_URL"
+          bin/migrate up
+          bin/migrate down
+          bin/migrate up
+          python3 -m unittest scripts.test_docs_discover scripts.test_docs_db

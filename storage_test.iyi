@@ -29,6 +29,7 @@ assert reader.exec("INSERT INTO categories (slug, name, description, icon, posit
 reader.close
 assert Miyrate.down(writer).nil?
 assert Miyrate.down(writer).nil?
+assert Miyrate.down(writer).nil?
 assert writer.query_one("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'packages'", as: Int64).or_panic == 0
 assert Miyrate.up(writer).nil?
 assert writer.query_one("SELECT count(*) FROM packages WHERE distribution = 'Standard library'", as: Int64).or_panic == 43
