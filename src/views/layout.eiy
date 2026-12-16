@@ -36,7 +36,7 @@
 </head>
 <body>
 <%= raw(CHROME.masthead("packages")) %>
-<nav class="iyi-subbar" aria-label="Package directory"><div class="iyi-subbar-inner"><div class="iyi-subbar-lead"><ul class="iyi-subbar-links"><li><a href="/#catalog">Browse packages</a></li><li><a href="/#categories">Categories</a></li><li><a href="/about">About</a></li></ul></div></div></nav>
+<nav class="iyi-subbar" aria-label="Package directory"><div class="iyi-subbar-inner"><div class="iyi-subbar-lead"><ul class="iyi-subbar-links"><li><a href="/#catalog">Browse packages</a></li><li><a href="/#categories">Categories</a></li><li><a href="/applications">Applications</a></li><li><a href="/about">About</a></li></ul></div></div></nav>
 <main id="main" class="shell" tabindex="-1"><%= content %></main>
 <%= raw(CHROME.footer(footer_bottom)) %>
 </body>
