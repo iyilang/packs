@@ -350,7 +350,11 @@ class Worker:
             versions = remote_versions(module)
         selected = versions[:8]
         if kind is None:
-            if selected:
+            entries = self.db.rows("SELECT source,kind FROM docs_modules WHERE module=:'module'",
+                                   module=module)
+            if entries and entries[0]["source"] == "catalog":
+                kind = entries[0]["kind"]
+            elif selected:
                 manifest = fetch_manifest(module, selected[0]["tag"])
                 valid, kind, reason = manifest_identity(manifest, module)
                 if not valid:
@@ -474,7 +478,10 @@ class Worker:
                 if not versions:
                     self.invalidate_request(module, tag, "no_releases")
                     continue
-                valid, kind, reason = manifest_identity(fetch_manifest(module, versions[0]["tag"]), module)
+                manifest = fetch_manifest(module, versions[0]["tag"])
+                valid, kind, reason = manifest_identity(manifest, module)
+                if manifest is None:
+                    reason = "no iyi.mod at the root of " + versions[0]["tag"]
                 self.require_lease()
                 if not valid:
                     self.invalidate_request(module, tag, "not_module", reason)

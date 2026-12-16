@@ -155,6 +155,24 @@ class BuilderIntegration(unittest.TestCase):
             FakeBuilder.unsafe = False
 
 
+class CatalogDiscovery(unittest.TestCase):
+    def test_catalog_discovery_does_not_require_a_manifest(self):
+        class DB:
+            def rows(self, sql, **variables):
+                return [{"source": "catalog", "kind": "package"}]
+
+            def query(self, sql, **variables):
+                self.saved = variables
+
+        db = DB()
+        worker = Worker(db, Store({}), FakeBuilder)
+        with patch("docs_worker.remote_versions", return_value=[{"tag": TAG, "object": COMMIT}]), \
+             patch("docs_worker.fetch_manifest", side_effect=AssertionError("unexpected raw fetch")):
+            worker.discover(MODULE)
+        self.assertEqual(db.saved["kind"], "package")
+        self.assertEqual(json.loads(db.saved["versions"])[0]["tag"], TAG)
+
+
 class ManifestValidation(unittest.TestCase):
     def test_application(self):
         self.assertEqual(manifest_identity("module github.com/example/pkg\nkind application\n", MODULE),
