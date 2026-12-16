@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+case "${1:-}" in
+  builder)
+    shift
+    exec /usr/bin/python3 /opt/docs/scripts/docs_builder.py "$@"
+    ;;
+  worker)
+    shift
+    exec setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs /usr/bin/python3 /opt/docs/scripts/docs_worker.py "$@"
+    ;;
+  *)
+    echo 'usage: docs-pipeline builder|worker' >&2
+    exit 2
+    ;;
+esac

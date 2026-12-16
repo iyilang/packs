@@ -16,7 +16,12 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import docs_sandbox
+if os.environ.get("DOCS_SANDBOX_BACKEND", "docker") == "confine":
+    import docs_confine as docs_sandbox
+elif os.environ.get("DOCS_SANDBOX_BACKEND", "docker") == "docker":
+    import docs_sandbox
+else:
+    raise RuntimeError("unknown DOCS_SANDBOX_BACKEND")
 from docs_discover import SHA, parse_module, parse_version
 
 MAX_UNPACKED = 512 * 1024 * 1024

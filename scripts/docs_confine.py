@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Run a docs build phase under the hosted builder's Linux confinement."""
+import os
+import selectors
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from contextlib import nullcontext
+from pathlib import Path
+
+import docs_sandbox
+from docs_egress import EgressProxy
+
+TIMEOUTS = docs_sandbox.TIMEOUTS
+MAX_STDOUT = docs_sandbox.MAX_STDOUT
+MAX_STDERR = docs_sandbox.MAX_STDERR
+MAX_SCRATCH = 768 * 1024 * 1024
+MAX_ENTRIES = 100000
+SCRATCH = Path('/scratch')
+UIDS = (20001, 20002)
+cleanup_failed = False
+phase_timings = []
+
+
+def _uid_processes():
+    found = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            for line in (entry / 'status').read_text().splitlines():
+                if line.startswith('Uid:'):
+                    if int(line.split()[1]) in UIDS:
+                        found.append(int(entry.name))
+                    break
+        except FileNotFoundError:
+            continue
+    return found
+
+
+def reap():
+    """Kill all untrusted processes; refuse reuse if the result cannot be checked."""
+    deadline = time.monotonic() + 5
+    while True:
+        while True:
+            try:
+                child, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if child == 0:
+                break
+        pids = _uid_processes()
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError('confined processes survived cleanup')
+        time.sleep(.02)
+
+
+def _size_exceeded(root):
+    count = total = 0
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        count += len(dirs) + len(files)
+        if count > MAX_ENTRIES:
+            return True
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(directory, name))
+            except FileNotFoundError:
+                continue
+            total += info.st_size
+            if total > MAX_SCRATCH:
+                return True
+    return False
+
+
+def _own_tree(root, uid):
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        os.chown(directory, uid, uid, follow_symlinks=False)
+        for name in dirs + files:
+            os.chown(os.path.join(directory, name), uid, uid, follow_symlinks=False)
+
+
+def run(image, workspace, action, module='', tag='', alias='', expected='', *, stdout_sink=None, _probe=None):
+    global cleanup_failed
+    started = time.monotonic()
+    captured = {'stdout': bytearray(), 'stderr': bytearray()}
+    sizes = {'stdout': 0, 'stderr': 0}
+    limits = {'stdout': 64 * 1024 * 1024 if action == 'fetch' else MAX_STDOUT,
+              'stderr': MAX_STDERR}
+    process = None
+    selector = selectors.DefaultSelector()
+    failure = None
+    infrastructure = None
+    status = 125
+    marker = b'IYI_DOCS_FETCH_STARTED\n' if action == 'fetch' else b'IYI_DOCS_COMPILER_STARTED\n'
+    try:
+        SCRATCH.mkdir(mode=0o711, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='phase-', dir=SCRATCH) as temporary:
+            root = Path(temporary)
+            work = root / 'work'
+            work.mkdir(mode=0o700)
+            uid = 20002 if action == 'fetch' else 20001
+            # The Docker command owns validation, the shell program and its git policy.
+            with (EgressProxy() if action == 'fetch' else nullcontext()) as proxy:
+                args = docs_sandbox.command('docker', 'sha256:' + '0' * 64,
+                                            workspace, action, 'unused', module, tag,
+                                            alias, expected,
+                                            egress_dir=Path(proxy.socket_path).parent if proxy else None)
+                env = {}
+                for i, value in enumerate(args):
+                    if value == '--env':
+                        key, item = args[i + 1].split('=', 1)
+                        env[key] = item
+                shell_index = args.index('/bin/sh')
+                script = args[shell_index + 3]
+                if action != 'fetch':
+                    shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
+                    script = script.replace('cp -RP /input/. /work/ && ', '', 1)
+                if _probe is not None:
+                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check'):
+                        raise ValueError('invalid internal probe')
+                    script = script.replace('iyi doc --json .', f'/usr/bin/python3 /opt/docs/fixtures/docs-builder/probe.py {_probe}')
+                    script = script.replace('iyi check docs-check.iyi', f'/usr/bin/python3 /opt/docs/fixtures/docs-builder/probe.py {_probe}')
+                script = script.replace('/work', str(work))
+                env = {key: value.replace('/work', str(work)) for key, value in env.items()}
+                if proxy:
+                    script = script.replace('/egress/proxy.sock', proxy.socket_path)
+                _own_tree(root, uid)
+                shell_args = ['/bin/sh', '-eu', '-c', script, *args[shell_index + 4:]]
+                if os.environ.get('DOCS_BUILDER_UNSAFE') == '1':
+                    launch = ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--clear-groups', '--no-new-privs', *shell_args]
+                elif action == 'fetch':
+                    launch = ['/opt/docs/bin/extra-deny', '--', 'setpriv', f'--reuid={uid}',
+                              f'--regid={uid}', '--clear-groups', '--no-new-privs', *shell_args]
+                else:
+                    launch = ['/opt/docs/bin/extra-deny', '--', '/opt/docs/bin/no-egress',
+                              '--user', f'{uid}:{uid}', *shell_args]
+                # prlimit avoids running Python after fork while the proxy thread exists.
+                launch = ['prlimit', '--cpu=900', '--as=3221225472', '--nproc=256',
+                          '--fsize=67108864', '--nofile=256', '--', *launch]
+                try:
+                    process = subprocess.Popen(launch, env=env, stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                               start_new_session=True)
+                    deadline = time.monotonic() + TIMEOUTS[action]
+                    for stream in ('stdout', 'stderr'):
+                        selector.register(getattr(process, stream), selectors.EVENT_READ, stream)
+                    while selector.get_map():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            failure = 'sandbox timed out'
+                            break
+                        if _size_exceeded(root):
+                            failure = 'sandbox scratch exceeded its limit'
+                            break
+                        for key, _ in selector.select(min(remaining, 1)):
+                            data = os.read(key.fileobj.fileno(), 65536)
+                            if not data:
+                                selector.unregister(key.fileobj)
+                                continue
+                            stream = key.data
+                            available = max(0, limits[stream] - sizes[stream])
+                            sizes[stream] += len(data)
+                            if stream == 'stdout' and stdout_sink is not None:
+                                stdout_sink.write(data[:available])
+                            else:
+                                captured[stream].extend(data[:available])
+                            if sizes[stream] > limits[stream]:
+                                failure = f'sandbox {stream} exceeded its output limit'
+                                break
+                        if failure:
+                            break
+                    if failure and process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+                    status = process.returncode
+                    if failure:
+                        os.set_blocking(process.stderr.fileno(), False)
+                        try:
+                            captured['stderr'].extend(os.read(process.stderr.fileno(), max(0, MAX_STDERR - len(captured['stderr']))))
+                        except BlockingIOError:
+                            pass
+                    if proxy and (not proxy.healthy or status == 121):
+                        infrastructure = 'egress isolation failed'
+                    if proxy:
+                        kinds = {event['kind'] for event in proxy.log}
+                        if 'denied' in kinds or b"transport 'iyi-denied' not allowed" in captured['stderr']:
+                            captured['stderr'].extend(b'IYI_DOCS_FETCH_DENIED_ORIGIN\n')
+                        if kinds & {'busy', 'budget', 'upstream_error'}:
+                            infrastructure = 'egress transport failed'
+                finally:
+                    if process is not None and process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+                    try:
+                        reap()
+                    except (OSError, RuntimeError):
+                        cleanup_failed = True
+                        raise
+                    if process is not None:
+                        process.stdout.close()
+                        process.stderr.close()
+                # The proxy's context closes before the scratch directory is removed.
+            if marker not in captured['stderr']:
+                infrastructure = infrastructure or 'start marker missing'
+            if status < 0 and not failure:
+                infrastructure = infrastructure or 'launcher terminated'
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        infrastructure = str(error)
+        if process is not None and Path(temporary).exists():
+            cleanup_failed = True
+    finally:
+        selector.close()
+        phase_timings.append((action, time.monotonic() - started))
+    stderr = bytes(captured['stderr'])
+    if infrastructure:
+        return 125, bytes(captured['stdout']), stderr + f'docs sandbox: {infrastructure}\n'.encode()
+    if failure:
+        return 124, bytes(captured['stdout']), stderr + (failure + '\n').encode()
+    return status, bytes(captured['stdout']), stderr
