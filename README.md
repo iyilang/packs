@@ -1,6 +1,6 @@
 # iyipacks
 
-[![Net CI time saved in this repository over the last 30 days](https://metrics.stoop.build/b/yle37qljx6aew7zbjoqp3q2iht.svg)](https://stoop.build/docs/privacy.html#totals)
+[![Net CI time saved in this repository over the last 30 days](https://metrics.stoop.build/b/yle37qljx6aew7zbjoqp3q2iht.svg)](https://metrics.stoop.build/r/yle37qljx6aew7zbjoqp3q2iht)
 
 The website is available at [https://packs.iyi.dev](https://packs.iyi.dev).
 
