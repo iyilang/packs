@@ -6,6 +6,7 @@ import os
 import re
 import resource
 import signal
+import string
 import sys
 import tarfile
 import tempfile
@@ -32,6 +33,8 @@ if not re.fullmatch(r'[0-9a-f]{64}', PIPELINE) or not re.fullmatch(r'[0-9a-f]{64
 REVISION = os.environ.get('K_REVISION', '')
 UNSAFE = os.environ.get('DOCS_BUILDER_UNSAFE') == '1'
 BOOT_ERROR = None
+MAX_REASON = 1024
+REASON_CHARS = frozenset(string.ascii_letters + string.digits + " .,:;_/-=+()[]'@")
 
 
 class Deadline(BaseException):
@@ -40,6 +43,20 @@ class Deadline(BaseException):
 
 def _deadline(_signum, _frame):
     raise Deadline()
+
+
+def safe_reason(text):
+    """Return a bounded, single-line ASCII diagnostic suitable for an HTTP response."""
+    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', str(text))
+    text = re.sub(r'(?i)\b(token|password|secret|authorization)(\s*[:=]\s*)\S+', r'\1\2[redacted]', text)
+    return ''.join(char if char in REASON_CHARS else ' ' for char in text)[:MAX_REASON]
+
+
+def probe_failure(action, case, status, stderr):
+    prefix = f'probe {action}/{case} status={status} stderr_tail='
+    text = stderr[-MAX_REASON:].decode('utf-8', 'replace')
+    tail = safe_reason(text)
+    return prefix + tail[-(MAX_REASON - len(prefix)):]
 
 
 def probe():
@@ -55,16 +72,16 @@ def probe():
         for action, case in [('doc', 'inspect'), ('check', 'inspect'), ('doc', 'plant'), ('check', 'check')]:
             status, stdout, stderr = docs_confine.run(PIPELINE, work, action, _probe=case)
             if status != 0:
-                raise RuntimeError(f'probe {action}/{case} failed: {stderr.decode("utf-8", "replace")[:256]}')
+                raise RuntimeError(probe_failure(action, case, status, stderr))
             pieces.append(stdout)
         status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='spin')
         if (status in (0, 124, 125) or b'IYI_DOCS_COMPILER_STARTED\n' not in stderr or
                 b'IYI_DOCS_CPU_LIMIT_KILLED\n' not in stderr):
-            raise RuntimeError('CPU-limited macro did not produce a compile failure')
+            raise RuntimeError(probe_failure('doc', 'spin', status, stderr))
         pieces.append(b'PROBE cpu-enforcement: REFUSED\n')
         status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='scratch')
         if status != 124 or b'sandbox scratch exceeded its limit' not in stderr:
-            raise RuntimeError('scratch watcher did not terminate the macro')
+            raise RuntimeError(probe_failure('doc', 'scratch', status, stderr))
         pieces.append(b'PROBE scratch-enforcement: REFUSED\n')
         return b''.join(pieces) + b'DOCS_PROBE_OK\n'
 
@@ -216,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as error:
             status, body = 400, json.dumps({'error': str(error).splitlines()[0][:256]}).encode()
         except Exception as error:
-            status, body = 500, json.dumps({'error': str(error).splitlines()[0][:256]}).encode()
+            status, body = 500, json.dumps({'reason': safe_reason(error)}).encode()
         finally:
             try:
                 docs_confine.reap()
@@ -233,7 +250,7 @@ def main():
     try:
         startup()
     except Exception as error:
-        BOOT_ERROR = str(error).splitlines()[0][:256]
+        BOOT_ERROR = safe_reason(error)
     server = HTTPServer(('0.0.0.0', int(os.environ.get('PORT', '8080'))), Handler)
     server.exit_after_response = False
     while not server.exit_after_response:

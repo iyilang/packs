@@ -107,11 +107,22 @@ class BuilderContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)):
             normal = [(0, b'PROBE fake: REFUSED\n', b'')] * 4
             with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[0]]):
-                with self.assertRaisesRegex(RuntimeError, 'CPU-limited'):
+                with self.assertRaisesRegex(RuntimeError, 'probe doc/spin status=1'):
                     builder.probe()
             with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[1], (124, b'', b'other reason')]):
-                with self.assertRaisesRegex(RuntimeError, 'scratch watcher'):
+                with self.assertRaisesRegex(RuntimeError, 'probe doc/scratch status=124'):
                     builder.probe()
+
+    def test_probe_error_keeps_sanitized_tail_and_status(self):
+        diagnostic = b'x' * 1500 + b'\n\x1b[31mError: helper failed\x1b[0m\n'
+        reason = builder.probe_failure('doc', 'inspect', 125, diagnostic)
+        self.assertLessEqual(len(reason.encode('ascii')), 1024)
+        self.assertTrue(reason.startswith('probe doc/inspect status=125 stderr_tail='))
+        self.assertIn('Error: helper failed', reason)
+        self.assertTrue(all(char in builder.REASON_CHARS for char in reason))
+        redacted = builder.safe_reason('authorization=example-secret\nnext')
+        self.assertNotIn('example-secret', redacted)
+        self.assertIn('[redacted]', redacted)
 
     def test_rejects_bad_module_tag_and_sha_before_execution(self):
         for payload in (
