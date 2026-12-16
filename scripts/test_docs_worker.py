@@ -366,6 +366,47 @@ class BuilderIntegration(unittest.TestCase):
 
 
 class DispatchAdmissionTest(unittest.TestCase):
+    def test_invalid_builder_result_is_quarantined_not_retried(self):
+        class DB:
+            def lease(self, holder):
+                return True
+
+            def release(self, holder):
+                pass
+
+            def query(self, sql, **variables):
+                return "1"
+
+            def rows(self, sql, **variables):
+                if "AS changed" in sql:
+                    return [{"changed": False}]
+                if " AS due" in sql:
+                    return [{"due": False}]
+                raise AssertionError(sql)
+
+        class BuilderStub:
+            compiler = FakeBuilder.compiler
+            pipeline = PIPELINE
+
+            def admit(self):
+                pass
+
+            def build(self, *args):
+                raise ValueError("invalid export")
+
+        worker = Worker(DB(), Store({}), BuilderStub(), publisher=lambda *args, **kwargs: None)
+        build = {"module": MODULE, "tag": TAG, "commit_sha": COMMIT,
+                 "attempts": 1, "day_attempts": 1, "kind": "", "origin": "request", "id": 1}
+        with patch.object(worker, "claim", side_effect=[build, None, None]), \
+             patch.object(worker, "resolve_requests"), patch.object(worker, "refresh_due_modules"), \
+             patch.object(worker, "publication", return_value={"published": False}), \
+             patch.object(worker, "quarantine_inflight") as quarantine, \
+             patch.object(worker, "fail_transport") as retry, \
+             patch("docs_worker.fetch_manifest", return_value="module " + MODULE):
+            worker.tick()
+        self.assertEqual(quarantine.call_args.args[0], build)
+        retry.assert_not_called()
+
     def test_legacy_unclassified_application_never_reaches_builder(self):
         class DB:
             def lease(self, holder):

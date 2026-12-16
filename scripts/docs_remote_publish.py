@@ -99,7 +99,7 @@ def publish_filtered(bucket, allowed_modules, *, gcs=None, source_generation=Non
             or any(not isinstance(item, dict) for item in objects)
             or sum(item["bytes"] for item in objects) > 1024 * 1024 * 1024):
         raise ValueError("moderation snapshot exceeds object capacity")
-    with tempfile.TemporaryDirectory(prefix="docs-moderation-") as temp:
+    with tempfile.TemporaryDirectory(prefix="docs-moderation-", dir=os.environ.get("DOCS_PUBLICATION_TEMP_DIR")) as temp:
         store = Path(temp) / "store"
         mirror(client, store, pointer)
         generation = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:12]
@@ -143,14 +143,14 @@ def publish(bucket, std_dir, catalog_source, target, plan_path, results_dir, ima
         if item is None:
             raise ValueError("pinned index is missing")
         pointer = (name + " " + hashlib.sha256(item[0]).hexdigest() + "\n").encode()
-        with tempfile.TemporaryDirectory(prefix="docs-pin-") as temp:
+        with tempfile.TemporaryDirectory(prefix="docs-pin-", dir=os.environ.get("DOCS_PUBLICATION_TEMP_DIR")) as temp:
             mirror(client, Path(temp) / "store", pointer)
         if previous == pointer:
             return {"published": False, "generation": pin_generation, "pointer": pointer.decode()}
         _cas(client, pointer, previous_generation)
         return {"published": True, "generation": pin_generation, "pointer": pointer.decode()}
 
-    with tempfile.TemporaryDirectory(prefix="docs-publication-") as temp:
+    with tempfile.TemporaryDirectory(prefix="docs-publication-", dir=os.environ.get("DOCS_PUBLICATION_TEMP_DIR")) as temp:
         root = Path(temp)
         publication, store = root / "publication", root / "store"
         docs_publication.make_std_publication(Path(std_dir), catalog_source, target, publication,

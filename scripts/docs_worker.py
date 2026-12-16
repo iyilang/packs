@@ -378,6 +378,7 @@ def publication_child():
     worker.holder = payload["holder"]
     worker.publisher = publish
     worker.filtered_publisher = publish_filtered
+    os.environ["DOCS_PUBLICATION_TEMP_DIR"] = payload["temp_dir"]
     deadline = time.monotonic() + payload["seconds"]
     result = (worker.pin_generation(payload["pin"], deadline) if payload.get("pin")
               else worker.publication(deadline=deadline))
@@ -931,12 +932,14 @@ class Worker:
             raise LeaseLost("publication needs an active lease")
         self.fence_active.set()
         try:
-            result = run_publisher({"holder": self.holder, "seconds": max(1, remaining - 2), "pin": pin},
-                                   timeout=remaining,
-                                   command=[sys.executable, str(Path(__file__).resolve()), "--stage-and-publish"])
-            if isinstance(result.get("fuse"), dict):
-                self.fuse = result["fuse"]
-            return result
+            with tempfile.TemporaryDirectory(prefix="docs-worker-stage-") as temp:
+                result = run_publisher({"holder": self.holder, "seconds": max(1, remaining - 2),
+                                        "pin": pin, "temp_dir": temp},
+                                       timeout=remaining,
+                                       command=[sys.executable, str(Path(__file__).resolve()), "--stage-and-publish"])
+                if isinstance(result.get("fuse"), dict):
+                    self.fuse = result["fuse"]
+                return result
         finally:
             self.fence_active.clear()
 
@@ -1040,7 +1043,8 @@ class Worker:
         """)[0]["active"]
         if previous and old_identity and not pin and (incomplete or hold):
             return {"published": False, "held": True}
-        with tempfile.TemporaryDirectory(prefix="docs-publication-") as temp:
+        with tempfile.TemporaryDirectory(prefix="docs-publication-",
+                                         dir=os.environ.get("DOCS_PUBLICATION_TEMP_DIR")) as temp:
             root = Path(temp)
             result_dir = root / "results"
             result_dir.mkdir()
