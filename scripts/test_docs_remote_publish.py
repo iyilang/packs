@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docs_gcs import GCS, GcsError
 from docs_remote_publish import publish
 from docs_store_mirror import mirror
