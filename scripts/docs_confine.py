@@ -268,6 +268,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     target = work / ('source' if action == 'doc' else 'consumer')
                     redirect = '' if _probe in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked') else '> \\"$HOME/probe-output\\"'
                     helper = (Path('/opt/docs/fixtures/docs-builder/macro_probe.cr').read_text()
+                              .replace('@PROBE_PATH@', '/opt/docs/fixtures/docs-builder/probe.py')
                               .replace('@CASE@', _probe).replace('@REDIRECT@', redirect)
                               .replace('@STATUS_PATH@', str(work / 'home/probe-system-status')))
                     (target / 'docs-builder-helper.cr').write_text(helper)
