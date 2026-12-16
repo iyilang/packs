@@ -1,0 +1,43 @@
+module src/chrome
+
+{% if !flag?(:wasm32) %}
+  import std/file::{File}
+{% end %}
+
+pub struct Chrome
+  getter head : String
+
+  def initialize(@head : String, @masthead : String, @footer : String)
+  end
+
+  {% if !flag?(:wasm32) %}
+    def self.load(dir : String, prefix : String) : Chrome
+      placeholder = "{" + "{chrome}" + "}"
+      head = File.read("#{dir}/head.html").gsub(placeholder, prefix)
+      masthead = File.read("#{dir}/masthead.html").gsub(placeholder, prefix)
+      footer = File.read("#{dir}/footer.html").gsub(placeholder, prefix)
+      Chrome.new(head, masthead, footer)
+    end
+  {% end %}
+
+  def self.empty : Chrome
+    Chrome.new("", "", "")
+  end
+
+  def masthead(current : String) : String
+    return @masthead if current.empty?
+    valid = case current
+            when "why", "guides", "agents", "blog", "install", "try", "docs", "packages", "forum", "github" then true
+            else false
+            end
+    raise "Unknown chrome navigation key: #{current}" unless valid
+    return @masthead if @masthead.empty?
+    key = "data-nav=\"#{current}\""
+    raise "Missing chrome navigation key: #{current}" unless @masthead.includes?(key)
+    @masthead.gsub(key, key + " aria-current=\"page\"")
+  end
+
+  def footer(bottom : String) : String
+    @footer.gsub("{{footer}}", bottom)
+  end
+end

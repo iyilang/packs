@@ -3,6 +3,7 @@ module src/site
 import std/digest::{SHA256}
 import std/env::{ENV}
 import std/file::{File}
+import std/html::{HTML}
 import std/list::{List}
 import std/json::{JSON, Any}
 import std/text
@@ -16,6 +17,7 @@ import web/iyi_web/log::{StdoutLogger}
 import web/iyi_web/router::{Router}
 import web/iyi_web/templates::{render, raw}
 import src/catalog::*
+import src/chrome::{Chrome}
 import src/modules::{activity, ago}
 import src/markdown::{render_markdown}
 import src/seo::*
@@ -40,12 +42,22 @@ pub REPO_URL = "https://github.com/iyilang/packs"
 GITHUB_ABUSE = "https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam"
 REPORT_URL = REPO_URL + "/issues/new"
 CONTENT_SECURITY_POLICY = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-# The iyipacks mark: a package with the iyi mascot's face, its `i` eyes and
-# `y` beard. Inline in the header; /logo.svg is the favicon.
-LOGO = File.read("public/logo.svg").strip
+CHROME = Chrome.load("public/chrome", "/chrome")
 # Changes with the stylesheet and the script, and goes in their URLs, so a
 # browser never runs a copy it cached from an older version of the site.
 ASSET_VERSION = SHA256.hexdigest(File.read("public/style.css") + File.read("public/app.js"))[0, 12]
+
+def footer_bottom : String
+  String.build do |html|
+    html << "<span>A community-minded directory. Built with iyi.</span>"
+    if docs_url = ENV["DOCS_URL"]?
+      unless docs_url.empty?
+        html << "<a href=\"" << HTML.escape(docs_url.rstrip('/') + "/std") << "\">Standard library reference ↗</a>"
+      end
+    end
+    html << "<a href=\"" << HTML.escape(REPO_URL) << "\" target=\"_blank\" rel=\"noopener noreferrer\">About the catalog ↗</a>"
+  end
+end
 
 # The sort orders of a listing and their labels, the first the default:
 # the modules pushed to last on top, the standard library after them.

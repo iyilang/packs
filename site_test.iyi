@@ -56,7 +56,7 @@ end
 
 home = dispatch(app, "GET", "/").response
 assert home.status_code == 200
-nav = home.body.split("<nav id=\"site-nav\"", 2)[1].split("</nav>", 2)[0]
+nav = home.body.split("<nav id=\"iyi-site-nav\"", 2)[1].split("</nav>", 2)[0]
 expected = [
   {"https://iyi.dev/why/", "Why iyi"}, {"https://guides.iyi.dev/", "Guides"},
   {"https://iyi.dev/agents/", "Agents"}, {"https://iyi.dev/blog/", "Blog"},
@@ -70,7 +70,8 @@ expected.each_with_index do |entry, i|
   assert links[i + 1].starts_with?(entry[0] + "\"")
   assert links[i + 1].includes?(">" + entry[1] + "</a>")
 end
-assert nav.includes?("href=\"https://packs.iyi.dev/\" aria-current=\"page\"")
+assert nav.includes?("data-nav=\"packages\" aria-current=\"page\"")
+assert home.body.includes?("class=\"iyi-colophon\"")
 assert (home.headers["Content-Security-Policy"]? || "").includes?("script-src 'self'")
 assert home.headers["X-Content-Type-Options"]? == "nosniff"
 listed = cards(home.body)

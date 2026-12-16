@@ -24,11 +24,6 @@ document.querySelectorAll('[data-nav-toggle]').forEach(button => {
   });
 });
 
-document.querySelector('[data-theme-toggle]')?.addEventListener('click', () => {
-  const root = document.documentElement;
-  root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
-});
-
 document.querySelectorAll('[data-copy]').forEach(button => {
   button.addEventListener('click', async () => {
     await navigator.clipboard.writeText(button.previousElementSibling.textContent);

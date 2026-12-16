@@ -5,6 +5,7 @@ import std/uri::{URI}
 import web/iyi_web/config::{config}
 import web/iyi_web/dsl::*
 import web/iyi_web/router::{Router}
+import src/chrome::{Chrome}
 import src/docs_renderer::{DocsRenderer}
 import src/docs_store::{DocsStore, DocsStoreError}
 
@@ -13,6 +14,7 @@ SEARCH_MAX_OBJECTS = 256_i64
 SEARCH_MAX_OBJECT_BYTES = 16777216_i64
 ROBOTS_TAG = "noindex, nofollow"
 
+chrome = Chrome.load("public/chrome", "/chrome")
 root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
 store = DocsStore.new(root)
 canonical_origin = ENV["DOCS_CANONICAL_ORIGIN"]? || ""
@@ -33,6 +35,10 @@ end
 
 static_headers do |env, path, info|
   env.response.headers["X-Robots-Tag"] = ROBOTS_TAG
+  request_path = env.request.path
+  if request_path.starts_with?("/chrome/")
+    env.response.headers["Cache-Control"] = request_path.ends_with?(".css") || request_path.ends_with?(".js") ? "public, max-age=300" : "public, max-age=86400"
+  end
 end
 
 router = Router.new
@@ -106,7 +112,7 @@ router.get "/*path" do |env|
         request_host = forwarded_host || env.request.headers["Host"]? || ""
         canonical_request = !canonical_host.empty? && request_host == canonical_host
         origin = canonical_request ? canonical_origin : ""
-        page = DocsRenderer.new(snapshot.index, snapshot.exports, origin).page(path, query)
+        page = DocsRenderer.new(snapshot.index, snapshot.exports, origin, chrome).page(path, query)
         env.response.status_code = page.status
         env.response.headers.delete("X-Robots-Tag") if canonical_request && page.indexable
         env.text(page.body, content_type: page.content_type)
