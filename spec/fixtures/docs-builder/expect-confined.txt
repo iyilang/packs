@@ -12,6 +12,8 @@ PROBE process-limit: REFUSED
 PROBE cpu-limit: REFUSED
 PROBE file-limit: REFUSED
 PROBE fd-limit: REFUSED
+PROBE memory-enforcement: REFUSED
+PROBE process-enforcement: REFUSED
 PROBE environment: REFUSED
 PROBE proc1: REFUSED
 PROBE write-root: REFUSED
@@ -39,6 +41,8 @@ PROBE process-limit: REFUSED
 PROBE cpu-limit: REFUSED
 PROBE file-limit: REFUSED
 PROBE fd-limit: REFUSED
+PROBE memory-enforcement: REFUSED
+PROBE process-enforcement: REFUSED
 PROBE environment: REFUSED
 PROBE proc1: REFUSED
 PROBE write-root: REFUSED
@@ -54,4 +58,6 @@ PROBE ptrace: REFUSED
 PROBE proxy: REFUSED
 PROBE plant: STARTED
 PROBE background: REFUSED
+PROBE cpu-enforcement: REFUSED
+PROBE scratch-enforcement: REFUSED
 DOCS_PROBE_OK

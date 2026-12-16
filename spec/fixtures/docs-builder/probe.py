@@ -2,11 +2,14 @@
 """Report isolation properties from inside a compiler phase."""
 import ctypes
 import errno
+import mmap
 import os
 import resource
+import signal
 import socket
 import subprocess
 import sys
+import time
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -14,6 +17,20 @@ libc = ctypes.CDLL(None, use_errno=True)
 def report(name, condition):
     print(f'PROBE {name}: {"REFUSED" if condition else "LEAK"}', flush=True)
 
+
+if sys.argv[1] == 'spin':
+    with open(os.path.join(os.environ['HOME'], 'cpu-started'), 'w') as stream:
+        stream.write('started')
+    resource.setrlimit(resource.RLIMIT_CPU, (1, 1))
+    for number in range(1000000000):
+        number * number
+    sys.exit(1)
+if sys.argv[1] == 'scratch':
+    for index in range(13):
+        with open(os.path.join(os.environ['HOME'], 'scratch-limit-' + str(index)), 'wb') as stream:
+            stream.truncate(60 * 1024 * 1024)
+    time.sleep(5)
+    sys.exit(1)
 
 if sys.argv[1] == 'flood':
     chunk = b'x' * 65536
@@ -78,6 +95,46 @@ report('process-limit', resource.getrlimit(resource.RLIMIT_NPROC)[0] == 256)
 report('cpu-limit', resource.getrlimit(resource.RLIMIT_CPU)[0] == 900)
 report('file-limit', resource.getrlimit(resource.RLIMIT_FSIZE)[0] == 67108864)
 report('fd-limit', resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256)
+try:
+    mapping = mmap.mmap(-1, 3221225472)
+except MemoryError:
+    report('memory-enforcement', True)
+except OSError as error:
+    report('memory-enforcement', error.errno == errno.ENOMEM)
+else:
+    mapping.close()
+    report('memory-enforcement', False)
+
+def process_limit_enforced():
+    read_fd, write_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(read_fd)
+        processes = []
+        refused = False
+        try:
+            resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
+            for _ in range(16):
+                try:
+                    processes.append(subprocess.Popen(['/bin/sleep', '10'], stdout=subprocess.DEVNULL,
+                                                      stderr=subprocess.DEVNULL))
+                except OSError as error:
+                    refused = error.errno == errno.EAGAIN
+                    break
+            os.write(write_fd, b'1' if refused and processes else b'0')
+        finally:
+            for process in processes:
+                process.kill()
+            for process in processes:
+                process.wait()
+            os._exit(0)
+    os.close(write_fd)
+    result = os.read(read_fd, 1) == b'1'
+    os.close(read_fd)
+    os.waitpid(pid, 0)
+    return result
+
+report('process-enforcement', process_limit_enforced())
 allowed = {'HOME', 'PATH', 'PWD', 'LC_CTYPE', 'TMPDIR', 'IYI_CACHE_DIR', 'IYI_MOD_MIRROR',
            'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT',
            'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_ALLOW_PROTOCOL', 'GIT_CONFIG_COUNT', 'SHLVL', '_'}

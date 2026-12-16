@@ -127,21 +127,22 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
                     script = script.replace('cp -RP /input/. /work/ && ', '', 1)
                 if _probe is not None:
-                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood'):
+                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood', 'spin', 'scratch'):
                         raise ValueError('invalid internal probe')
                     target = work / ('source' if action == 'doc' else 'consumer')
-                    redirect = '' if _probe == 'flood' else '> \\"$HOME/probe-output\\"'
+                    redirect = '' if _probe in ('flood', 'spin', 'scratch') else '> \\"$HOME/probe-output\\"'
                     helper = (Path('/opt/docs/fixtures/docs-builder/macro_probe.cr').read_text()
-                              .replace('@CASE@', _probe).replace('@REDIRECT@', redirect))
+                              .replace('@CASE@', _probe).replace('@REDIRECT@', redirect)
+                              .replace('@STATUS_PATH@', str(work / 'home/probe-system-status')))
                     (target / 'docs-builder-helper.cr').write_text(helper)
                     macro = '{{ run("./docs-builder-helper") }}\n'
                     if action == 'doc':
                         (target / 'probe.iyi').write_text('module probe\n' + macro)
-                        if _probe != 'flood':
+                        if _probe not in ('flood', 'spin', 'scratch'):
                             script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
                     else:
                         (target / 'docs-check.iyi').write_text(macro)
-                    if _probe != 'flood':
+                    if _probe not in ('flood', 'spin', 'scratch'):
                         script = script.replace('exit "$status"', 'cat "$HOME/probe-output"; exit "$status"')
                 script = script.replace('/work', str(work))
                 env = {key: value.replace('/work', str(work)) for key, value in env.items()}
@@ -198,6 +199,14 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
                     status = process.returncode
+                    if _probe == 'spin':
+                        try:
+                            started = (work / 'home/cpu-started').read_text() == 'started'
+                            system_status = int((work / 'home/probe-system-status').read_text())
+                            if started and (system_status == 9 or system_status >> 8 == 137):
+                                captured['stderr'].extend(b'IYI_DOCS_CPU_LIMIT_KILLED\n')
+                        except (OSError, ValueError):
+                            pass
                     if failure:
                         os.set_blocking(process.stderr.fileno(), False)
                         try:

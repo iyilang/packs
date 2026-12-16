@@ -57,6 +57,15 @@ def probe():
             if status != 0:
                 raise RuntimeError(f'probe {action}/{case} failed: {stderr.decode("utf-8", "replace")[:256]}')
             pieces.append(stdout)
+        status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='spin')
+        if (status in (0, 124, 125) or b'IYI_DOCS_COMPILER_STARTED\n' not in stderr or
+                b'IYI_DOCS_CPU_LIMIT_KILLED\n' not in stderr):
+            raise RuntimeError('CPU-limited macro did not produce a compile failure')
+        pieces.append(b'PROBE cpu-enforcement: REFUSED\n')
+        status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='scratch')
+        if status != 124 or b'sandbox scratch exceeded its limit' not in stderr:
+            raise RuntimeError('scratch watcher did not terminate the macro')
+        pieces.append(b'PROBE scratch-enforcement: REFUSED\n')
         return b''.join(pieces) + b'DOCS_PROBE_OK\n'
 
 

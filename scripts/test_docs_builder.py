@@ -74,6 +74,20 @@ class BuilderContractTest(unittest.TestCase):
                 thread.join()
                 server.server_close()
 
+    def test_probe_refuses_missing_cpu_or_scratch_evidence(self):
+        cases = [
+            (1, b'', b'IYI_DOCS_COMPILER_STARTED\n'),
+            (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
+        ]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)):
+            normal = [(0, b'PROBE fake: REFUSED\n', b'')] * 4
+            with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[0]]):
+                with self.assertRaisesRegex(RuntimeError, 'CPU-limited'):
+                    builder.probe()
+            with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[1], (124, b'', b'other reason')]):
+                with self.assertRaisesRegex(RuntimeError, 'scratch watcher'):
+                    builder.probe()
+
     def test_rejects_bad_module_tag_and_sha_before_execution(self):
         for payload in (
             {'module': 'https://example.com/a', 'tag': 'v0.1.0', 'commit': 'a' * 40},
