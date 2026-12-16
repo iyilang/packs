@@ -17,6 +17,7 @@ class FakeGCS:
         self.next_generation = 1
         self.cas_failure = None
         self.existing_status = 412
+        self.failures = []
         self.lock = threading.Lock()
         outer = self
 
@@ -43,6 +44,9 @@ class FakeGCS:
                 query = urllib.parse.parse_qs(parsed.query)
                 with outer.lock:
                     outer.calls.append(("GET", name))
+                    if outer.failures:
+                        self.respond(outer.failures.pop(0))
+                        return
                     obj = outer.objects.get(name)
                     if "generation" in query:
                         obj = outer.history.get((name, int(query["generation"][0])))
@@ -69,6 +73,11 @@ class FakeGCS:
                     if failure == "conflict":
                         outer.cas_failure = None
                         self.respond(412)
+                        return
+                    if failure == "timeout_before":
+                        outer.cas_failure = None
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        self.connection.close()
                         return
                     obj = (outer.next_generation, data)
                     outer.next_generation += 1

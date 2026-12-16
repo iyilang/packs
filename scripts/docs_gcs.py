@@ -4,7 +4,6 @@ import base64
 import hashlib
 import http.client
 import json
-import socket
 import time
 import urllib.error
 import urllib.parse
@@ -59,10 +58,12 @@ class GCS:
                 with self.opener.open(req, timeout=self.timeout) as response:
                     return response.read()
             except urllib.error.HTTPError as error:
-                if retry and attempt < 2 and (error.code == 429 or 500 <= error.code <= 599):
+                status = error.code
+                error.close()
+                if retry and attempt < 2 and (status == 429 or 500 <= status <= 599):
                     time.sleep(0.1 * (2 ** attempt))
                     continue
-                raise GcsError(error.code, f"GCS {method} failed: HTTP {error.code}") from error
+                raise GcsError(status, f"GCS {method} failed: HTTP {status}") from error
             except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
                 if retry and attempt < 2:
                     time.sleep(0.1 * (2 ** attempt))

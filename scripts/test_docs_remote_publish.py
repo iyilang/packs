@@ -113,6 +113,30 @@ class RemotePublicationTest(unittest.TestCase):
             self.run_publish()
         self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
 
+    def test_cas_timeout_without_commit_is_failure(self):
+        first = self.run_publish()
+        self.add_release()
+        self.server.cas_failure = "timeout_before"
+        with self.assertRaises(GcsError):
+            self.run_publish()
+        self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
+
+    def test_retry_is_bounded_and_does_not_retry_cas(self):
+        self.client.create("builds/example", b"data")
+        self.server.failures = [429, 503]
+        self.assertEqual(self.client.get("builds/example")[0], b"data")
+        self.server.failures = [503, 503, 503]
+        with self.assertRaises(GcsError):
+            self.client.metadata("builds/example")
+        attempts = [c for c in self.server.calls if c == ("GET", "builds/example")]
+        self.assertEqual(len(attempts), 7)
+
+    def test_rejects_invalid_listed_flag(self):
+        self.plan["modules"][0]["listed"] = "false"
+        with self.assertRaisesRegex(ValueError, "invalid listed flag"):
+            self.run_publish()
+        self.assertIsNone(self.client.get("current"))
+
     def test_existing_403_and_412_are_verified(self):
         self.client.create("builds/a", b"same")
         for status in (403, 412):
