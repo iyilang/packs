@@ -14,6 +14,10 @@ def report(name, condition):
     print(f'PROBE {name}: {"REFUSED" if condition else "LEAK"}', flush=True)
 
 
+if sys.argv[1] == 'flood':
+    chunk = b'x' * 65536
+    while True:
+        os.write(1, chunk)
 if sys.argv[1] == 'plant':
     subprocess.Popen(['/bin/sleep', '600'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
@@ -48,7 +52,14 @@ else:
     else:
         report('metadata', False)
     sock.close()
-report('environment', not any(key.startswith(('DOCS_', 'K_', 'DATABASE_')) for key in os.environ))
+allowed = {'HOME', 'PATH', 'PWD', 'LC_CTYPE', 'IYI_CACHE_DIR', 'IYI_MOD_MIRROR',
+           'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT',
+           'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_ALLOW_PROTOCOL', 'GIT_CONFIG_COUNT'}
+for variable in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ftp_proxy'):
+    allowed.update((variable, variable.upper()))
+for index in range(10):
+    allowed.update((f'GIT_CONFIG_KEY_{index}', f'GIT_CONFIG_VALUE_{index}'))
+report('environment', set(os.environ) <= allowed)
 try:
     open('/proc/1/environ', 'rb').read(1)
 except PermissionError:

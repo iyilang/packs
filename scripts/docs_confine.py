@@ -96,6 +96,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
     limits = {'stdout': 64 * 1024 * 1024 if action == 'fetch' else MAX_STDOUT,
               'stderr': MAX_STDERR}
     process = None
+    proxy_instance = None
     selector = selectors.DefaultSelector()
     failure = None
     infrastructure = None
@@ -110,6 +111,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
             uid = 20002 if action == 'fetch' else 20001
             # The Docker command owns validation, the shell program and its git policy.
             with (EgressProxy() if action == 'fetch' else nullcontext()) as proxy:
+                proxy_instance = proxy
                 args = docs_sandbox.command('docker', 'sha256:' + '0' * 64,
                                             workspace, action, 'unused', module, tag,
                                             alias, expected,
@@ -125,7 +127,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
                     script = script.replace('cp -RP /input/. /work/ && ', '', 1)
                 if _probe is not None:
-                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check'):
+                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood'):
                         raise ValueError('invalid internal probe')
                     script = script.replace('iyi doc --json .', f'/usr/bin/python3 /opt/docs/fixtures/docs-builder/probe.py {_probe}')
                     script = script.replace('iyi check docs-check.iyi', f'/usr/bin/python3 /opt/docs/fixtures/docs-builder/probe.py {_probe}')
@@ -220,6 +222,16 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
     finally:
         selector.close()
         phase_timings.append((action, time.monotonic() - started))
+        if proxy_instance is not None:
+            try:
+                live = (Path(proxy_instance.socket_path).exists() or
+                        proxy_instance._thread.is_alive() or
+                        any(thread.is_alive() for thread in tuple(proxy_instance._threads)))
+            except (AttributeError, RuntimeError):
+                live = True
+            if live:
+                cleanup_failed = True
+                infrastructure = 'egress proxy cleanup failed'
     stderr = bytes(captured['stderr'])
     if infrastructure:
         return 125, bytes(captured['stdout']), stderr + f'docs sandbox: {infrastructure}\n'.encode()

@@ -1,9 +1,12 @@
+import http.client
 import importlib
 import io
 import json
+import os
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,11 +21,38 @@ def image_file(path, *args, **kwargs):
     return original_read_text(path, *args, **kwargs)
 
 
-with mock.patch.object(Path, 'read_text', image_file):
+with mock.patch.dict(os.environ), mock.patch.object(Path, 'read_text', image_file):
     builder = importlib.import_module('docs_builder')
 
 
 class BuilderContractTest(unittest.TestCase):
+    def test_http_refuses_bad_revision_and_oversized_body(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with mock.patch.object(builder, 'REVISION', 'current'), mock.patch.object(builder.docs_confine, 'reap'), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder, 'BOOT_ERROR', None), mock.patch.object(builder, 'build') as build:
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('POST', '/build', body=b'{}', headers={'X-Docs-Expect-Revision': 'old'})
+                response = client.getresponse()
+                self.assertEqual(response.status, 409)
+                response.read()
+                client.close()
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('POST', '/build', body=b'x' * 4097, headers={'X-Docs-Expect-Revision': 'current'})
+                response = client.getresponse()
+                self.assertEqual(response.status, 400)
+                response.read()
+                client.close()
+                build.assert_not_called()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
     def test_rejects_bad_module_tag_and_sha_before_execution(self):
         for payload in (
             {'module': 'https://example.com/a', 'tag': 'v0.1.0', 'commit': 'a' * 40},

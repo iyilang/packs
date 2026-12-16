@@ -47,8 +47,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     groupadd -g 20001 docscompile && useradd -u 20001 -g 20001 -M docscompile && \
     groupadd -g 20002 docsfetch && useradd -u 20002 -g 20002 -M docsfetch && \
     mkdir -p /scratch && chmod 711 /scratch && chmod 755 /tmp /var/tmp && \
-    find / -xdev -type f -perm /6000 -exec chmod a-s {} +
+    find / -xdev -type f -perm /6000 -exec chmod a-s {} + && \
+    find / -xdev -type d -perm /022 -exec chmod go-w {} +
 COPY --from=build /opt/iyi /opt/iyi
 COPY --from=build /opt/docs /opt/docs
+RUN chmod -R go-w /opt/iyi /opt/docs
 ENV PATH=/opt/iyi/bin:/opt/docs/bin:/usr/bin:/bin
 ENTRYPOINT ["/opt/docs/docs-pipeline"]

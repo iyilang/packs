@@ -104,6 +104,21 @@ sentinel, rather than a claimed build time. Use the same value to reproduce a
 generation. Compiler output, compiler bytes, target, catalog source,
 standard-library content or group changes produce a different generation.
 
+## Hosted builder
+
+`docker/docs-pipeline.Dockerfile` builds the image used by the hosted builder
+and worker. The builder fetches a tagged GitHub module through a restricted
+proxy, then runs documentation generation and import checks under separate
+unprivileged identities and syscall filters. It removes the fetch proxy before
+compilation and cleans up confined processes and scratch after each phase.
+
+The builder serves `/health`, `/probe`, and `/build`. Build requests include the
+expected revision in `X-Docs-Expect-Revision`; a successful response contains
+the build record, log, and, when built, the export in a gzip archive. The
+worker uses the same image's baked compiler and standard-library data.
+The Linux integration check exercises both the confined path and an unsafe
+negative control; unsafe mode is for CI only.
+
 ## Routes
 
 | Path | |
