@@ -159,13 +159,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch_manifest(module, tag):
-    """Fetch only the pinned GitHub raw manifest, without following redirects."""
+def fetch_manifest(module, revision):
+    """Fetch a GitHub raw manifest by validated tag or immutable commit."""
     owner, repo, _ = parse_module(module)
-    if not parse_version(tag):
-        raise ValueError("invalid tag")
+    if not SHA.fullmatch(revision) and not parse_version(revision):
+        raise ValueError("invalid revision")
     url = "https://raw.githubusercontent.com/{}/{}/{}/iyi.mod".format(
-        owner, repo, urllib.parse.quote(tag, safe=""))
+        owner, repo, urllib.parse.quote(revision, safe=""))
     opener = urllib.request.build_opener(NoRedirect())
     request = urllib.request.Request(url, headers={"User-Agent": "iyi-docs-worker"})
     try:
@@ -393,12 +393,37 @@ class Worker:
             if entries and entries[0]["source"] == "catalog":
                 kind = entries[0]["kind"]
             elif selected:
-                manifest = fetch_manifest(module, selected[0]["tag"])
+                manifest = fetch_manifest(module, selected[0]["object"])
                 valid, kind, reason = manifest_identity(manifest, module)
                 if not valid:
                     raise ValueError(reason)
             else:
                 kind = "package"
+        checked = []
+        if kind == "package":
+            for i, item in enumerate(selected):
+                commit, tag = item["object"], item["tag"]
+                try:
+                    manifest = fetch_manifest(module, commit)
+                    valid, release_kind, reason = manifest_identity(manifest, module)
+                except ValueError:
+                    valid, release_kind, reason = False, "package", "invalid module manifest"
+                verdict = "package" if valid and release_kind == "package" else (
+                    "application" if valid else "not_module")
+                result = None
+                if verdict != "package":
+                    reason = ("application: manifest at " + commit + " declares kind application"
+                              if verdict == "application" else "not_module: " + reason)
+                    result = {"tag": tag, "commit": commit, "date": None, "mod": None,
+                              "install": {"alias": "", "get": {"command": "iyi get " + module + "@" + tag,
+                                                               "ok": False}},
+                              "imports": [], "build": {"image": self.pipeline, "compiler": self.compiler,
+                                                       "inputs": None},
+                              "docs": {"status": "failed", "kind": "rejected", "reason": reason[:1024],
+                                       "retryable": False}}
+                checked.append({"tag": tag, "object": commit, "ord": i + 1,
+                                "verdict": verdict, "record": result,
+                                "reason": reason[:1024] if verdict != "package" else ""})
         self.require_lease()
         self.activity = True
         self.db.query("""
@@ -407,20 +432,34 @@ class Worker:
               tags_total=:'count'::integer, discovered_at=now() WHERE module=:'module';
             UPDATE docs_builds SET selected=false
               WHERE module=:'module' AND compiler=:'compiler' AND pipeline=:'pipeline';
-            INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority,selected)
-            SELECT :'module', v.tag, v.object, :'compiler', :'pipeline', m.source,
+            INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority,selected,
+                                    state,kind,reason,record,finished_at)
+            SELECT :'module',v.tag,v.object,:'compiler',:'pipeline',m.source,
               CASE WHEN v.ord=1 AND m.source='catalog' THEN 1
-                   WHEN v.ord=1 AND m.source='request' THEN 2 ELSE 0 END, true
-            FROM jsonb_to_recordset(:'versions'::jsonb) AS v(tag text,object text,ord integer)
+                   WHEN v.ord=1 AND m.source='request' THEN 2 ELSE 0 END,
+              v.verdict<>'application',CASE WHEN v.verdict='package' THEN 'queued' ELSE 'failed' END,
+              CASE WHEN v.verdict='package' THEN '' ELSE 'rejected' END,v.reason,v.record::text,
+              CASE WHEN v.verdict='package' THEN NULL ELSE now() END
+            FROM jsonb_to_recordset(:'versions'::jsonb)
+              AS v(tag text,object text,ord integer,verdict text,record jsonb,reason text)
             JOIN docs_modules m ON m.module=:'module'
-            WHERE :'kind'='package'
-            ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO UPDATE SET selected=true,
-              priority=GREATEST(docs_builds.priority,EXCLUDED.priority);
+            ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO UPDATE
+              SET selected=EXCLUDED.selected,priority=GREATEST(docs_builds.priority,EXCLUDED.priority),
+                state=CASE WHEN EXCLUDED.kind='rejected' THEN 'failed' ELSE docs_builds.state END,
+                kind=CASE WHEN EXCLUDED.kind='rejected' THEN EXCLUDED.kind ELSE docs_builds.kind END,
+                reason=CASE WHEN EXCLUDED.kind='rejected' THEN EXCLUDED.reason ELSE docs_builds.reason END,
+                record=CASE WHEN EXCLUDED.kind='rejected' THEN EXCLUDED.record ELSE docs_builds.record END,
+                export_sha256=CASE WHEN EXCLUDED.kind='rejected' THEN NULL ELSE docs_builds.export_sha256 END,
+                export_bytes=CASE WHEN EXCLUDED.kind='rejected' THEN NULL ELSE docs_builds.export_bytes END,
+                finished_at=CASE WHEN EXCLUDED.kind='rejected' THEN EXCLUDED.finished_at ELSE docs_builds.finished_at END;
+            UPDATE docs_requests r SET state='invalid',reason_kind='application',reason='',
+              build_id=NULL,updated_at=now(),next_attempt_at=NULL
+            FROM docs_builds b WHERE r.build_id=b.id AND b.module=:'module'
+              AND b.compiler=:'compiler' AND b.pipeline=:'pipeline'
+              AND b.kind='rejected' AND b.reason LIKE 'application:%';
             COMMIT;
         """, module=module, count=len(versions), kind=kind, compiler=self.compiler,
-                      pipeline=self.pipeline, versions=json.dumps([
-                          {"tag": item["tag"], "object": item["object"], "ord": i + 1}
-                          for i, item in enumerate(selected)]))
+                      pipeline=self.pipeline, versions=json.dumps(checked))
         return versions
 
     def refresh_due_modules(self, deadline=None):
@@ -512,6 +551,13 @@ class Worker:
                         continue
                     known.sort(key=lambda build: version_sort_key(build["tag"]), reverse=True)
                     selected = next((build for build in known if not tag or build["tag"] == tag), None)
+                    if not tag and selected:
+                        rejected = self.db.rows("""
+                            SELECT id FROM docs_builds WHERE module=:'module' AND compiler=:'compiler'
+                              AND pipeline=:'pipeline' AND kind='rejected' AND reason LIKE 'application:%' LIMIT 1
+                        """, module=module, compiler=self.compiler, pipeline=self.pipeline)
+                        if rejected:
+                            selected = None
                     if selected:
                         self.db.query("""
                             UPDATE docs_modules SET last_requested_at=now() WHERE module=:'module';
@@ -528,7 +574,7 @@ class Worker:
                 if not versions:
                     self.invalidate_request(module, tag, "no_releases")
                     continue
-                manifest = fetch_manifest(module, versions[0]["tag"])
+                manifest = fetch_manifest(module, versions[0]["object"])
                 valid, kind, reason = manifest_identity(manifest, module)
                 if manifest is None:
                     reason = "no iyi.mod at the root of " + versions[0]["tag"]
@@ -565,13 +611,16 @@ class Worker:
                 """, module=module, tag=chosen, commit=selected["object"], compiler=self.compiler,
                           pipeline=self.pipeline, priority=3 if tag else 2)
                 builds = self.db.rows("""
-                    SELECT id FROM docs_builds
+                    SELECT id,kind,reason FROM docs_builds
                     WHERE module=:'module' AND tag=:'tag' AND commit_sha=:'commit'
                       AND compiler=:'compiler' AND pipeline=:'pipeline'
                 """, module=module, tag=chosen, commit=selected["object"], compiler=self.compiler,
                                       pipeline=self.pipeline)
                 if not builds:
                     raise RuntimeError("selected tag changed during discovery")
+                if builds[0]["kind"] == "rejected" and builds[0]["reason"].startswith("application:"):
+                    self.invalidate_request(module, tag, "application")
+                    continue
                 self.activity = True
                 self.db.query("""
                     UPDATE docs_requests SET state='linked',reason_kind='',reason='',build_id=:'id'::bigint,
@@ -651,11 +700,13 @@ class Worker:
         self.activity = True
         return json.loads(raw)
 
-    def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay="", attempts=1):
+    def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay="",
+                attempts=1, quarantine=False):
         # Finish and settle in one statement so a restart cannot settle twice.
         settled = self.db.query("""
             WITH finished AS (
               UPDATE docs_builds SET state=:'state',kind=:'kind',reason=:'reason',attempts=:'attempts'::integer,
+                selected=CASE WHEN :'quarantine'='true' THEN false ELSE selected END,
                 record=NULLIF(:'record',''),export_sha256=NULLIF(:'digest',''),
                 export_bytes=NULLIF(:'size','')::bigint,builder_seconds=:'seconds'::integer,
                 finished_at=CASE WHEN :'record'='' THEN NULL ELSE now() END,
@@ -676,7 +727,7 @@ class Worker:
             ) SELECT count(*) FROM settled
         """, id=build["id"], state=state, kind=kind, reason=reason[:1024], record=record,
                       digest=digest, size=size, seconds=seconds, delay=delay, attempts=attempts,
-                      holder=self.holder or "")
+                      holder=self.holder or "", quarantine=str(quarantine).lower())
         if int(settled) != (3 if build["origin"] == "request" else 2):
             raise RuntimeError("budget reservation could not be settled")
 
@@ -687,9 +738,10 @@ class Worker:
         if export is not None:
             self.store.create(docs["exports"], export)
         status, kind = docs["status"], docs.get("kind", "")
+        application = status == "failed" and kind == "rejected" and docs.get("reason", "").startswith("application:")
         attempts = build["attempts"] if build["kind"] == kind else 1
         delay = ""
-        if status == "failed":
+        if status == "failed" and not application and docs.get("retryable") is not False:
             if kind in ("compile", "rejected") and attempts < 2:
                 delay = "1h"
             elif kind in ("fetch", "budget") and attempts < 3:
@@ -700,7 +752,22 @@ class Worker:
         self._finish(build, seconds, state, kind, docs.get("reason", ""),
                      json.dumps(record, separators=(",", ":"), ensure_ascii=False),
                      hashlib.sha256(export).hexdigest() if export is not None else "",
-                     len(export) if export is not None else "", delay, attempts)
+                     len(export) if export is not None else "", delay, attempts, quarantine=application)
+        if application:
+            self.db.query("""
+                UPDATE docs_requests SET state='invalid',reason_kind='application',reason='',
+                  build_id=NULL,updated_at=now(),next_attempt_at=NULL
+                WHERE build_id=:'id'::bigint
+            """, id=build["id"])
+
+    def quarantine_inflight(self, build, seconds):
+        self._finish(build, seconds, "failed", "rejected",
+                     "builder result failed structural validation", quarantine=True)
+        self.db.query("""
+            UPDATE docs_requests SET state='invalid',reason_kind='upstream_error',
+              reason='builder result failed validation',build_id=NULL,updated_at=now(),next_attempt_at=NULL
+            WHERE build_id=:'id'::bigint
+        """, id=build["id"])
 
     def fail_transport(self, build, seconds):
         attempts = build["attempts"] if build["kind"] == "transport" else 1
@@ -959,10 +1026,19 @@ class Worker:
                             continue
                         try:
                             record, export, log, seconds = future.result()
+                        except ValueError:
+                            logging.warning("builder result rejected for %s", build["module"])
+                            self.quarantine_inflight(build, min(900, int(time.monotonic()-began)))
+                            continue
+                        except Exception:
+                            logging.exception("builder transport failed")
+                            self.fail_transport(build, min(900, int(time.monotonic()-began)))
+                            continue
+                        try:
                             self.complete_build(build, (record, export, log), seconds)
                             completed += 1
                         except Exception:
-                            logging.exception("builder response failed")
+                            logging.exception("builder result could not be stored")
                             self.fail_transport(build, min(900, int(time.monotonic()-began)))
             if request_future is not None:
                 request_future.result()

@@ -199,7 +199,7 @@ class BuilderIntegration(unittest.TestCase):
 
 
 class CatalogDiscovery(unittest.TestCase):
-    def test_catalog_discovery_does_not_require_a_manifest(self):
+    def test_catalog_discovery_checks_each_pinned_commit(self):
         class DB:
             def rows(self, sql, **variables):
                 return [{"source": "catalog", "kind": "package"}]
@@ -210,8 +210,9 @@ class CatalogDiscovery(unittest.TestCase):
         db = DB()
         worker = Worker(db, Store({}), FakeBuilder)
         with patch("docs_worker.remote_versions", return_value=[{"tag": TAG, "object": COMMIT}]), \
-             patch("docs_worker.fetch_manifest", side_effect=AssertionError("unexpected raw fetch")):
+             patch("docs_worker.fetch_manifest", return_value="module " + MODULE) as fetch:
             worker.discover(MODULE)
+        fetch.assert_called_once_with(MODULE, COMMIT)
         self.assertEqual(db.saved["kind"], "package")
         self.assertEqual(json.loads(db.saved["versions"])[0]["tag"], TAG)
 
@@ -329,6 +330,9 @@ class PostgresIntegration(unittest.TestCase):
         self.builder = Builder("http://localhost", PIPELINE, FakeBuilder.compiler, self.store,
                                token_provider=lambda _: "fixture")
         self.worker = Worker(self.db, self.store, self.builder, requests=True)
+        manifest_patch = patch("docs_worker.fetch_manifest", side_effect=lambda module, revision: "module " + module)
+        manifest_patch.start()
+        self.addCleanup(manifest_patch.stop)
 
     def module(self):
         self.db.query("""
@@ -549,6 +553,87 @@ class PostgresIntegration(unittest.TestCase):
         self.worker.complete_build(build, (record, None, b""), 1)
         rows = self.db.rows("SELECT state,attempts,day_attempts,kind FROM docs_builds")
         self.assertEqual(rows[0], {"state": "failed", "attempts": 2, "day_attempts": 3, "kind": "compile"})
+
+    def test_each_release_is_classified_by_its_immutable_commit(self):
+        self.module()
+        old = "d"*40
+        versions = [{"tag": "v1.1.0", "object": COMMIT}, {"tag": TAG, "object": old}]
+
+        def manifests(module, revision):
+            return "module " + module + ("\nkind application" if revision == old else "")
+
+        with patch("docs_worker.fetch_manifest", side_effect=manifests) as fetch:
+            self.worker.discover(MODULE, versions, "package")
+        self.assertEqual([call.args[1] for call in fetch.call_args_list], [COMMIT, old])
+        rows = self.db.rows("SELECT tag,state,kind,reason,selected FROM docs_builds ORDER BY tag")
+        app = rows[0]
+        self.assertEqual((app["tag"], app["state"], app["kind"], app["selected"]),
+                         (TAG, "failed", "rejected", False))
+        self.assertTrue(app["reason"].startswith("application:"))
+        self.assertEqual(rows[1]["state"], "queued")
+        self.assertTrue(rows[1]["selected"])
+        self.assertTrue(self.db.lease("one"))
+        self.assertEqual(self.worker.claim("one")["tag"], "v1.1.0")
+
+    def test_requested_application_release_resolves_application(self):
+        self.module()
+        old = "d"*40
+        versions = [{"tag": "v1.1.0", "object": COMMIT}, {"tag": TAG, "object": old}]
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module',:'tag')",
+                      module=MODULE, tag=TAG)
+
+        def manifests(module, revision):
+            return "module " + module + ("\nkind application" if revision == old else "")
+
+        with patch("docs_worker.remote_versions", return_value=versions), \
+             patch("docs_worker.fetch_manifest", side_effect=manifests):
+            self.worker.resolve_requests()
+        self.assertEqual(self.db.rows("SELECT state,reason_kind FROM docs_requests")[0],
+                         {"state": "invalid", "reason_kind": "application"})
+
+    def test_bad_pinned_manifest_is_final_rejected_but_selected(self):
+        self.module()
+        with patch("docs_worker.fetch_manifest", return_value=None):
+            self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        row = self.db.rows("SELECT state,kind,reason,selected,record FROM docs_builds")[0]
+        self.assertEqual((row["state"], row["kind"], row["selected"]), ("failed", "rejected", True))
+        self.assertTrue(row["reason"].startswith("not_module:"))
+        self.assertFalse(json.loads(row["record"])["docs"]["retryable"])
+
+    def test_application_rejection_is_final_and_resolves_request(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        self.assertTrue(self.db.lease("one"))
+        build = self.worker.claim("one")
+        self.db.query("INSERT INTO docs_requests(module,tag,state,build_id) VALUES (:'module','', 'linked',:'id'::bigint)",
+                      module=MODULE, id=build["id"])
+        record = {"docs": {"status": "failed", "kind": "rejected",
+                           "reason": "application: manifest declares kind application", "retryable": False}}
+        self.worker.complete_build(build, (record, None, b""), 1)
+        row = self.db.rows("SELECT state,kind,selected FROM docs_builds")[0]
+        self.assertEqual(row, {"state": "failed", "kind": "rejected", "selected": False})
+        self.assertEqual(self.db.rows("SELECT state,reason_kind FROM docs_requests")[0],
+                         {"state": "invalid", "reason_kind": "application"})
+
+    def test_nonretryable_compile_result_is_final(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        self.assertTrue(self.db.lease("one"))
+        build = self.worker.claim("one")
+        record = {"docs": {"status": "failed", "kind": "compile", "reason": "bad", "retryable": False}}
+        self.worker.complete_build(build, (record, None, b""), 1)
+        self.assertEqual(self.db.rows("SELECT state FROM docs_builds")[0]["state"], "failed")
+
+    def test_bad_build_quarantine_preserves_other_queue(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT},
+                                      {"tag": "v1.0.1", "object": "d"*40}], "package")
+        self.assertTrue(self.db.lease("one"))
+        bad = self.worker.claim("one")
+        self.worker.quarantine_inflight(bad, 7)
+        row = self.db.rows("SELECT state,selected FROM docs_builds WHERE id=:'id'::bigint", id=bad["id"])[0]
+        self.assertEqual(row, {"state": "failed", "selected": False})
+        self.assertIsNotNone(self.worker.claim("one"))
 
     def test_selected_commit_wins_over_later_finished_old_commit(self):
         self.module()
