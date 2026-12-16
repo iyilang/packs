@@ -388,7 +388,7 @@ class Worker:
     def refresh_due_modules(self, deadline=None):
         rows = self.db.rows("""
             SELECT module FROM docs_modules WHERE NOT hidden AND kind <> 'application'
-              AND (source='catalog' OR last_requested_at > now()-interval '30 days')
+              AND (source='catalog' OR discovery='pending' OR last_requested_at > now()-interval '30 days')
               AND (discovered_at IS NULL OR discovered_at < now()-interval '1 hour')
             ORDER BY discovered_at NULLS FIRST LIMIT 20
         """)
