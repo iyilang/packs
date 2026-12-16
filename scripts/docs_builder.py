@@ -69,7 +69,10 @@ def probe():
         (work / 'source/iyi.mod').write_text('module github.com/example/probe\n')
         (work / 'consumer/iyi.mod').write_text('module example.test/docs-consumer\n')
         (work / 'consumer/docs-check.iyi').touch()
-        pieces = []
+        status, stdout, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='cache-exec')
+        if status != 0 or stdout != b'PROBE cache-exec: OPEN\n':
+            raise RuntimeError(probe_failure('doc', 'cache-exec', status, stderr))
+        pieces = [stdout]
         for action, case in [('doc', 'inspect'), ('check', 'inspect'), ('doc', 'plant'), ('check', 'check')]:
             status, stdout, stderr = docs_confine.run(PIPELINE, work, action, _probe=case)
             if status != 0:

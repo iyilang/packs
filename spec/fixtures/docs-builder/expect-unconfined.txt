@@ -1,3 +1,4 @@
+PROBE cache-exec: OPEN
 PROBE inet: LEAK
 PROBE metadata: LEAK
 PROBE inet6: LEAK

@@ -1,3 +1,4 @@
+PROBE cache-exec: OPEN
 PROBE inet: REFUSED
 PROBE metadata: REFUSED
 PROBE inet6: REFUSED

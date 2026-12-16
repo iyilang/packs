@@ -29,7 +29,7 @@ def request(port, path, method='GET', data=None, headers=None):
 
 def start(name, unsafe=False):
     args = ['docker', 'run', '-d', '--rm', '--network', 'bridge', '--security-opt', 'seccomp=unconfined',
-            '--memory', '4g', '--cpus', '2', '--tmpfs', '/scratch:rw,size=1536m,mode=0711',
+            '--memory', '4g', '--cpus', '2', '--tmpfs', '/scratch:rw,exec,nosuid,nodev,size=1536m,mode=0711',
             '--name', name, '-p', '127.0.0.1::8080', '-e', 'K_REVISION=test-revision']
     if unsafe:
         args += ['-e', 'DOCS_BUILDER_UNSAFE=1']

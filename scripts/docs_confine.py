@@ -204,13 +204,29 @@ def run_helper(command, env, output_limit):
                     raise
 
 
+def cache_mount_diagnostic():
+    return ('echo "IYI_DOCS_CACHE_MOUNT_DIAGNOSTIC" >&2; '
+            'ls -ld "$IYI_CACHE_DIR" "$IYI_CACHE_DIR"/*/macro_run >&2 2>&1 || :; '
+            'findmnt -T "$IYI_CACHE_DIR" -o TARGET,FSTYPE,OPTIONS -n >&2 2>&1 || :; ')
+
+
+def cache_exec_command():
+    return ("sh -c '"
+            'target="$IYI_CACHE_DIR/.docs-exec-test"; '
+            'if printf "#!/bin/sh\\nexit 0\\n" > "$target" && chmod 700 "$target" && "$target"; '
+            'then echo "PROBE cache-exec: OPEN"; '
+            'else echo "scratch cache is not executable (possibly noexec)" >&2; exit 1; fi'
+            "'")
+
+
 def probe_finish_script(action, case):
     diagnostic = ''
     if action == 'doc' and case == 'inspect':
         # `iyi doc` truncates the compiler's nested error to its first line.
         diagnostic = ('if [ "$status" -ne 0 ]; then '
                       'echo "IYI_DOCS_PROBE_CHECK_DIAGNOSTIC" >&2; '
-                      'iyi check -f json probe.iyi >&2 || :; fi; ')
+                      'iyi check -f json probe.iyi >&2 || :; '
+                      + cache_mount_diagnostic() + 'fi; ')
     return diagnostic + 'cat "$HOME/probe-output"; exit "$status"'
 
 
@@ -273,7 +289,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
                     script = script.replace('cp -RP /input/. /work/ && ', '', 1)
                 if _probe is not None:
-                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
+                    if action not in ('doc', 'check') or _probe not in ('cache-exec', 'inspect', 'plant', 'check', 'flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
                         raise ValueError('invalid internal probe')
                     target = work / ('source' if action == 'doc' else 'consumer')
                     redirect = '' if _probe in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked') else '> \\"$HOME/probe-output\\"'
@@ -283,10 +299,18 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                               .replace('@STATUS_PATH@', str(work / 'home/probe-system-status')))
                     (target / 'docs-builder-helper.cr').write_text(helper)
                     write_probe_source(target, action)
-                    if action == 'doc' and _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
-                        script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
-                    if _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
-                        script = script.replace('exit "$status"', probe_finish_script(action, _probe))
+                    if _probe == 'cache-exec':
+                        if action != 'doc':
+                            raise ValueError('cache exec probe requires doc phase')
+                        script = script.replace('iyi doc --json .', cache_exec_command())
+                        script = script.replace('exit "$status"',
+                                                'if [ "$status" -ne 0 ]; then ' +
+                                                cache_mount_diagnostic() + 'fi; exit "$status"')
+                    else:
+                        if action == 'doc' and _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
+                            script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
+                        if _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
+                            script = script.replace('exit "$status"', probe_finish_script(action, _probe))
                 script = script.replace('/work', str(work))
                 env = {key: value.replace('/work', str(work)) for key, value in env.items()}
                 (work / 'tmp').mkdir(mode=0o700)

@@ -1,3 +1,4 @@
+import ast
 import os
 import signal
 import subprocess
@@ -13,6 +14,31 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_ci_scratch_mount_exec_with_safety_flags(self):
+        path = Path(__file__).with_name('proof_docs_builder.py')
+        tree = ast.parse(path.read_text())
+        mounts = [node.value for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and node.value.startswith('/scratch:')]
+        self.assertEqual(len(mounts), 1)
+        self.assertTrue({'rw', 'exec', 'nosuid', 'nodev', 'size=1536m', 'mode=0711'}
+                        <= set(mounts[0].split(':', 1)[1].split(',')))
+        self.assertNotIn('noexec', mounts[0].split(':', 1)[1].split(','))
+
+    def test_cache_exec_probe_runs_a_file_and_reports_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {'PATH': '/bin:/usr/bin', 'IYI_CACHE_DIR': root}
+            done = subprocess.run(['/bin/sh', '-c', docs_confine.cache_exec_command()],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, 'PROBE cache-exec: OPEN\n')
+            self.assertTrue((Path(root) / '.docs-exec-test').is_file())
+            env['IYI_CACHE_DIR'] = '/dev/null'
+            done = subprocess.run(['/bin/sh', '-c', docs_confine.cache_exec_command()],
+                                  env=env, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('scratch cache is not executable', done.stderr)
+
     def test_failed_doc_probe_rechecks_compiler_and_preserves_status(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

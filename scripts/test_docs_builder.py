@@ -130,13 +130,22 @@ class BuilderContractTest(unittest.TestCase):
             (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
         ]
         with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)):
-            normal = [(0, b'PROBE fake: REFUSED\n', b'')] * 4
+            normal = [(0, b'PROBE cache-exec: OPEN\n', b'')] + [(0, b'PROBE fake: REFUSED\n', b'')] * 4
             with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[0]]):
                 with self.assertRaisesRegex(RuntimeError, 'probe doc/spin status=1'):
                     builder.probe()
             with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[1], (124, b'', b'other reason')]):
                 with self.assertRaisesRegex(RuntimeError, 'probe doc/scratch status=124'):
                     builder.probe()
+
+    def test_probe_rejects_non_executable_cache_before_compiler(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)):
+            with mock.patch.object(builder.docs_confine, 'run', return_value=(
+                    1, b'', b'scratch cache is not executable (possibly noexec)\n')) as run:
+                with self.assertRaisesRegex(RuntimeError, 'scratch cache is not executable'):
+                    builder.probe()
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.kwargs['_probe'], 'cache-exec')
 
     def test_probe_error_keeps_sanitized_tail_and_status(self):
         diagnostic = b'x' * 1500 + b'\n\x1b[31mError: helper failed\x1b[0m\n'
