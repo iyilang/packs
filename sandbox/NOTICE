@@ -1,0 +1,14 @@
+iyi try
+
+Copyright 2026 iyilang contributors
+
+This product includes runner/sandbox/no-egress.c, vendored from
+crystalshards/monorepo at commit f5c7a1d, path
+apps/trycrystal/runner/sandbox/no-egress.c (originally
+apps/docs-build/sandbox/no-egress.c). That file is licensed under the
+Apache License, Version 2.0, the licence of crystalshards/monorepo.
+Its original header is preserved in the file.
+
+This product uses iyi (https://github.com/iyilang/iyi), Apache-2.0, including its
+SPEC.md and the 0.22.0 release, and the libraries iyi-web (https://github.com/sdogruyol/iyi-web,
+MIT) and markd (https://github.com/jwaldrip/markd).

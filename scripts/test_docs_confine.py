@@ -1,0 +1,214 @@
+import ast
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docs_confine
+
+
+class ConfinementTest(unittest.TestCase):
+    def test_subreaper_setup_fails_closed(self):
+        libc = mock.Mock()
+        libc.prctl.return_value = 0
+        with mock.patch.object(docs_confine.ctypes, 'CDLL', return_value=libc):
+            docs_confine.set_subreaper()
+            libc.prctl.assert_called_once_with(36, 1, 0, 0, 0)
+            libc.prctl.return_value = -1
+            with self.assertRaisesRegex(OSError, 'cannot enable child subreaper'):
+                docs_confine.set_subreaper()
+
+    def test_reaper_scan_ignores_only_zombies_and_reports_survivors(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            def status(pid, state, name, uid=20001):
+                entry = proc / str(pid)
+                entry.mkdir()
+                (entry / 'status').write_bytes(
+                    b'Name:\t' + name + b'\nState:\t' + state + b' (state)\nTgid:\t' +
+                    str(pid).encode() + b'\nTracerPid:\t0\nUid:\t' +
+                    f'{uid}\t{uid}\t{uid}\t{uid}'.encode() + b'\nGid:\t0\n')
+            status(101, b'Z', b'finished')
+            status(102, b'D', b'busy\xff')
+            status(103, b'S', b'other', uid=0)
+            with mock.patch.object(docs_confine, 'PROC', proc):
+                self.assertEqual(docs_confine._uid_processes(), [102])
+                self.assertEqual(docs_confine._survivor_details([102]), '102:D:busy?')
+                (proc / '102/status').write_bytes(b'Name:\tbroken\nTracerPid:\t0\n'
+                                                   b'Uid:\t20001\t20001\t20001\t20001\nGid:\t0\n')
+                with self.assertRaisesRegex(RuntimeError, 'ambiguous process state'):
+                    docs_confine._uid_processes()
+
+    def test_ci_scratch_mount_exec_with_safety_flags(self):
+        path = Path(__file__).with_name('proof_docs_builder.py')
+        tree = ast.parse(path.read_text())
+        mounts = [node.value for node in ast.walk(tree)
+                  if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                  and node.value.startswith('/scratch:')]
+        self.assertEqual(len(mounts), 1)
+        self.assertTrue({'rw', 'exec', 'nosuid', 'nodev', 'size=1536m', 'mode=0711'}
+                        <= set(mounts[0].split(':', 1)[1].split(',')))
+        self.assertNotIn('noexec', mounts[0].split(':', 1)[1].split(','))
+
+    def test_cache_exec_probe_runs_a_file_and_reports_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {'PATH': '/bin:/usr/bin', 'IYI_CACHE_DIR': root}
+            done = subprocess.run(['/bin/sh', '-c', docs_confine.cache_exec_command()],
+                                  env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, 'PROBE cache-exec: OPEN\n')
+            self.assertTrue((Path(root) / '.docs-exec-test').is_file())
+            env['IYI_CACHE_DIR'] = '/dev/null'
+            done = subprocess.run(['/bin/sh', '-c', docs_confine.cache_exec_command()],
+                                  env=env, capture_output=True, text=True)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('scratch cache is not executable', done.stderr)
+
+    def test_failed_doc_probe_rechecks_compiler_and_preserves_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'probe-output').write_text('verdict\n')
+            compiler = root / 'iyi'
+            compiler.write_text('#!/bin/sh\nprintf "nested compiler diagnostic\\n" >&2\nexit 1\n')
+            compiler.chmod(0o755)
+            script = docs_confine.probe_finish_script('doc', 'inspect')
+            env = {'HOME': str(root), 'PATH': str(root) + ':/bin:/usr/bin'}
+            failed = subprocess.run(['/bin/sh', '-c', 'status=7; ' + script],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 7)
+            self.assertIn('IYI_DOCS_PROBE_CHECK_DIAGNOSTIC', failed.stderr)
+            self.assertIn('nested compiler diagnostic', failed.stderr)
+            passed = subprocess.run(['/bin/sh', '-c', 'status=0; ' + script],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(passed.returncode, 0)
+            self.assertEqual(passed.stdout, 'verdict\n')
+            self.assertEqual(passed.stderr, '')
+
+    def test_inaccessible_descriptors_still_use_allocated_tmpfs_bytes(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
+            scratch = Path(root)
+            fd_dir = Path(proc_root) / '123/fd'
+            fd_dir.mkdir(parents=True)
+            descriptor = fd_dir / '3'
+            descriptor.touch()
+            real_iterdir = Path.iterdir
+            real_stat = Path.stat
+
+            for denied in ('directory', 'descriptor'):
+                def iterdir(path):
+                    if path == fd_dir and denied == 'directory':
+                        raise PermissionError('ptrace denied')
+                    return real_iterdir(path)
+
+                def stat(path, *args, **kwargs):
+                    if path == descriptor and denied == 'descriptor':
+                        raise PermissionError('ptrace denied')
+                    return real_stat(path, *args, **kwargs)
+
+                with self.subTest(denied=denied), \
+                     mock.patch.object(docs_confine, 'PROC', Path(proc_root)), \
+                     mock.patch.object(Path, 'iterdir', iterdir), \
+                     mock.patch.object(Path, 'stat', stat):
+                    self.assertFalse(docs_confine._size_exceeded(scratch, [123]))
+                    with mock.patch.object(os, 'statvfs', return_value=types.SimpleNamespace(
+                            f_blocks=100 + docs_confine.MAX_SCRATCH + 1, f_bfree=0, f_frsize=1)):
+                        self.assertTrue(docs_confine._scratch_exceeded(scratch, [123], 100))
+                    with mock.patch.object(os, 'statvfs', return_value=types.SimpleNamespace(
+                            f_blocks=100 + docs_confine.MAX_SCRATCH, f_bfree=0, f_frsize=1)):
+                        self.assertFalse(docs_confine._scratch_exceeded(scratch, [123], 100))
+
+    def test_aggregate_rss_counts_all_processes(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            for pid, pages in [(10, 100), (11, 200)]:
+                (proc / str(pid)).mkdir()
+                (proc / str(pid) / 'statm').write_bytes(f'500 {pages} 0\n'.encode())
+            with mock.patch.object(docs_confine, 'PROC', proc), mock.patch.object(os, 'sysconf', return_value=4096):
+                self.assertEqual(docs_confine._phase_rss([10, 11]), 300 * 4096)
+                (proc / '11/statm').write_bytes(b'invalid\n')
+                with self.assertRaisesRegex(RuntimeError, 'memory record'):
+                    docs_confine._phase_rss([10, 11])
+
+    def test_open_unlinked_scratch_file_is_counted_once(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
+            scratch = Path(root)
+            fd_dir = Path(proc_root) / '123/fd'
+            fd_dir.mkdir(parents=True)
+            file = scratch / 'held'
+            with file.open('wb') as held:
+                held.write(b'x' * 20)
+                held.flush()
+                file.unlink()
+                (fd_dir / '3').touch()
+                (fd_dir / '4').touch()
+                actual_stat = Path.stat
+                def fd_stat(path, *args, **kwargs):
+                    if path.parent == fd_dir:
+                        return os.fstat(held.fileno())
+                    return actual_stat(path, *args, **kwargs)
+                with mock.patch.object(docs_confine, 'PROC', Path(proc_root)), \
+                     mock.patch.object(Path, 'stat', fd_stat):
+                    with mock.patch.object(docs_confine, 'MAX_SCRATCH', 19):
+                        self.assertTrue(docs_confine._size_exceeded(scratch, [123]))
+                    with mock.patch.object(docs_confine, 'MAX_SCRATCH', 20):
+                        self.assertFalse(docs_confine._size_exceeded(scratch, [123]))
+
+    def test_status_uses_kernel_credential_record_not_task_name(self):
+        record = b'TracerPid:\t0\nUid:\t20001\t20001\t20001\t20001\nGid:\t20001\n'
+        raw = b'Name:\tbad\xff\x85Uid:\t0\nState:\tS\n' + record
+        self.assertEqual(docs_confine._uid_from_status(raw), (20001,) * 4)
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
+            docs_confine._uid_from_status(raw + record)
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
+            docs_confine._uid_from_status(b'Name:\ttask\nUid:\t20001\n')
+
+    def test_probe_source_has_pre_expansion_export_and_macro(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root)
+            docs_confine.write_probe_source(target, 'doc')
+            source = (target / 'probe.iyi').read_text()
+            self.assertTrue(source.startswith('module probe\n'))
+            self.assertIn('{{ run("./docs-builder-helper") }}', source)
+            self.assertIn('pub def probe_marker : Int32\n  1\nend\n', source)
+            docs_confine.write_probe_source(target, 'check')
+            self.assertEqual((target / 'docs-check.iyi').read_text(),
+                             '{{ run("./docs-builder-helper") }}\n')
+            with self.assertRaises(ValueError):
+                docs_confine.write_probe_source(target, 'fetch')
+
+    def test_scratch_limits_count_entries_and_bytes(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path / 'one').write_bytes(b'abc')
+            (path / 'two').write_bytes(b'def')
+            with mock.patch.object(docs_confine, 'MAX_SCRATCH', 5):
+                self.assertTrue(docs_confine._size_exceeded(path))
+            with mock.patch.object(docs_confine, 'MAX_ENTRIES', 1):
+                self.assertTrue(docs_confine._size_exceeded(path))
+            with mock.patch.object(docs_confine, 'MAX_SCRATCH', 6), mock.patch.object(docs_confine, 'MAX_ENTRIES', 2):
+                self.assertFalse(docs_confine._size_exceeded(path))
+
+    def test_reaper_kills_then_verifies(self):
+        with mock.patch.object(docs_confine, '_uid_processes', side_effect=[[12345], [], []]), \
+             mock.patch.object(os, 'kill') as kill, mock.patch.object(os, 'waitpid', side_effect=ChildProcessError), \
+             mock.patch.object(docs_confine.time, 'sleep'):
+            docs_confine.reap()
+        kill.assert_called_once_with(12345, signal.SIGKILL)
+
+    def test_reaper_refuses_surviving_process(self):
+        with mock.patch.object(docs_confine, '_uid_processes', return_value=[12345]), \
+             mock.patch.object(docs_confine, '_survivor_details', return_value='12345:D:blocked'), \
+             mock.patch.object(os, 'kill'), mock.patch.object(os, 'waitpid', side_effect=ChildProcessError), \
+             mock.patch.object(docs_confine.time, 'monotonic', side_effect=[0, 6]):
+            with self.assertRaisesRegex(RuntimeError, 'survived cleanup: 12345:D:blocked'):
+                docs_confine.reap()
+
+
+if __name__ == '__main__':
+    unittest.main()

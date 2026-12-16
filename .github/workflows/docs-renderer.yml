@@ -30,6 +30,11 @@ on:
       - scripts/test_docs_*
       - scripts/fake_gcs.py
       - docker/docs-sandbox.Dockerfile
+      - docker/docs-pipeline.Dockerfile
+      - scripts/docs-pipeline
+      - scripts/proof_docs_builder.py
+      - sandbox/**
+      - spec/fixtures/docs-builder/**
       - scripts/proof_docs_sandbox.py
       - scripts/proof_docs_http.py
       - scripts/proof_docs_reads.py
@@ -77,6 +82,11 @@ on:
       - scripts/test_docs_*
       - scripts/fake_gcs.py
       - docker/docs-sandbox.Dockerfile
+      - docker/docs-pipeline.Dockerfile
+      - scripts/docs-pipeline
+      - scripts/proof_docs_builder.py
+      - sandbox/**
+      - spec/fixtures/docs-builder/**
       - scripts/proof_docs_sandbox.py
       - scripts/proof_docs_http.py
       - scripts/proof_docs_reads.py
@@ -215,6 +225,26 @@ jobs:
         run: |
           # Side effect on this runner, not a check, so stoop does not wrap it.
           docker image rm "$SANDBOX_IMAGE_TAG" || true
+
+  docs-builder-proof:
+    name: Docs builder integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
+        with:
+          scope: docs-builder
+      - name: Check builder validation and cleanup
+        shell: stoop sh {0}
+        run: python3 -m unittest scripts/test_docs_confine.py scripts/test_docs_builder.py scripts/test_docs_build.py scripts/test_docs_kind.py scripts/test_docs_builder_compiler.py scripts/test_docs_apt_retry.py
+      - name: Exercise builder image and GitHub fetch
+        shell: bash
+        run: stoop run --allow-network -- python3 scripts/proof_docs_builder.py
 
   docs-std-store:
     name: Std store offline bake and HTTP proof
