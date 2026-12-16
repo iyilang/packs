@@ -1,7 +1,14 @@
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl gcc git libc6-dev make python3 && rm -rf /var/lib/apt/lists/*
+RUN set -eu; fix_missing=; packages='ca-certificates curl gcc git libc6-dev make python3'; \
+    for attempt in 1 2 3 4 5; do \
+      if apt-get -o Acquire::Retries=5 update && \
+         DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${fix_missing} $packages && \
+         (for package in $packages; do [ "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed ] || exit 1; done); then break; fi; \
+      if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+      fix_missing=--fix-missing; sleep 5; \
+    done; \
+    rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/iyi && \
     curl -fsSL --retry 3 -o /tmp/iyi.tar.gz https://github.com/iyilang/iyi/releases/download/v0.22.0/iyi-0.22.0-linux-x86_64.tar.gz && \
     echo 'a6e5710e276b2b63b93591e1a6c6012d6df2a091898fc34ff3fdb99bb13d2038  /tmp/iyi.tar.gz' | sha256sum -c - && \
@@ -40,8 +47,14 @@ RUN printf '%s\n' a6e5710e276b2b63b93591e1a6c6012d6df2a091898fc34ff3fdb99bb13d20
     cp -R spec/fixtures/docs-builder /opt/docs/fixtures/
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl gcc git libc6-dev postgresql-client python3 socat util-linux && \
+RUN set -eu; fix_missing=; packages='ca-certificates curl gcc git libc6-dev postgresql-client python3 socat util-linux'; \
+    for attempt in 1 2 3 4 5; do \
+      if apt-get -o Acquire::Retries=5 update && \
+         DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${fix_missing} $packages && \
+         (for package in $packages; do [ "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed ] || exit 1; done); then break; fi; \
+      if [ "$attempt" -eq 5 ]; then exit 1; fi; \
+      fix_missing=--fix-missing; sleep 5; \
+    done; \
     rm -rf /var/lib/apt/lists/* && \
     groupadd -g 10001 docsworker && useradd -u 10001 -g 10001 -M docsworker && \
     groupadd -g 20001 docscompile && useradd -u 20001 -g 20001 -M docscompile && \
