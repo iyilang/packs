@@ -48,6 +48,11 @@ class Store:
         value = self.objects.get(name)
         return (value, "1") if value is not None else None
 
+    def create(self, name, value):
+        if name in self.objects and self.objects[name] != value:
+            raise ValueError("immutable object mismatch")
+        self.objects[name] = value
+
 
 class BuilderIntegration(unittest.TestCase):
     @classmethod
@@ -196,6 +201,54 @@ class PostgresIntegration(unittest.TestCase):
         self.worker.budgets = (900, 900, 900)
         self.assertIsNone(self.worker.claim("one"))
         self.assertTrue(self.db.rows("SELECT capacity_until IS NOT NULL AS set FROM docs_settings")[0]["set"])
+
+    def test_discovery_tracks_selected_versions(self):
+        self.module()
+        first = [{"tag": TAG, "object": COMMIT}]
+        self.worker.discover(MODULE, first, "package")
+        self.worker.discover(MODULE, [{"tag": "v1.1.0", "object": "d" * 40}], "package")
+        rows = self.db.rows("SELECT tag,selected FROM docs_builds ORDER BY tag")
+        self.assertEqual(rows, [{"tag": TAG, "selected": False}, {"tag": "v1.1.0", "selected": True}])
+
+    def test_compile_failure_gets_retry_after_transport_failure(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        self.assertTrue(self.db.lease("one"))
+        build = self.worker.claim("one")
+        self.worker.fail_transport(build, 1)
+        self.db.query("UPDATE docs_builds SET next_attempt_at=now()-interval '1 second'")
+        build = self.worker.claim("one")
+        record = {"docs": {"status": "failed", "kind": "compile", "reason": "compile failed"}}
+        self.worker.complete_build(build, (record, None, b""), 1)
+        rows = self.db.rows("SELECT state,attempts,day_attempts,kind FROM docs_builds")
+        self.assertEqual(rows[0], {"state": "queued", "attempts": 1, "day_attempts": 2, "kind": "compile"})
+        self.db.query("UPDATE docs_builds SET next_attempt_at=now()-interval '1 second'")
+        build = self.worker.claim("one")
+        self.worker.complete_build(build, (record, None, b""), 1)
+        rows = self.db.rows("SELECT state,attempts,day_attempts,kind FROM docs_builds")
+        self.assertEqual(rows[0], {"state": "failed", "attempts": 2, "day_attempts": 3, "kind": "compile"})
+
+    def test_daily_attempt_cap(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        self.db.query("""
+            UPDATE docs_builds SET attempt_day=(now() AT TIME ZONE 'UTC')::date,
+              day_attempts=6, next_attempt_at=now()-interval '1 second'
+        """)
+        self.assertTrue(self.db.lease("one"))
+        self.assertIsNone(self.worker.claim("one"))
+        result = self.db.rows("SELECT next_attempt_at>now()+interval '1 minute' AS deferred FROM docs_builds")
+        self.assertTrue(result[0]["deferred"])
+
+    def test_linked_request(self):
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+        versions = [{"tag": TAG, "object": COMMIT}]
+        with patch("docs_worker.remote_versions", return_value=versions), \
+             patch("docs_worker.fetch_manifest", return_value="module github.com/example/pkg"):
+            self.worker.resolve_requests()
+        result = self.db.rows("SELECT state,build_id FROM docs_requests")
+        self.assertEqual(result[0]["state"], "linked")
+        self.assertIsNotNone(result[0]["build_id"])
 
     def test_request_outcomes(self):
         cases = [

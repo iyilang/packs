@@ -190,7 +190,7 @@ class Builder:
         values = {"Authorization": "Bearer " + token}
         values.update(headers or {})
         request = urllib.request.Request(self.url + path, data=data, method=method, headers=values)
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             raw = response.read(limit + 1)
             if len(raw) > limit:
                 raise ValueError("builder response exceeds limit")
@@ -225,6 +225,8 @@ class Builder:
             "Content-Type": "application/json",
             "X-Docs-Expect-Revision": self.revision,
         }, timeout=910, limit=MAX_ARCHIVE)
+        if headers.get_content_type() != "application/gzip":
+            raise ValueError("builder response is not a gzip archive")
         if headers.get("X-Docs-Pipeline") != self.pipeline or headers.get("X-Docs-Compiler") != self.compiler["version"]:
             raise ValueError("builder response headers disagree")
         try:
@@ -259,6 +261,7 @@ class Worker:
         self.pipeline = builder.pipeline
         self.last_tick = None
         self.fuse = {"ok": False, "generation": None, "lag_seconds": None, "error": "not checked"}
+        self.publication_counts = {"modules": None, "versions": None}
 
     def sync_catalog(self):
         rows = self.db.rows("""
@@ -300,30 +303,25 @@ class Worker:
             else:
                 kind = "package"
         self.db.query("""
+            BEGIN;
             UPDATE docs_modules SET kind=:'kind', discovery='complete', discovery_error='',
               tags_total=:'count'::integer, discovered_at=now() WHERE module=:'module';
-        """, module=module, count=len(versions), kind=kind)
-        if kind == "application":
-            return versions
-        rows = self.db.rows("SELECT source FROM docs_modules WHERE module=:'module'", module=module)
-        source = rows[0]["source"]
-        recorded = self.db.rows("""
-            SELECT id,tag FROM docs_builds WHERE module=:'module' AND compiler=:'compiler'
-              AND pipeline=:'pipeline' AND state='queued'
-        """, module=module, compiler=self.compiler, pipeline=self.pipeline)
-        present = {item["tag"] for item in versions}
-        for row in recorded:
-            if row["tag"] not in present:
-                self.db.query("UPDATE docs_builds SET kind='source_deleted' WHERE id=:'id'::bigint AND state='queued'",
-                              id=row["id"])
-        for i, version in enumerate(selected):
-            priority = 1 if source == "catalog" and i == 0 else (2 if source == "request" and i == 0 else 0)
-            self.db.query("""
-                INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority)
-                VALUES (:'module',:'tag',:'commit',:'compiler',:'pipeline',:'source',:'priority'::smallint)
-                ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO NOTHING;
-            """, module=module, tag=version["tag"], commit=version["object"], compiler=self.compiler,
-                          pipeline=self.pipeline, source=source, priority=priority)
+            UPDATE docs_builds SET selected=false
+              WHERE module=:'module' AND compiler=:'compiler' AND pipeline=:'pipeline';
+            INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority,selected)
+            SELECT :'module', v.tag, v.object, :'compiler', :'pipeline', m.source,
+              CASE WHEN v.ord=1 AND m.source='catalog' THEN 1
+                   WHEN v.ord=1 AND m.source='request' THEN 2 ELSE 0 END, true
+            FROM jsonb_to_recordset(:'versions'::jsonb) AS v(tag text,object text,ord integer)
+            JOIN docs_modules m ON m.module=:'module'
+            WHERE :'kind'='package'
+            ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO UPDATE SET selected=true,
+              priority=GREATEST(docs_builds.priority,EXCLUDED.priority);
+            COMMIT;
+        """, module=module, count=len(versions), kind=kind, compiler=self.compiler,
+                      pipeline=self.pipeline, versions=json.dumps([
+                          {"tag": item["tag"], "object": item["object"], "ord": i + 1}
+                          for i, item in enumerate(selected)]))
         return versions
 
     def refresh_due_modules(self, deadline=None):
@@ -441,9 +439,15 @@ class Worker:
                 self.defer_request(module, tag)
 
     def claim(self, holder):
+        self.db.query("""
+            UPDATE docs_builds SET next_attempt_at=date_trunc('day',now() AT TIME ZONE 'UTC')
+              AT TIME ZONE 'UTC'+interval '1 day'
+            WHERE state='queued' AND attempt_day=(now() AT TIME ZONE 'UTC')::date AND day_attempts>=6
+              AND next_attempt_at < date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'+interval '1 day'
+        """)
         candidates = self.db.rows("""
             SELECT b.id,b.owner,b.origin FROM docs_builds b JOIN docs_modules m USING(module)
-            WHERE b.state='queued' AND b.next_attempt_at<=now()
+            WHERE b.state='queued' AND b.next_attempt_at<=now() AND b.selected
               AND b.compiler=:'compiler' AND b.pipeline=:'pipeline'
               AND NOT m.hidden AND m.kind='package'
             ORDER BY b.priority DESC,b.enqueued_at,b.id LIMIT 1
@@ -464,6 +468,8 @@ class Worker:
               UPDATE docs_builds b SET state='building',started_at=now(),
                 attempts=CASE WHEN b.attempt_day=(now() AT TIME ZONE 'UTC')::date
                     THEN b.attempts+1 ELSE 1 END,
+                day_attempts=CASE WHEN b.attempt_day=(now() AT TIME ZONE 'UTC')::date
+                    THEN b.day_attempts+1 ELSE 1 END,
                 attempt_day=(now() AT TIME ZONE 'UTC')::date
               WHERE b.id=:'id'::bigint AND b.state='queued' AND EXISTS(SELECT 1 FROM owned)
                 AND (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='total')+900<=:'total'::integer
@@ -489,11 +495,11 @@ class Worker:
             return None
         return json.loads(raw)
 
-    def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay=""):
+    def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay="", attempts=1):
         # Finish and settle in one statement so a restart cannot settle twice.
         self.db.query("""
             WITH finished AS (
-              UPDATE docs_builds SET state=:'state',kind=:'kind',reason=:'reason',
+              UPDATE docs_builds SET state=:'state',kind=:'kind',reason=:'reason',attempts=:'attempts'::integer,
                 record=NULLIF(:'record',''),export_sha256=NULLIF(:'digest',''),
                 export_bytes=NULLIF(:'size','')::bigint,builder_seconds=:'seconds'::integer,
                 finished_at=CASE WHEN :'record'='' THEN NULL ELSE now() END,
@@ -511,7 +517,7 @@ class Worker:
               RETURNING d.bucket
             ) SELECT count(*) FROM settled
         """, id=build["id"], state=state, kind=kind, reason=reason[:1024], record=record,
-                      digest=digest, size=size, seconds=seconds, delay=delay)
+                      digest=digest, size=size, seconds=seconds, delay=delay, attempts=attempts)
 
     def complete_build(self, build, result, seconds):
         record, export, _ = result
@@ -519,43 +525,53 @@ class Worker:
         if export is not None:
             self.store.create(docs["exports"], export)
         status, kind = docs["status"], docs.get("kind", "")
-        if status == "failed" and kind == "fetch" and build["kind"] == "source_deleted" and build["attempts"] >= 3:
-            docs["reason"] = "source no longer available"
-            docs["retryable"] = False
+        attempts = build["attempts"] if build["kind"] == kind else 1
         delay = ""
         if status == "failed":
-            if kind in ("compile", "rejected") and build["attempts"] < 2:
+            if kind in ("compile", "rejected") and attempts < 2:
                 delay = "1h"
-            elif kind in ("fetch", "budget") and not (
-                    kind == "fetch" and build["kind"] == "source_deleted" and build["attempts"] >= 3):
-                delay = "1h" if build["attempts"] < 3 else "tomorrow"
+            elif kind in ("fetch", "budget") and attempts < 3:
+                delay = "1h"
+        if delay and build["day_attempts"] >= 6:
+            delay = "tomorrow"
         state = "queued" if delay else status
         self._finish(build, seconds, state, kind, docs.get("reason", ""),
                      json.dumps(record, separators=(",", ":"), ensure_ascii=False),
                      hashlib.sha256(export).hexdigest() if export is not None else "",
-                     len(export) if export is not None else "", delay)
+                     len(export) if export is not None else "", delay, attempts)
 
     def fail_transport(self, build, seconds):
-        delay = "60s" if build["attempts"] <= 1 else ("10m" if build["attempts"] == 2 else "1h")
-        self._finish(build, seconds, "queued", "", "builder transport failed", delay=delay)
+        attempts = build["attempts"] if build["kind"] == "transport" else 1
+        delay = "60s" if attempts <= 1 else ("10m" if attempts == 2 else "1h")
+        if build["day_attempts"] >= 6:
+            delay = "tomorrow"
+        self._finish(build, seconds, "queued", "transport", "builder transport failed",
+                     delay=delay, attempts=attempts)
 
     def publication(self, pin=None):
         from docs_remote_publish import publish
         std_dir = Path("/opt/docs/std")
         target = Path("/opt/docs/compiler-target").read_text().strip()
-        modules = self.db.rows("""
-            SELECT * FROM docs_modules WHERE NOT hidden AND kind='package'
-              AND discovery='complete' ORDER BY module
+        all_modules = self.db.rows("""
+            SELECT * FROM docs_modules WHERE NOT hidden AND kind='package' ORDER BY module
         """)
+        modules = [module for module in all_modules if module["discovery"] == "complete"]
+        desired = self.db.rows("""
+            SELECT module,tag,commit_sha,record FROM docs_builds
+            WHERE compiler=:'compiler' AND pipeline=:'pipeline' AND selected
+        """, compiler=self.compiler, pipeline=self.pipeline)
+        desired_tags = {(build["module"], build["tag"]) for build in desired}
         builds = self.db.rows("""
             SELECT DISTINCT ON (module,tag) module,tag,commit_sha,record,export_sha256
             FROM docs_builds WHERE compiler=:'compiler' AND pipeline=:'pipeline' AND record IS NOT NULL
             ORDER BY module,tag,finished_at DESC NULLS LAST,id DESC
         """, compiler=self.compiler, pipeline=self.pipeline)
+        builds = [build for build in builds if (build["module"], build["tag"]) in desired_tags]
         by_module = {}
         for build in builds:
             by_module.setdefault(build["module"], []).append(build)
         previous = set()
+        old_identity = False
         current = self.store.get("current")
         if current:
             pointer = current[0].decode("ascii").strip().split(" ")
@@ -565,18 +581,22 @@ class Worker:
             if not source or hashlib.sha256(source[0]).hexdigest() != pointer[1]:
                 raise ValueError("current index unavailable or corrupt")
             index = _json(source[0])
+            old_identity = index.get("compiler", {}).get("version") != self.compiler
             for package in index.get("modules", []):
                 for version in package.get("versions", []):
                     previous.add((package["module"], version["tag"]))
-        eligible = {row["module"] for row in modules}
+                    if version.get("build", {}).get("image") != self.pipeline:
+                        old_identity = True
+        eligible = {row["module"] for row in all_modules}
         previous = {item for item in previous if item[0] in eligible}
-        available = {(build["module"], build["tag"]) for build in builds}
+        incomplete = any(module["discovery"] != "complete" for module in all_modules)
+        incomplete = incomplete or any(build["record"] is None for build in desired)
         hold = self.db.rows("""
             SELECT identity_changed_at IS NOT NULL AND
                    identity_changed_at > now()-interval '24 hours' AS active
             FROM docs_settings
         """)[0]["active"]
-        if previous and not pin and (previous - available or hold):
+        if previous and old_identity and not pin and (incomplete or hold):
             return {"published": False, "held": True}
         with tempfile.TemporaryDirectory(prefix="docs-publication-") as temp:
             root = Path(temp)
@@ -631,6 +651,9 @@ class Worker:
                                     text=True, timeout=20, env=env, check=True)
             index = _json(result.stdout.splitlines()[0])
             self.fuse.update(ok=True, generation=index["generation"], error="")
+            modules = index["modules"]
+            self.publication_counts = {"modules": len(modules),
+                                       "versions": sum(len(module["versions"]) for module in modules)}
         except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
             self.fuse.update(ok=False, error="cannot read current store")
 
@@ -650,7 +673,8 @@ class Worker:
         self.check_fuse()
         return {"lease": {"holder": settings["lease_holder"], "until": settings["lease_until"]},
                 "last_tick": self.last_tick,
-                "last_publication": {"generation": settings["generation"], "at": settings["published_at"]},
+                "last_publication": {"generation": settings["generation"], "at": settings["published_at"],
+                                     **self.publication_counts},
                 "fuse": self.fuse, "queue": queues,
                 "budget": {"day": time.strftime("%Y-%m-%d", time.gmtime()),
                            "total": next((b["seconds"] for b in budget if b["bucket"] == "total"), 0),
@@ -681,6 +705,15 @@ class Worker:
         thread = threading.Thread(target=renew, daemon=True)
         thread.start()
         try:
+            pin = os.environ.get("DOCS_PIN_GENERATION", "")
+            if pin:
+                from docs_remote_publish import publish
+                result = publish(os.environ["DOCS_BUCKET"], None, None, None, None, None, None,
+                                 gcs=self.store, pin_generation=pin)
+                if result.get("published"):
+                    self.db.query("UPDATE docs_settings SET generation=:'generation',published_at=now()",
+                                  generation=result["generation"])
+                return result
             self.builder.admit()
             identity = self.db.rows("""
                 SELECT compiler<>:'compiler' OR pipeline<>:'pipeline' AS changed FROM docs_settings
@@ -688,21 +721,8 @@ class Worker:
             if identity:
                 self.db.query("""
                     UPDATE docs_settings SET identity_changed_at=now(),compiler=:'compiler',pipeline=:'pipeline';
-                    UPDATE docs_modules SET discovered_at=NULL WHERE kind='package';
-                    INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority)
-                    SELECT previous.module,previous.tag,previous.commit_sha,:'compiler',:'pipeline',
-                      m.source,CASE WHEN m.source='catalog' THEN 1 ELSE 2 END
-                    FROM (
-                      SELECT DISTINCT ON (module,tag) module,tag,commit_sha
-                      FROM docs_builds WHERE record IS NOT NULL AND finished_at IS NOT NULL
-                      ORDER BY module,tag,finished_at DESC,id DESC
-                    ) previous JOIN docs_modules m ON m.module=previous.module
-                    WHERE m.kind='package' AND NOT m.hidden
-                    ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO NOTHING;
+                    UPDATE docs_modules SET discovered_at=NULL,discovery='pending' WHERE kind='package';
                 """, compiler=self.compiler, pipeline=self.pipeline)
-            pin = os.environ.get("DOCS_PIN_GENERATION", "")
-            if pin:
-                return self.publication(pin=pin)
             due = self.db.rows("""
                 SELECT catalog_synced_at IS NULL OR catalog_synced_at < now()-interval '1 hour'
                   OR catalog_synced_at < (SELECT refreshed_at FROM catalog_state WHERE id) AS due
