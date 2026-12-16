@@ -77,7 +77,16 @@ def fetch_state(database : Database, target : DocsTarget) : DocsRequestState
   result = database.query_one?(STATUS, target.module_name, target.tag, as: StatusRow)
   return unavailable if result.is_a?(DBError)
   if result.nil?
-    inserted = database.query_one?(ENQUEUE, target.module_name, target.tag, as: Int64)
+    # Shared by every docs server instance. The transaction lock serializes
+    # the cap reads with insertion, including across Cloud Run instances.
+    inserted = database.transaction do |tx|
+      locked = tx.connection.exec("SELECT pg_advisory_xact_lock(728300218, 2)")
+      if locked.is_a?(DBError)
+        locked
+      else
+        tx.connection.query_one?(ENQUEUE, target.module_name, target.tag, as: Int64)
+      end
+    end
     return unavailable if inserted.is_a?(DBError)
     result = database.query_one?(STATUS, target.module_name, target.tag, as: StatusRow)
     return unavailable if result.is_a?(DBError)

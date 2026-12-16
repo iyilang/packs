@@ -3,6 +3,8 @@ module docs_requests_test
 import std/json::{JSON}
 import std/env::{ENV}
 import std/file::{File}
+import db
+import pg
 import src/docs_renderer::{DocsRenderer, DocsTarget, DocsRequestState, parse_docs_target}
 import src/docs_requests::{render_state, DocsRequestClient}
 
@@ -84,5 +86,36 @@ if url = ENV["DOCS_REQUEST_TEST_URL"]?
   assert application.status == 404 && application.title == "Application"
   capped = client.request_state(DocsTarget.new("github.com/capped/new", "", ""))
   assert capped.status == 429 && capped.refresh == 60
+
+  # Only a disposable database may be used for this write test.
+  if admin_url = ENV["DOCS_REQUEST_TEST_ADMIN_URL"]?
+    admin = Db.open(admin_url).or_panic
+    admin.exec("DELETE FROM docs_requests WHERE owner = 'racefixture'").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/racefixture/p' || n, now() - interval '2 minutes' FROM generate_series(1,19) n").or_panic
+    ready = Channel(Nil).new
+    start = Channel(Nil).new
+    results = Channel(Int32).new
+    group do |g|
+      g.spawn(unit: :new) do
+        ready.send(nil)
+        start.receive
+        results.send(client.request_state(DocsTarget.new("github.com/racefixture/first", "", "")).status)
+      end
+      g.spawn(unit: :new) do
+        ready.send(nil)
+        start.receive
+        results.send(client.request_state(DocsTarget.new("github.com/racefixture/second", "", "")).status)
+      end
+      ready.receive
+      ready.receive
+      start.send(nil)
+      start.send(nil)
+      statuses = [results.receive.or_panic, results.receive.or_panic].sorted
+      assert statuses == [202, 429]
+    end
+    rows = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='racefixture' AND state IN ('queued','checking')", as: Int64).or_panic
+    assert rows == 20_i64
+    admin.close
+  end
 end
 puts "docs requests: target parsing, state pages, and unavailable database passed"
