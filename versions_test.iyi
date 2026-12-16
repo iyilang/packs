@@ -12,13 +12,21 @@ import db/db/errors::{DBError}
 import db/db/core::{Database}
 import miyrate
 import src/catalog::{Package}
-import src/catalog_import::{Importer, ImportError, RefreshPolicy, VersionRecord, write_modules, replace_modules, env_url}
+import src/catalog_import::{Importer, ImportError, RefreshPolicy, VersionRecord, write_modules, replace_modules, env_url, manifest_kind}
 import src/refresh::{refresh_policy, run_refresh}
 import src/test_database::{test_database, test_url}
 import src/site::{site_routes}
 import web/iyi_web/router::{RouteHandler}
 import web/iyi_web/harness::*
 import src/versions::{Version, Requirement, Manifest, versions_of, find_by_module}
+
+assert manifest_kind("module github.com/o/p\n") == "package"
+assert manifest_kind("module github.com/o/p\nkind application\nrequire github.com/o/q v1.0.0\n") == "application"
+assert manifest_kind("module github.com/o/p\nkind package\n") == "package"
+assert manifest_kind("module github.com/o/p\nkind other\n").nil?
+assert manifest_kind("module github.com/o/p\nkind application\nkind package\n").nil?
+assert manifest_kind("module github.com/o/p\nrequire github.com/o/q v1.0.0\nkind application\n").nil?
+assert manifest_kind("kind application\nmodule github.com/o/p\n").nil?
 
 mig_db = test_database("versions_mig")
 
@@ -227,7 +235,9 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
     return text_resp(404, "Not Found")
   when "/raw/owner/alpha/v0.1.0/iyi.mod"
     return text_resp(500, "Server Error")
-  when "/raw/owner/ccharts/master/iyi.mod", "/raw/owner/ccharts/v3.1.0/iyi.mod", "/raw/owner/ccharts/v3.0.0/iyi.mod"
+  when "/raw/owner/ccharts/v3.1.0/iyi.mod"
+    return text_resp(200, "module github.com/owner/ccharts/v3\nkind application\n")
+  when "/raw/owner/ccharts/master/iyi.mod", "/raw/owner/ccharts/v3.0.0/iyi.mod"
     return text_resp(200, "module github.com/owner/ccharts/v3\n")
   when "/raw/owner/itui/main/iyi.mod"
     return text_resp(200, "module github.com/owner/itui\n")
@@ -417,6 +427,7 @@ group do |g|
 
     ccharts_pkg = find_by_module(db_a, "github.com/owner/ccharts/v3").or_panic || raise "ccharts missing"
     assert ccharts_pkg.default_branch == "master" && ccharts_pkg.version == "v3.1.0"
+    assert ccharts_pkg.kind == "application"
     assert versions_of(db_a, ccharts_pkg.slug).or_panic.map(&.tag) == ["v3.1.0", "v3.0.0"]
 
     itui_pkg = find_by_module(db_a, "github.com/owner/itui").or_panic || raise "itui missing"
@@ -425,6 +436,7 @@ group do |g|
 
     notag_pkg = find_by_module(db_a, "github.com/owner/notag").or_panic || raise "notag missing"
     assert notag_pkg.default_branch == "trunk" && notag_pkg.version == "" && notag_pkg.released == ""
+    assert notag_pkg.kind == "package"
     assert versions_of(db_a, notag_pkg.slug).or_panic.empty?
 
     # Scenario B: Subsequent run fails on owner/alpha (500) -> keeps version rows and default_branch.

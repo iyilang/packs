@@ -231,6 +231,24 @@ assert !llms.body.includes?("## Standard library")
 assert !llms.body.includes?("/packages/http") && !llms.body.includes?("/packages/gone")
 assert occurrences(llms.body, "](#{SITE}/github.com/") == TOTAL
 
+# Applications remain addressable but never appear in the package catalog.
+db.exec("UPDATE packages SET kind = 'application', manifest_module = 'github.com/owner/beta' WHERE slug = 'beta'").or_panic
+applications = get(app, "/applications")[1]
+assert applications.includes?("Beta") && applications.includes?("https://github.com/owner/beta")
+assert !applications.includes?("iyi get") && !applications.includes?("used by")
+assert !get(app, "/")[1].includes?("github.com/owner/beta")
+assert !get(app, "/search", "q=Beta")[1].includes?("github.com/owner/beta")
+assert !get(app, "/packages.json")[1].includes?("github.com/owner/beta")
+application = dispatch(app, "GET", "/github.com/owner/beta").response
+assert application.status_code == 200
+assert application.body.includes?("This is an application, not a package.")
+assert !application.body.includes?("iyi get") && !application.body.includes?("Read the API docs")
+application_json = JSON.parse(get(app, "/github.com/owner/beta/-/module.json")[1])
+assert application_json["kind"].as_s == "application"
+assert application_json["install"].raw.nil?
+assert application_json["docs"]["state"].as_s == "none"
+assert application_json["docs"]["reason"].as_s == "application"
+
 # A catalog that cannot be read is a 503 page, not a crash.
 db.close
 status, down = get(app, "/")

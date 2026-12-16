@@ -50,6 +50,7 @@ pub struct Package
   # "manifest" means fetched from iyi.mod, not that the command was tested.
   getter module_status : String
   getter default_branch : String
+  getter kind : String
   derive db_serializable
   derive serializable
 
@@ -66,7 +67,7 @@ pub struct Listing
 end
 
 pub COLUMNS = "slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
-          "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, module_status, default_branch"
+          "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, module_status, default_branch, kind"
 
 # The catalog contains community modules only.
 DEFAULT_ORDER = "lower(name), slug"
@@ -87,14 +88,14 @@ end
 pub def categories(db : Database) : Array(Category) | DBError
   db.query_all("SELECT slug, name, description, icon, count FROM (" +
                "SELECT t.topic AS slug, t.topic AS name, 'GitHub topic: ' || t.topic || '.' AS description, '' AS icon, count(*) AS count " +
-               "FROM package_topics t JOIN listed l ON l.slug = t.slug GROUP BY t.topic " +
+               "FROM package_topics t JOIN listed l ON l.slug = t.slug WHERE l.kind = 'package' GROUP BY t.topic " +
                "UNION ALL SELECT '~uncategorized', 'Uncategorized', 'No specific GitHub topics.', '', count(*) FROM listed " +
-               "WHERE category = '~uncategorized' HAVING count(*) > 0) categories " +
+               "WHERE kind = 'package' AND category = '~uncategorized' HAVING count(*) > 0) categories " +
                "ORDER BY (slug = '~uncategorized'), name", as: Category)
 end
 
 pub def package_count(db : Database) : Int64 | DBError
-  db.query_one("SELECT count(*) FROM listed", as: Int64)
+  db.query_one("SELECT count(*) FROM listed WHERE kind = 'package'", as: Int64)
 end
 
 # The listed packages in *category* (every one when empty) whose name, slug,
@@ -102,14 +103,14 @@ end
 pub def packages(db : Database, query : String = "", category : String = "", sort : String = "packages") : Array(Package) | DBError
   needle = query.strip.downcase
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-               "WHERE ($1 = '' OR ($1 = '~uncategorized' AND category = $1) " +
+               "WHERE kind = 'package' AND ($1 = '' OR ($1 = '~uncategorized' AND category = $1) " +
                "OR slug IN (SELECT slug FROM package_topics WHERE topic = $1)) " +
                "AND ($2 = '' OR strpos(lower(name || ' ' || slug || ' ' || description || ' ' || topics), $2) > 0) " +
                "ORDER BY " + order_by(sort), category, needle, as: Package)
 end
 
 pub def licenses(db : Database) : Array(String) | DBError
-  db.query_all("SELECT DISTINCT license FROM listed WHERE license <> '' ORDER BY license", as: String)
+  db.query_all("SELECT DISTINCT license FROM listed WHERE kind = 'package' AND license <> '' ORDER BY license", as: String)
 end
 
 pub def search_packages(db : Database, query : String, topic : String, license : String, min_stars : Int32, sort : String) : Array(Package) | DBError
@@ -120,11 +121,19 @@ pub def search_packages(db : Database, query : String, topic : String, license :
           else "dependents IS NULL, dependents DESC, stars IS NULL, stars DESC, " + DEFAULT_ORDER
           end
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-    "WHERE ($1 = '' OR strpos(lower(name || ' ' || module || ' ' || COALESCE(repo, '') || ' ' || description || ' ' || topics), $1) > 0) " +
+    "WHERE kind = 'package' AND ($1 = '' OR strpos(lower(name || ' ' || module || ' ' || COALESCE(repo, '') || ' ' || description || ' ' || topics), $1) > 0) " +
     "AND ($2 = '' OR ($2 = '~uncategorized' AND category = $2) OR slug IN (SELECT slug FROM package_topics WHERE topic = $2)) " +
     "AND ($3 = '' OR ($3 = '~none' AND license = '') OR license = $3) " +
     "AND COALESCE(stars, 0) >= $4 ORDER BY " + order,
     query.strip.downcase, topic, license, min_stars, as: Package)
+end
+
+pub def applications(db : Database) : Array(Package) | DBError
+  db.query_all("SELECT " + COLUMNS + " FROM listed WHERE kind = 'application' ORDER BY " + DEFAULT_ORDER, as: Package)
+end
+
+pub def all_modules(db : Database) : Array(Package) | DBError
+  db.query_all("SELECT " + COLUMNS + " FROM listed ORDER BY " + DEFAULT_ORDER, as: Package)
 end
 
 pub def find_package(db : Database, slug : String) : Package | Nil | DBError
@@ -141,7 +150,7 @@ end
 pub def used_by(db : Database, path : String) : Array(Package) | DBError
   return [] of Package if path.empty?
   db.query_all("SELECT " + COLUMNS + " FROM listed " +
-               "WHERE strpos(' ' || lower(requires) || ' ', ' ' || lower($1) || ' ') > 0 " +
+               "WHERE kind = 'package' AND strpos(' ' || lower(requires) || ' ', ' ' || lower($1) || ' ') > 0 " +
                "AND EXISTS (SELECT 1 FROM listed known WHERE known.module_status = 'manifest' AND lower(known.module) = lower($1)) " +
                "ORDER BY lower(name), slug", path, as: Package)
 end
