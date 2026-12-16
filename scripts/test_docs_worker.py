@@ -27,13 +27,20 @@ PIPELINE = "b" * 64
 COMPILER = "0.22.0"
 
 
+def result_record(export):
+    return {"tag": TAG, "commit": COMMIT, "date": "2026-12-01T00:00:00Z",
+            "mod": {"module": MODULE, "require": []},
+            "install": {"alias": "pkg", "get": {"command": "iyi get", "ok": True}},
+            "imports": [], "build": {"compiler": COMPILER, "image": PIPELINE},
+            "docs": {"status": "built", "exports": "exports/sha256/" + hashlib.sha256(export).hexdigest() + ".json",
+                     "bytes": len(export)}}
+
+
 def response(record=None, export=None, extra=None):
     if export is None:
-        export = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{}]}).encode()
+        export = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{"module": "pkg"}]}).encode()
     if record is None:
-        record = {"tag": TAG, "commit": COMMIT, "mod": {"module": MODULE},
-                  "build": {"compiler": COMPILER, "image": PIPELINE},
-                  "docs": {"status": "built", "exports": "exports/sha256/" + hashlib.sha256(export).hexdigest() + ".json", "bytes": len(export)}}
+        record = result_record(export)
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz") as tar:
         for name, data in (("record.json", json.dumps(record).encode()), ("exports.json", export), ("build.log", b"")):
@@ -160,11 +167,8 @@ class BuilderIntegration(unittest.TestCase):
         headers["X-Docs-Pipeline"] = PIPELINE
         headers["X-Docs-Compiler"] = COMPILER
         headers["X-Docs-Builder-Seconds"] = "1"
-        raw = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{}]}).encode()
-        base = {"tag": TAG, "commit": COMMIT, "mod": {"module": MODULE},
-                "build": {"compiler": COMPILER, "image": PIPELINE},
-                "docs": {"status": "built", "exports": "exports/sha256/" + hashlib.sha256(raw).hexdigest() + ".json",
-                         "bytes": len(raw)}}
+        raw = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{"module": "pkg"}]}).encode()
+        base = result_record(raw)
         bad = [b"x" * (24 * 1024 * 1024 + 1), response(extra="other")]
         for section, key, value in ((None, "tag", "v1.1.0"), (None, "commit", "d" * 40),
                                     ("build", "compiler", "other"), ("docs", "exports", "wrong"),
@@ -258,6 +262,23 @@ class ResultValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(output.getvalue())
 
+    def test_structurally_invalid_result_rejected_before_upload(self):
+        export = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{"module": "pkg"}]}).encode()
+        for field in ("date", "mod", "install", "imports"):
+            record = result_record(export)
+            del record[field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(response(record, export))
+        malformed_export = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{}]}).encode()
+        with self.assertRaises(ValueError):
+            self.check(response(result_record(malformed_export), malformed_export))
+        for entry in ({"kind": "root", "module": "pkg", "line": "import pkg"},
+                      {"kind": "root", "module": "", "line": "import pkg", "ok": True}):
+            record = result_record(export)
+            record["imports"] = [entry]
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                self.check(response(record, export))
+
     def test_wrong_record_compiler(self):
         with self.assertRaises(ValueError):
             validate_result(response(), MODULE, TAG, COMMIT, "9.9.9", PIPELINE)
@@ -275,10 +296,8 @@ class ResultValidation(unittest.TestCase):
                 self.check(response(export=json.dumps(doc).encode()))
 
     def test_record_disagreement(self):
-        raw = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{}]}).encode()
-        base = {"tag": TAG, "commit": COMMIT, "mod": {"module": MODULE},
-                "build": {"compiler": COMPILER, "image": PIPELINE},
-                "docs": {"status": "built", "exports": "exports/sha256/" + hashlib.sha256(raw).hexdigest() + ".json", "bytes": len(raw)}}
+        raw = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{"module": "pkg"}]}).encode()
+        base = result_record(raw)
         for field, value in (("status", "unknown"), ("exports", "bad"), ("bytes", 1)):
             record = json.loads(json.dumps(base))
             record["docs"][field] = value
@@ -531,6 +550,17 @@ class PostgresIntegration(unittest.TestCase):
         rows = self.db.rows("SELECT state,attempts,day_attempts,kind FROM docs_builds")
         self.assertEqual(rows[0], {"state": "failed", "attempts": 2, "day_attempts": 3, "kind": "compile"})
 
+    def test_selected_commit_wins_over_later_finished_old_commit(self):
+        self.module()
+        self.db.query("""
+            INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority,selected,record,finished_at)
+            VALUES (:'module',:'tag',:'commit',:'compiler',:'pipeline','request',1,true,'{}',now()-interval '1 hour'),
+                   (:'module',:'tag',:'old',:'compiler',:'pipeline','request',1,false,'{}',now())
+        """, module=MODULE, tag=TAG, commit=COMMIT, old="d"*40, compiler=COMPILER, pipeline=PIPELINE)
+        self.assertEqual(self.worker.selected_results()[0]["commit_sha"], COMMIT)
+        self.db.query("UPDATE docs_builds SET record=NULL WHERE selected")
+        self.assertEqual(self.worker.selected_results()[0]["commit_sha"], "d"*40)
+
     def test_daily_attempt_cap(self):
         self.module()
         self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
@@ -581,6 +611,39 @@ class PostgresIntegration(unittest.TestCase):
                 self.assertEqual((row["state"], row["attempts"], row["deferred"]), ("queued", 1, True))
             else:
                 self.assertEqual(row["state"], "invalid")
+
+    def test_malformed_manifest_is_terminal_and_does_not_hold_a_slot(self):
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+        versions = [{"tag": TAG, "object": COMMIT}]
+        with patch("docs_worker.remote_versions", return_value=versions), \
+             patch("docs_worker.fetch_manifest", side_effect=ValueError("invalid UTF-8")):
+            self.worker.resolve_requests()
+        row = self.db.rows("SELECT state,reason_kind,next_attempt_at FROM docs_requests")[0]
+        self.assertEqual(row, {"state": "invalid", "reason_kind": "not_module", "next_attempt_at": None})
+
+    def test_transient_retries_expire_and_recheck_resets_attempts(self):
+        self.db.query("INSERT INTO docs_requests(module,tag,attempts) VALUES (:'module','',3)", module=MODULE)
+        with patch("docs_worker.remote_versions", side_effect=RuntimeError("unavailable")):
+            self.worker.resolve_requests()
+            row = self.db.rows("SELECT state,reason_kind,attempts,next_attempt_at FROM docs_requests")[0]
+            self.assertEqual(row, {"state": "invalid", "reason_kind": "upstream_error",
+                                   "attempts": 4, "next_attempt_at": None})
+            self.db.query("""
+                UPDATE docs_requests SET updated_at=now()-interval '2 days',requested_at=now()
+            """)
+            self.worker.resolve_requests()
+        row = self.db.rows("SELECT state,attempts,next_attempt_at IS NOT NULL AS retrying FROM docs_requests")[0]
+        self.assertEqual(row, {"state": "queued", "attempts": 1, "retrying": True})
+
+    def test_old_transient_request_expires_without_more_retries(self):
+        self.db.query("""
+            INSERT INTO docs_requests(module,tag,requested_at)
+            VALUES (:'module','',now()-interval '25 hours')
+        """, module=MODULE)
+        with patch("docs_worker.remote_versions", side_effect=RuntimeError("unavailable")):
+            self.worker.resolve_requests()
+        self.assertEqual(self.db.rows("SELECT state,reason_kind FROM docs_requests")[0],
+                         {"state": "invalid", "reason_kind": "upstream_error"})
 
     def test_outside_newest_eight(self):
         versions = [{"tag": f"v1.0.{i}", "object": COMMIT} for i in range(9, 0, -1)]

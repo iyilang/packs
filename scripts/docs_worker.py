@@ -40,6 +40,41 @@ def _object(pairs):
     return obj
 
 
+def validate_record_structure(record, module):
+    """Mirror DocsStore's release-shape checks before storing builder output."""
+    mod = record.get("mod")
+    if "mod" not in record:
+        raise ValueError("missing module metadata")
+    if mod is not None and (not isinstance(mod, dict) or mod.get("module") != module
+                            or not isinstance(mod.get("require"), list)):
+        raise ValueError("invalid module metadata")
+    install = record.get("install")
+    get = install.get("get") if isinstance(install, dict) else None
+    if (not isinstance(install, dict) or not isinstance(install.get("alias"), str)
+            or not isinstance(get, dict) or not isinstance(get.get("command"), str)
+            or not get["command"] or type(get.get("ok")) is not bool
+            or ("out" in get and not isinstance(get["out"], str))):
+        raise ValueError("invalid install result")
+    imports = record.get("imports")
+    if not isinstance(imports, list) or len(imports) > 64:
+        raise ValueError("invalid imports")
+    for entry in imports:
+        if (not isinstance(entry, dict) or any(not isinstance(entry.get(k), str) or not entry[k]
+                                               for k in ("kind", "module", "line"))
+                or type(entry.get("ok")) is not bool
+                or ("error" in entry and not isinstance(entry["error"], str))):
+            raise ValueError("invalid import entry")
+    docs = record.get("docs")
+    if not isinstance(docs, dict) or docs.get("status") not in ("built", "empty", "failed"):
+        raise ValueError("invalid documentation state")
+    date = record.get("date")
+    if "date" not in record or (date is None and docs["status"] == "built") or (
+            date is not None and (not isinstance(date, str) or not date)):
+        raise ValueError("invalid version date")
+    if docs["status"] != "built" and "exports" in docs:
+        raise ValueError("non-built result references export")
+
+
 def _json(raw):
     return json.loads(raw, object_pairs_hook=_object,
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite number")))
@@ -90,6 +125,7 @@ def validate_result(body, module, tag, commit, compiler, pipeline):
     if not isinstance(docs, dict) or docs.get("status") not in ("built", "empty", "failed"):
         raise ValueError("unknown builder result status")
     status = docs["status"]
+    validate_record_structure(record, module)
     if ("exports.json" in members) != (status == "built"):
         raise ValueError("export presence disagrees with status")
     export = members.get("exports.json")
@@ -102,8 +138,10 @@ def validate_result(body, module, tag, commit, compiler, pipeline):
         document = _json(export)
         if not isinstance(document, dict) or document.get("package") != module or document.get("compiler") != compiler:
             raise ValueError("export package or compiler mismatch")
-        if not isinstance(document.get("modules"), list) or not document["modules"]:
-            raise ValueError("export has no modules")
+        if (not isinstance(document.get("modules"), list) or not document["modules"]
+                or any(not isinstance(entry, dict) or not isinstance(entry.get("module"), str)
+                       or not entry["module"] for entry in document["modules"])):
+            raise ValueError("invalid export modules")
     if status in ("empty", "failed"):
         if docs.get("kind") not in ("fetch", "budget", "compile", "rejected"):
             raise ValueError("unknown failure kind")
@@ -415,10 +453,13 @@ class Worker:
     def defer_request(self, module, tag):
         self.activity = True
         self.db.query("""
-            UPDATE docs_requests SET state='queued', reason_kind='upstream_error',
-              attempts=attempts+1, updated_at=now(),
-              next_attempt_at=now()+CASE WHEN attempts=0 THEN interval '10 minutes'
-                WHEN attempts=1 THEN interval '1 hour' ELSE interval '6 hours' END
+            UPDATE docs_requests SET
+              state=CASE WHEN attempts+1>=4 OR requested_at<now()-interval '24 hours'
+                THEN 'invalid' ELSE 'queued' END,
+              reason_kind='upstream_error', attempts=attempts+1, updated_at=now(),
+              next_attempt_at=CASE WHEN attempts+1>=4 OR requested_at<now()-interval '24 hours'
+                THEN NULL ELSE now()+CASE WHEN attempts=0 THEN interval '10 minutes'
+                  WHEN attempts=1 THEN interval '1 hour' ELSE interval '6 hours' END END
             WHERE module=:'module' AND tag=:'tag'
         """, module=module, tag=tag)
 
@@ -445,7 +486,8 @@ class Worker:
             module, tag = row["module"], row["tag"]
             self.require_lease()
             self.db.query("""
-                UPDATE docs_requests SET state='checking',updated_at=now()
+                UPDATE docs_requests SET state='checking',updated_at=now(),
+                  attempts=CASE WHEN state='invalid' THEN 0 ELSE attempts END,next_attempt_at=NULL
                 WHERE module=:'module' AND tag=:'tag'
             """, module=module, tag=tag)
             try:
@@ -537,7 +579,9 @@ class Worker:
                 """, module=module, tag=tag, id=builds[0]["id"])
             except FileNotFoundError:
                 self.invalidate_request(module, tag, "not_found")
-            except (OSError, RuntimeError, ValueError):
+            except ValueError:
+                self.invalidate_request(module, tag, "not_module", "invalid module manifest")
+            except (OSError, RuntimeError):
                 self.defer_request(module, tag)
 
     def claim(self, holder):
@@ -680,6 +724,21 @@ class Worker:
                                   pin_generation=pin)
         return run_publisher(payload, timeout=timeout)
 
+    def selected_results(self):
+        return self.db.rows("""
+            SELECT wanted.module,wanted.tag,chosen.commit_sha,chosen.record,chosen.export_sha256
+            FROM docs_builds wanted
+            JOIN LATERAL (
+              SELECT b.commit_sha,b.record,b.export_sha256
+              FROM docs_builds b
+              WHERE b.module=wanted.module AND b.tag=wanted.tag
+                AND b.compiler=wanted.compiler AND b.pipeline=wanted.pipeline AND b.record IS NOT NULL
+              ORDER BY (b.commit_sha=wanted.commit_sha) DESC,b.finished_at DESC NULLS LAST,b.id DESC
+              LIMIT 1
+            ) chosen ON true
+            WHERE wanted.compiler=:'compiler' AND wanted.pipeline=:'pipeline' AND wanted.selected
+        """, compiler=self.compiler, pipeline=self.pipeline)
+
     def publication(self, pin=None, deadline=None):
         all_modules = self.db.rows("""
             SELECT * FROM docs_modules WHERE NOT hidden AND kind='package' ORDER BY module
@@ -690,11 +749,7 @@ class Worker:
             WHERE compiler=:'compiler' AND pipeline=:'pipeline' AND selected
         """, compiler=self.compiler, pipeline=self.pipeline)
         desired_tags = {(build["module"], build["tag"]) for build in desired}
-        builds = self.db.rows("""
-            SELECT DISTINCT ON (module,tag) module,tag,commit_sha,record,export_sha256
-            FROM docs_builds WHERE compiler=:'compiler' AND pipeline=:'pipeline' AND record IS NOT NULL
-            ORDER BY module,tag,finished_at DESC NULLS LAST,id DESC
-        """, compiler=self.compiler, pipeline=self.pipeline)
+        builds = self.selected_results()
         builds = [build for build in builds if (build["module"], build["tag"]) in desired_tags]
         by_module = {}
         for build in builds:
