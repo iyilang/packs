@@ -63,7 +63,7 @@ cases = [
   {"invalid", "application", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Application"},
 ]
 cases.each do |c|
-  row = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]}
+  row = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], false}
   state = render_state(target, row)
   assert state.status == c[10] && state.refresh == c[11] && state.title == c[12]
   page = renderer.build_state_page(target, state)
@@ -115,6 +115,96 @@ if url = ENV["DOCS_REQUEST_TEST_URL"]?
     end
     rows = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='racefixture' AND state IN ('queued','checking')", as: Int64).or_panic
     assert rows == 20_i64
+
+    # Clear this disposable database between cap scenarios so the tests do
+    # not depend on the number of fixtures a caller has already installed.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/old/negative', 'invalid', 'not_found', now()-interval '2 days', now()-interval '25 hours')").or_panic
+    first = client.request_state(DocsTarget.new("github.com/old/negative", "", ""))
+    assert first.status == 202
+    requested = admin.query_one("SELECT requested_at::text FROM docs_requests WHERE module='github.com/old/negative'", as: String).or_panic
+    assert client.request_state(DocsTarget.new("github.com/old/negative", "", "")).status == 202
+    assert admin.query_one("SELECT requested_at::text FROM docs_requests WHERE module='github.com/old/negative'", as: String).or_panic == requested
+    assert admin.query_one("SELECT count(*) FROM docs_requests WHERE state='invalid' AND requested_at > updated_at", as: Int64).or_panic == 1_i64
+
+    # Both the owner cap and the global cap include an admitted negative.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/full/p' || n, now()-interval '2 minutes' FROM generate_series(1,20) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/full/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    owner_refused = client.request_state(DocsTarget.new("github.com/full/negative", "", ""))
+    assert owner_refused.status == 429 && owner_refused.refresh == 60
+    assert admin.query_one("SELECT requested_at <= updated_at FROM docs_requests WHERE module='github.com/full/negative'", as: Bool).or_panic
+    assert client.request_state(DocsTarget.new("github.com/full/new", "", "")).status == 429
+
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/g' || n || '/p', now()-interval '2 minutes' FROM generate_series(1,500) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/global/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    assert client.request_state(DocsTarget.new("github.com/global/negative", "", "")).status == 429
+    assert admin.query_one("SELECT requested_at <= updated_at FROM docs_requests WHERE module='github.com/global/negative'", as: Bool).or_panic
+    assert client.request_state(DocsTarget.new("github.com/global/new", "", "")).status == 429
+
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) SELECT 'github.com/rate/p' || n, 'invalid', 'not_found', now(), now() FROM generate_series(1,60) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/rate/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    assert client.request_state(DocsTarget.new("github.com/rate/negative", "", "")).status == 429
+    assert admin.query_one("SELECT requested_at <= updated_at FROM docs_requests WHERE module='github.com/rate/negative'", as: Bool).or_panic
+    assert client.request_state(DocsTarget.new("github.com/rate/new", "", "")).status == 429
+
+    # An insertion and a recheck race for the last owner slot. Exactly one
+    # succeeds, and the negative cannot escape the count when it wins.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/mixed/p' || n, now()-interval '2 minutes' FROM generate_series(1,19) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/mixed/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    mixed_ready = Channel(Nil).new
+    mixed_start = Channel(Nil).new
+    mixed_results = Channel(Int32).new
+    group do |g|
+      g.spawn(unit: :new) do
+        mixed_ready.send(nil)
+        mixed_start.receive
+        mixed_results.send(client.request_state(DocsTarget.new("github.com/mixed/negative", "", "")).status)
+      end
+      g.spawn(unit: :new) do
+        mixed_ready.send(nil)
+        mixed_start.receive
+        mixed_results.send(client.request_state(DocsTarget.new("github.com/mixed/new", "", "")).status)
+      end
+      mixed_ready.receive
+      mixed_ready.receive
+      mixed_start.send(nil)
+      mixed_start.send(nil)
+      assert [mixed_results.receive.or_panic, mixed_results.receive.or_panic].sorted == [202, 429]
+    end
+    pending = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='mixed' AND (state IN ('queued','checking') OR (state='invalid' AND requested_at > updated_at))", as: Int64).or_panic
+    assert pending == 20_i64
+
+    # Two readers of one expired negative enqueue it once, and neither
+    # reports a cap refusal after the other has already admitted it.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/same/p' || n, now()-interval '2 minutes' FROM generate_series(1,19) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/same/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    same_ready = Channel(Nil).new
+    same_start = Channel(Nil).new
+    same_results = Channel(Int32).new
+    group do |g|
+      g.spawn(unit: :new) do
+        same_ready.send(nil)
+        same_start.receive
+        same_results.send(client.request_state(DocsTarget.new("github.com/same/negative", "", "")).status)
+      end
+      g.spawn(unit: :new) do
+        same_ready.send(nil)
+        same_start.receive
+        same_results.send(client.request_state(DocsTarget.new("github.com/same/negative", "", "")).status)
+      end
+      same_ready.receive
+      same_ready.receive
+      same_start.send(nil)
+      same_start.send(nil)
+      assert [same_results.receive.or_panic, same_results.receive.or_panic].sorted == [202, 202]
+    end
+    pending = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='same' AND (state IN ('queued','checking') OR (state='invalid' AND requested_at > updated_at))", as: Int64).or_panic
+    assert pending == 20_i64
     admin.close
   end
 end
