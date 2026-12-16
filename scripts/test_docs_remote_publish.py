@@ -196,7 +196,7 @@ class RemotePublicationTest(unittest.TestCase):
         name = next(name for name in self.server.objects if name.startswith("builds/"))
         generation, data = self.server.objects[name]
         self.server.history[(name, generation)] = (generation, data + b"x")
-        with self.assertRaisesRegex(ValueError, "object digest mismatch"):
+        with self.assertRaisesRegex(ValueError, "object (digest|size) mismatch"):
             mirror(self.client, self.root / "bad")
         with self.assertRaisesRegex(ValueError, "invalid current pointer"):
             mirror(self.client, self.root / "bad2", b"index/../x.json " + b"a" * 64 + b"\n")

@@ -536,7 +536,8 @@ class Worker:
         rows = self.db.rows("""
             SELECT module FROM docs_modules WHERE NOT hidden AND kind <> 'application'
               AND (source='catalog' OR discovery='pending' OR last_requested_at > now()-interval '30 days')
-              AND (discovered_at IS NULL OR discovered_at < now()-interval '1 hour')
+              AND (discovered_at IS NULL OR discovered_at < now()-
+                CASE WHEN discovery_error LIKE 'not_module:%' THEN interval '24 hours' ELSE interval '1 hour' END)
             ORDER BY discovered_at NULLS FIRST LIMIT 20
         """)
         for row in rows:
@@ -547,10 +548,11 @@ class Worker:
                 self.discover(module)
             except (OSError, RuntimeError, ValueError) as error:
                 logging.warning("discovery failed for %s: %s", module, type(error).__name__)
+                reason = ("not_module: " if isinstance(error, ValueError) else "upstream_error: ") + str(error)
                 self.db.query("""
                     UPDATE docs_modules SET discovery='deferred',discovery_error=:'reason',
                       discovered_at=now() WHERE module=:'module'
-                """, module=module, reason=str(error)[:1024])
+                """, module=module, reason=reason[:1024])
 
     def invalidate_request(self, module, tag, kind, reason=""):
         self.activity = True
