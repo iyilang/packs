@@ -40,10 +40,13 @@ class FakeBuilder(BaseHTTPRequestHandler):
             return
         request = json.loads(self.rfile.read(size))
         raw = json.dumps({"package": request["module"], "compiler": self.compiler["version"],
-                          "modules": [{"module": request["module"]}]}).encode()
+                          "modules": [{"module": "pkg", "api": {}}]}).encode()
         record = {"tag": request["tag"], "commit": request["commit"],
-                  "mod": {"module": request["module"]},
-                  "build": {"compiler": self.compiler["version"], "image": self.pipeline},
+                  "date": "2026-12-01T00:00:00Z",
+                  "mod": {"module": request["module"], "require": []},
+                  "install": {"alias": "pkg", "get": {"command": "iyi get", "ok": True}},
+                  "imports": [],
+                  "build": {"compiler": self.compiler["version"], "image": self.pipeline, "inputs": "e" * 64},
                   "docs": {"status": "built", "bytes": len(raw),
                            "exports": "exports/sha256/" + hashlib.sha256(raw).hexdigest() + ".json"}}
         output = io.BytesIO()

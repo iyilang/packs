@@ -110,6 +110,10 @@ def validate_result(body, module, tag, commit, compiler, pipeline):
     return record, export, members["build.log"]
 
 
+class LeaseLost(Exception):
+    """The worker no longer owns the database lease."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -253,8 +257,10 @@ def remote_versions(module):
 
 
 class Worker:
-    def __init__(self, db, store, builder, requests=False, budgets=(28800, 14400, 7200)):
+    def __init__(self, db, store, builder, requests=False, budgets=(28800, 14400, 7200),
+                 root=Path("/opt/docs"), docs_dir=Path("/docs-store")):
         self.db, self.store, self.builder = db, store, builder
+        self.root, self.docs_dir = Path(root), Path(docs_dir)
         self.requests = requests
         self.budgets = budgets
         self.compiler = builder.compiler["version"]
@@ -262,6 +268,15 @@ class Worker:
         self.last_tick = None
         self.fuse = {"ok": False, "generation": None, "lag_seconds": None, "error": "not checked"}
         self.publication_counts = {"modules": None, "versions": None}
+        self.holder = None
+
+    def require_lease(self):
+        if self.holder is None:
+            return
+        if self.db.query("""
+            SELECT 1 FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now()
+        """, holder=self.holder) != "1":
+            raise LeaseLost("worker lease lost")
 
     def sync_catalog(self):
         rows = self.db.rows("""
@@ -269,6 +284,7 @@ class Worker:
             FROM listed l JOIN packages p ON p.slug=l.slug
         """)
         for row in rows:
+            self.require_lease()
             try:
                 parse_module(row["module"])
             except (TypeError, ValueError):
@@ -291,6 +307,7 @@ class Worker:
         """)
 
     def discover(self, module, versions=None, kind=None):
+        self.require_lease()
         if versions is None:
             versions = remote_versions(module)
         selected = versions[:8]
@@ -302,6 +319,7 @@ class Worker:
                     raise ValueError(reason)
             else:
                 kind = "package"
+        self.require_lease()
         self.db.query("""
             BEGIN;
             UPDATE docs_modules SET kind=:'kind', discovery='complete', discovery_error='',
@@ -372,6 +390,7 @@ class Worker:
             if deadline is not None and time.monotonic() >= deadline:
                 break
             module, tag = row["module"], row["tag"]
+            self.require_lease()
             self.db.query("""
                 UPDATE docs_requests SET state='checking',updated_at=now()
                 WHERE module=:'module' AND tag=:'tag'
@@ -385,10 +404,12 @@ class Worker:
                     self.invalidate_request(module, tag, "application")
                     continue
                 versions = remote_versions(module)
+                self.require_lease()
                 if not versions:
                     self.invalidate_request(module, tag, "no_releases")
                     continue
                 valid, kind, reason = manifest_identity(fetch_manifest(module, versions[0]["tag"]), module)
+                self.require_lease()
                 if not valid:
                     self.invalidate_request(module, tag, "not_module", reason)
                     continue
@@ -509,6 +530,8 @@ class Worker:
                   WHEN :'delay'='10m' THEN now()+interval '10 minutes'
                   WHEN :'delay'='1h' THEN now()+interval '1 hour' ELSE now() END
               WHERE id=:'id'::bigint AND state='building'
+                AND (:'holder'='' OR EXISTS(SELECT 1 FROM docs_settings
+                     WHERE lease_holder=:'holder' AND lease_until>now()))
               RETURNING owner,origin,started_at
             ), settled AS (
               UPDATE docs_budget d SET seconds=GREATEST(0,d.seconds-900+:'seconds'::integer)
@@ -517,10 +540,12 @@ class Worker:
               RETURNING d.bucket
             ) SELECT count(*) FROM settled
         """, id=build["id"], state=state, kind=kind, reason=reason[:1024], record=record,
-                      digest=digest, size=size, seconds=seconds, delay=delay, attempts=attempts)
+                      digest=digest, size=size, seconds=seconds, delay=delay, attempts=attempts,
+                      holder=self.holder or "")
 
     def complete_build(self, build, result, seconds):
         record, export, _ = result
+        self.require_lease()
         docs = record["docs"]
         if export is not None:
             self.store.create(docs["exports"], export)
@@ -550,8 +575,8 @@ class Worker:
 
     def publication(self, pin=None):
         from docs_remote_publish import publish
-        std_dir = Path("/opt/docs/std")
-        target = Path("/opt/docs/compiler-target").read_text().strip()
+        std_dir = self.root / "std"
+        target = (self.root / "compiler-target").read_text().strip()
         all_modules = self.db.rows("""
             SELECT * FROM docs_modules WHERE NOT hidden AND kind='package' ORDER BY module
         """)
@@ -629,7 +654,8 @@ class Worker:
             plan_path.write_text(json.dumps(plan))
             answer = publish(os.environ["DOCS_BUCKET"], std_dir, "https://packs.iyi.dev/packages.json",
                              target, plan_path, result_dir, self.pipeline,
-                             gcs=self.store, pin_generation=pin or None)
+                             gcs=self.store, publisher=str(self.root / "bin" / "docs_publish"),
+                             pin_generation=pin or None)
         if answer.get("published"):
             self.db.query("""
                 UPDATE docs_settings SET generation=:'generation',published_at=now()
@@ -646,8 +672,8 @@ class Worker:
     def check_fuse(self):
         try:
             env = os.environ.copy()
-            env["DOCS_DIR"] = "/docs-store"
-            result = subprocess.run(["/opt/docs/bin/docs_read_current"], capture_output=True,
+            env["DOCS_DIR"] = str(self.docs_dir)
+            result = subprocess.run([str(self.root / "bin" / "docs_read_current")], capture_output=True,
                                     text=True, timeout=20, env=env, check=True)
             index = _json(result.stdout.splitlines()[0])
             self.fuse.update(ok=True, generation=index["generation"], error="")
@@ -688,6 +714,7 @@ class Worker:
         holder = str(uuid.uuid4())
         if not self.db.lease(holder):
             return None
+        self.holder = holder
         start = time.monotonic()
         stop = threading.Event()
         lease_lost = threading.Event()
@@ -776,13 +803,15 @@ class Worker:
             if request_future is not None:
                 request_future.result()
             if lease_lost.is_set():
-                raise RuntimeError("worker lease lost")
+                raise LeaseLost("worker lease lost")
+            self.require_lease()
             publication = self.publication()
             return {"completed": completed, "publication": publication}
         finally:
             stop.set()
             thread.join(timeout=2)
             self.db.release(holder)
+            self.holder = None
 
 
 def configured_worker():

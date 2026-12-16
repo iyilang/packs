@@ -1,9 +1,12 @@
+import base64
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -41,17 +44,37 @@ def response(record=None, export=None, extra=None):
 
 
 class Store:
-    def __init__(self, objects):
+    def __init__(self, objects, mount=None):
         self.objects = objects
+        self.mount = mount
+        self.generation = 0
 
     def get(self, name):
         value = self.objects.get(name)
-        return (value, "1") if value is not None else None
+        return (value, str(self.generation) if name == "current" else "1") if value is not None else None
 
     def create(self, name, value):
         if name in self.objects and self.objects[name] != value:
             raise ValueError("immutable object mismatch")
         self.objects[name] = value
+        if self.mount is not None:
+            path = self.mount / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value)
+
+    def metadata(self, name):
+        value = self.objects.get(name)
+        if value is None:
+            return None
+        return {"size": len(value), "md5Hash": base64.b64encode(hashlib.md5(value).digest()).decode()}
+
+    def cas(self, name, value, previous):
+        if int(previous) != self.generation:
+            raise ValueError("generation conflict")
+        self.generation += 1
+        self.objects[name] = value
+        if self.mount is not None:
+            (self.mount / name).write_bytes(value)
 
 
 class BuilderIntegration(unittest.TestCase):
@@ -249,6 +272,94 @@ class PostgresIntegration(unittest.TestCase):
         result = self.db.rows("SELECT state,build_id FROM docs_requests")
         self.assertEqual(result[0]["state"], "linked")
         self.assertIsNotNone(result[0]["build_id"])
+
+    @unittest.skipUnless(os.environ.get("DOCS_TEST_PUBLISH") == "1", "requires built store tools")
+    def test_backfill_publishes_valid_unlisted_generation(self):
+        with tempfile.TemporaryDirectory(prefix="p4-publication-") as temp:
+            root = Path(temp)
+            (root / "std").mkdir()
+            (root / "bin").mkdir()
+            mount = root / "mount"
+            mount.mkdir()
+            for name in ("docs_publish", "docs_read_current"):
+                (root / "bin" / name).symlink_to(Path(__file__).resolve().parent.parent / "bin" / name)
+            (root / "compiler-target").write_text("darwin-arm64")
+            raw = b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":{}}]}'
+            (root / "std" / "exports.json").write_bytes(raw)
+            manifest = {"compiler": {"version": COMPILER, "sha256": "a" * 64},
+                        "export": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)},
+                        "modules": [{"module": "std/json", "status": "built", "summary": "JSON.", "imports": []}]}
+            (root / "std" / "std.json").write_text(json.dumps(manifest))
+            store = Store({}, mount)
+            server = start()
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                attestation = "attest/" + FakeBuilder.revision + ".json"
+                store.create(attestation, json.dumps({"pipeline": PIPELINE}).encode())
+                builder = Builder("http://127.0.0.1:" + str(server.server_port),
+                                  PIPELINE, FakeBuilder.compiler, store, token_provider=lambda _: "fixture")
+                worker = Worker(self.db, store, builder, requests=True, root=root, docs_dir=mount)
+                self.db.query("""
+                    INSERT INTO categories(slug,name,description,icon,position)
+                    VALUES ('fixture','Fixture','','',1);
+                    INSERT INTO packages(slug,name,module,repo,category,source,usage,distribution)
+                    VALUES ('fixture','Package',:'module','https://github.com/example/pkg','fixture','github','','GitHub');
+                """, module=MODULE)
+                versions = [{"tag": TAG, "object": COMMIT}]
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}), \
+                     patch("docs_worker.remote_versions", return_value=versions), \
+                     patch("docs_worker.fetch_manifest", return_value="module github.com/example/pkg"):
+                    result = worker.tick()
+                self.assertTrue(result["publication"]["published"])
+                original_generation = result["publication"]["generation"]
+                env = dict(os.environ, DOCS_DIR=str(mount))
+                output = subprocess.run([str(root / "bin" / "docs_read_current")],
+                                        env=env, text=True, capture_output=True, check=True)
+                index = json.loads(output.stdout.splitlines()[0])
+                package = index["modules"][0]
+                self.assertEqual(package["module"], MODULE)
+                self.assertTrue(package.get("listed", True))
+                other = "github.com/example/other"
+                self.db.query("""
+                    INSERT INTO docs_modules(module,source,repo,name,kind)
+                    VALUES (:'module','request','https://github.com/example/other','other','package')
+                """, module=other)
+                worker.discover(other, versions, "package")
+                self.assertTrue(self.db.lease("two"))
+                build = worker.claim("two")
+                record, export, log, seconds = builder.build(other, TAG, COMMIT)
+                worker.complete_build(build, (record, export, log), seconds)
+                self.db.release("two")
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                    result = worker.publication()
+                self.assertTrue(result["published"])
+                output = subprocess.run([str(root / "bin" / "docs_read_current")],
+                                        env=env, text=True, capture_output=True, check=True)
+                index = json.loads(output.stdout.splitlines()[0])
+                package = next(item for item in index["modules"] if item["module"] == other)
+                self.assertIs(package["listed"], False)
+                before = (mount / "current").read_bytes()
+                worker.pipeline = "d" * 64
+                self.db.query("UPDATE docs_modules SET discovery='pending'")
+                self.db.query("UPDATE docs_settings SET identity_changed_at=now()")
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                    held = worker.publication()
+                self.assertTrue(held["held"])
+                self.assertEqual((mount / "current").read_bytes(), before)
+                worker.pipeline = PIPELINE
+                builder.revision = None
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture",
+                                             "DOCS_PIN_GENERATION": original_generation}):
+                    pinned = worker.tick()
+                self.assertTrue(pinned["published"])
+                output = subprocess.run([str(root / "bin" / "docs_read_current")],
+                                        env=env, text=True, capture_output=True, check=True)
+                self.assertEqual(json.loads(output.stdout.splitlines()[0])["generation"], original_generation)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
 
     def test_request_outcomes(self):
         cases = [
