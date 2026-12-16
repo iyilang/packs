@@ -987,7 +987,18 @@ class Worker:
             FROM ranked WHERE (source='catalog' AND position<=:'catalog_limit'::integer)
                OR (source='request' AND position<=:'request_limit'::integer)
             ORDER BY (source='catalog') DESC,module
-        """, catalog_limit=MAX_CATALOG_MODULES, request_limit=MAX_REQUEST_MODULES)
+        """, catalog_limit=MAX_CATALOG_MODULES + 1, request_limit=MAX_REQUEST_MODULES + 1)
+        catalog_capped = sum(module["source"] == "catalog" for module in all_modules) > MAX_CATALOG_MODULES
+        request_capped = sum(module["source"] == "request" for module in all_modules) > MAX_REQUEST_MODULES
+        counts = {"catalog": 0, "request": 0}
+        kept_modules = []
+        for module in all_modules:
+            source = module["source"]
+            counts[source] += 1
+            limit = MAX_CATALOG_MODULES if source == "catalog" else MAX_REQUEST_MODULES
+            if counts[source] <= limit:
+                kept_modules.append(module)
+        all_modules = kept_modules
         modules = [module for module in all_modules if module["discovery"] == "complete"]
         desired = self.db.rows("""
             SELECT b.module,b.tag,b.commit_sha,b.record IS NOT NULL AS complete FROM docs_builds b
@@ -996,7 +1007,9 @@ class Worker:
               AND NOT m.hidden AND m.kind='package'
             ORDER BY (m.source='catalog') DESC,b.module,b.tag
             LIMIT :'limit'::integer
-        """, compiler=self.compiler, pipeline=self.pipeline, limit=MAX_COMMUNITY_VERSIONS)
+        """, compiler=self.compiler, pipeline=self.pipeline, limit=MAX_COMMUNITY_VERSIONS + 1)
+        versions_capped = len(desired) > MAX_COMMUNITY_VERSIONS
+        desired = desired[:MAX_COMMUNITY_VERSIONS]
         eligible_modules = {module["module"] for module in all_modules}
         desired = [build for build in desired if build["module"] in eligible_modules]
         desired_tags = {(build["module"], build["tag"]) for build in desired}
@@ -1127,7 +1140,9 @@ class Worker:
             answer = self.fenced_publish(plan_path, result_dir, pin=pin or None, timeout=timeout,
                                          expected_generation=int(current[1]) if current else 0)
             answer["capacity"] = {"omitted": budget.refused, "index_bytes": budget.index,
-                                  "entries": budget.entries, "stage_bytes": budget.stage}
+                                  "entries": budget.entries, "stage_bytes": budget.stage,
+                                  "catalog_capped": catalog_capped, "request_capped": request_capped,
+                                  "versions_capped": versions_capped}
         if answer.get("published"):
             began = time.monotonic()
             while time.monotonic() - began < 120 and (deadline is None or time.monotonic() < deadline):
@@ -1297,7 +1312,9 @@ class Worker:
             if time.monotonic() >= start + 1680:
                 raise TimeoutError("no time left for publication")
             publication = self.bounded_publication(deadline=start + 1680)
-            if not self.activity and not publication.get("published"):
+            capacity = publication.get("capacity", {})
+            capped = any(capacity.get(key) for key in ("omitted", "catalog_capped", "request_capped", "versions_capped"))
+            if not self.activity and not publication.get("published") and not capped:
                 return None
             return {"completed": completed, "publication": publication}
         finally:

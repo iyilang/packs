@@ -227,7 +227,10 @@ class StagingIsolationTest(unittest.TestCase):
             worker.holder = "one"
             with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
                 self.assertFalse(worker.publication()["published"])
-        self.assertEqual(db.quarantined, [1])
+                with patch("docs_worker.MAX_CATALOG_MODULES", 1):
+                    capped = worker.publication()
+            self.assertTrue(capped["capacity"]["catalog_capped"])
+        self.assertEqual(db.quarantined, [1, 1])
         self.assertEqual([item["module"] for item in plans[0]["modules"]], [good_module])
 
 
