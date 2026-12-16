@@ -41,6 +41,21 @@ class PublicationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             pub.make_std_publication(self.std, "catalog.json", "darwin-arm64", output)
 
+    def test_package_listing_flag_is_preserved(self):
+        plan = {"schema": 1, "modules": [{
+            "module": "github.com/o/p", "repo": "o/p", "name": "p", "description": "",
+            "latest": None, "discovery": {"status": "complete"}, "listed": False, "versions": []
+        }]}
+        plan_path = self.root / "plan.json"
+        plan_path.write_text(json.dumps(plan))
+        results = self.root / "results"
+        results.mkdir()
+        output = self.root / "publication"
+        pub.make_std_publication(self.std, "catalog", "darwin-arm64", output,
+                                 plan_path, results, "c" * 64)
+        package = json.loads((output / "publication.json").read_text())["index"]["modules"][0]
+        self.assertIs(package["listed"], False)
+
     def test_reproducible_std_generation_tracks_its_inputs(self):
         first, second, changed = (self.root / name for name in ("first", "second", "changed"))
         with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):

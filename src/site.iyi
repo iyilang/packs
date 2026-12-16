@@ -142,7 +142,7 @@ end
 def module_page(db : Database, env : Context, rest : String, locator : DocsLocator) : String | StatusError | DBError | Nil
   path = "github.com/" + rest
   return StatusError.new(404) if path.includes?("%") || path.includes?("\\") || path.split('/').any? { |part| part == "." || part == ".." || part.empty? }
-  listed = packages(db)!
+  listed = all_modules(db)!
   matches = listed.select do |item|
     name = item.module.downcase
     candidate = path.downcase
@@ -261,10 +261,16 @@ end
 def package_summary(pack : Package, users : Int32) : String
   lead = pack.description.empty? ? pack.name : pack.description.rstrip('.')
   parts = ["#{lead}."]
-  parts << "Install command (not checked): #{pack.usage}." unless pack.usage.empty?
+  parts << "Install command (not checked): #{pack.usage}." unless pack.usage.empty? || pack.kind == "application"
   parts << "Latest #{pack.version}." unless pack.version.empty?
   parts << "Used by #{users} iyi #{users == 1 ? "module" : "modules"}." if users > 0
   parts.join(" ")
+end
+
+def applications_page(db : Database) : String | DBError
+  apps = applications(db)!
+  meta = Meta.new("Applications · iyipacks", "Applications built with iyi.", "/applications")
+  render "views/applications.eiy", "views/layout.eiy"
 end
 
 def about_page(db : Database) : String | DBError
@@ -300,6 +306,10 @@ pub def site_routes(db : Database, docs_root : String = "", docs_url : String = 
   end
   router.get "/" do |env|
     listing_for(db, env, "", DocsLocator.new(docs_root, docs_url, local_index))
+  end
+
+  router.get "/applications" do |_env|
+    applications_page(db)
   end
 
   router.get "/search" do |env|

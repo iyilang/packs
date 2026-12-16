@@ -158,6 +158,10 @@ def make_std_publication(std_dir, catalog_source, target, output, plan_path=None
             if not package["repo"] or not package["name"]:
                 raise ValueError("module has no repository identity or name")
             package["description"] = package["description"] or ""
+            if "listed" in source:
+                if not isinstance(source["listed"], bool):
+                    raise ValueError("invalid listed flag")
+                package["listed"] = source["listed"]
             readme = source.get("readme_markdown")
             if readme is not None:
                 if not isinstance(readme, str):
