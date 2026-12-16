@@ -55,18 +55,22 @@ class CorpusBudget:
     def __init__(self):
         self.index = self.entries = self.stage = 0
         self.request_index = self.request_entries = self.request_stage = 0
+        self.refused = 0
 
     def admit(self, source, index_bytes, entries, stage_bytes):
         if min(index_bytes, entries, stage_bytes) < 0:
+            self.refused += 1
             return False
         if (self.index + index_bytes > COMMUNITY_INDEX_BYTES
                 or self.entries + entries > COMMUNITY_ENTRIES
                 or self.stage + stage_bytes > COMMUNITY_STAGE_BYTES):
+            self.refused += 1
             return False
         if source == "request" and (
                 self.request_index + index_bytes > REQUEST_INDEX_BYTES
                 or self.request_entries + entries > REQUEST_ENTRIES
                 or self.request_stage + stage_bytes > REQUEST_STAGE_BYTES):
+            self.refused += 1
             return False
         self.index += index_bytes
         self.entries += entries
@@ -452,6 +456,24 @@ class Worker:
             UPDATE docs_settings SET catalog_synced_at=now();
         """)
 
+    def manifest_rejection(self, module, tag, commit):
+        try:
+            manifest = fetch_manifest(module, commit)
+            valid, release_kind, reason = manifest_identity(manifest, module)
+        except ValueError:
+            valid, release_kind, reason = False, "package", "invalid module manifest"
+        verdict = "package" if valid and release_kind == "package" else (
+            "application" if valid else "not_module")
+        if verdict == "package":
+            return verdict, None
+        reason = ("application: manifest at " + commit + " declares kind application"
+                  if verdict == "application" else "not_module: " + reason)
+        record = {"tag": tag, "commit": commit, "date": None, "mod": None,
+                  "install": {"alias": "", "get": {"command": "iyi get " + module + "@" + tag, "ok": False}},
+                  "imports": [], "build": {"image": self.pipeline, "compiler": self.compiler, "inputs": None},
+                  "docs": {"status": "failed", "kind": "rejected", "reason": reason[:1024], "retryable": False}}
+        return verdict, record
+
     def discover(self, module, versions=None, kind=None):
         self.require_lease()
         if versions is None:
@@ -473,27 +495,10 @@ class Worker:
         if kind == "package":
             for i, item in enumerate(selected):
                 commit, tag = item["object"], item["tag"]
-                try:
-                    manifest = fetch_manifest(module, commit)
-                    valid, release_kind, reason = manifest_identity(manifest, module)
-                except ValueError:
-                    valid, release_kind, reason = False, "package", "invalid module manifest"
-                verdict = "package" if valid and release_kind == "package" else (
-                    "application" if valid else "not_module")
-                result = None
-                if verdict != "package":
-                    reason = ("application: manifest at " + commit + " declares kind application"
-                              if verdict == "application" else "not_module: " + reason)
-                    result = {"tag": tag, "commit": commit, "date": None, "mod": None,
-                              "install": {"alias": "", "get": {"command": "iyi get " + module + "@" + tag,
-                                                               "ok": False}},
-                              "imports": [], "build": {"image": self.pipeline, "compiler": self.compiler,
-                                                       "inputs": None},
-                              "docs": {"status": "failed", "kind": "rejected", "reason": reason[:1024],
-                                       "retryable": False}}
+                verdict, result = self.manifest_rejection(module, tag, commit)
                 checked.append({"tag": tag, "object": commit, "ord": i + 1,
                                 "verdict": verdict, "record": result,
-                                "reason": reason[:1024] if verdict != "package" else ""})
+                                "reason": result["docs"]["reason"] if result else ""})
         self.require_lease()
         self.activity = True
         self.db.query("""
@@ -1120,6 +1125,8 @@ class Worker:
                 raise TimeoutError("no time left for publication")
             answer = self.fenced_publish(plan_path, result_dir, pin=pin or None, timeout=timeout,
                                          expected_generation=int(current[1]) if current else 0)
+            answer["capacity"] = {"omitted": budget.refused, "index_bytes": budget.index,
+                                  "entries": budget.entries, "stage_bytes": budget.stage}
         if answer.get("published"):
             began = time.monotonic()
             while time.monotonic() - began < 120 and (deadline is None or time.monotonic() < deadline):
@@ -1238,6 +1245,16 @@ class Worker:
                         if not build:
                             break
                         began = time.monotonic()
+                        try:
+                            _, refusal = self.manifest_rejection(build["module"], build["tag"], build["commit_sha"])
+                            self.require_lease()
+                        except (OSError, RuntimeError):
+                            self.fail_transport(build, min(900, int(time.monotonic()-began)))
+                            continue
+                        if refusal is not None:
+                            self.complete_build(build, (refusal, None, b""), min(900, int(time.monotonic()-began)))
+                            completed += 1
+                            continue
                         future = pool.submit(self.builder.build, build["module"], build["tag"], build["commit_sha"])
                         futures[future] = (build, began)
                     if not futures:

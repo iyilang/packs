@@ -365,6 +365,49 @@ class BuilderIntegration(unittest.TestCase):
             FakeBuilder.unsafe = False
 
 
+class DispatchAdmissionTest(unittest.TestCase):
+    def test_legacy_unclassified_application_never_reaches_builder(self):
+        class DB:
+            def lease(self, holder):
+                return True
+
+            def release(self, holder):
+                pass
+
+            def query(self, sql, **variables):
+                return "1"
+
+            def rows(self, sql, **variables):
+                if "AS changed" in sql:
+                    return [{"changed": False}]
+                if " AS due" in sql:
+                    return [{"due": False}]
+                raise AssertionError(sql)
+
+        class BuilderStub:
+            compiler = FakeBuilder.compiler
+            pipeline = PIPELINE
+
+            def admit(self):
+                pass
+
+            def build(self, *args):
+                raise AssertionError("application reached builder")
+
+        worker = Worker(DB(), Store({}), BuilderStub(), publisher=lambda *args, **kwargs: None)
+        build = {"module": MODULE, "tag": TAG, "commit_sha": COMMIT,
+                 "attempts": 1, "day_attempts": 1, "kind": "", "origin": "request", "id": 1}
+        with patch.object(worker, "claim", side_effect=[build, None]), \
+             patch.object(worker, "resolve_requests"), patch.object(worker, "refresh_due_modules"), \
+             patch.object(worker, "publication", return_value={"published": False}), \
+             patch.object(worker, "complete_build") as completed, \
+             patch("docs_worker.fetch_manifest", return_value="module " + MODULE + "\nkind application") as fetch:
+            worker.tick()
+        fetch.assert_called_once_with(MODULE, COMMIT)
+        record = completed.call_args.args[1][0]
+        self.assertTrue(record["docs"]["reason"].startswith("application:"))
+
+
 class CatalogDiscovery(unittest.TestCase):
     def test_catalog_discovery_checks_each_pinned_commit(self):
         class DB:
