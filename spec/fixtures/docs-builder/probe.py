@@ -172,7 +172,8 @@ def process_limit_enforced():
     return result
 
 report('process-enforcement', process_limit_enforced())
-allowed = {'HOME', 'PATH', 'PWD', 'LC_CTYPE', 'TMPDIR', 'IYI_CACHE_DIR', 'IYI_MOD_MIRROR',
+allowed = {'HOME', 'PATH', 'PWD', 'OLDPWD', 'LC_CTYPE', 'TMPDIR', 'IYI_CACHE_DIR',
+           'IYI_MOD_MIRROR', 'IYI_RUN_INPUTS',
            'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT',
            'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_ALLOW_PROTOCOL', 'GIT_CONFIG_COUNT', 'SHLVL', '_'}
 for variable in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ftp_proxy'):

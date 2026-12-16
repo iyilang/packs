@@ -25,6 +25,32 @@ def compiler():
 
 
 class RealCompilerProbeTest(unittest.TestCase):
+    def test_failed_probe_exposes_python_stderr_to_check_diagnostic(self):
+        iyi = compiler()
+        if not iyi:
+            self.skipTest('iyi 0.22.0 compiler is not installed; set IYI_TEST_COMPILER')
+        with tempfile.TemporaryDirectory(prefix='docs-builder-error-') as tmp:
+            root = Path(tmp)
+            home = root / 'home'
+            home.mkdir()
+            (root / 'iyi.mod').write_text('module github.com/example/probe\n')
+            docs_confine.write_probe_source(root, 'doc')
+            stub = root / 'failing-probe.py'
+            stub.write_text('import sys\nsys.stderr.write("distinct python failure\\n")\nsys.exit(3)\n')
+            helper = (FIXTURES / 'macro_probe.cr').read_text()
+            helper = (helper.replace('@PROBE_PATH@', str(stub))
+                      .replace('@CASE@', 'inspect')
+                      .replace('@REDIRECT@', '> \\"$HOME/probe-output\\"')
+                      .replace('@STATUS_PATH@', str(home / 'probe-system-status')))
+            (root / 'docs-builder-helper.cr').write_text(helper)
+            env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': str(home),
+                   'TMPDIR': str(root), 'IYI_CACHE_DIR': str(root / 'cache'),
+                   'IYI_MOD_MIRROR': str(root / 'no-mirror')}
+            result = subprocess.run([iyi, 'check', '-f', 'json', 'probe.iyi'],
+                                    cwd=root, env=env, capture_output=True, text=True, timeout=180)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('distinct python failure', result.stderr)
+
     def test_doc_and_check_execute_real_macro_helper(self):
         iyi = compiler()
         if not iyi:

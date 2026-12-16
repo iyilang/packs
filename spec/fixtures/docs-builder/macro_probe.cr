@@ -8,5 +8,5 @@ File.write("@STATUS_PATH@", status.to_s)
 if status == 0
   puts "pub struct DocsBuilderProbe\nend"
 else
-  puts "this is invalid probe output"
+  exit 1
 end
