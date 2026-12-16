@@ -1,0 +1,32 @@
+module src/chrome
+
+import std/file::{File}
+
+pub struct Chrome
+  getter head : String
+
+  def initialize(@head : String, @masthead : String, @footer : String)
+  end
+
+  def self.load(dir : String, prefix : String) : Chrome
+    head = File.read("#{dir}/head.html").gsub("{{chrome}}", prefix)
+    masthead = File.read("#{dir}/masthead.html").gsub("{{chrome}}", prefix)
+    footer = File.read("#{dir}/footer.html").gsub("{{chrome}}", prefix)
+    Chrome.new(head, masthead, footer)
+  end
+
+  def self.empty : Chrome
+    Chrome.new("", "", "")
+  end
+
+  def masthead(current : String) : String
+    return @masthead if current.empty? || @masthead.empty?
+    key = "data-nav=\"#{current}\""
+    raise "Unknown chrome navigation key: #{current}" unless @masthead.includes?(key)
+    @masthead.gsub(key, key + " aria-current=\"page\"")
+  end
+
+  def footer(bottom : String) : String
+    @footer.gsub("{{footer}}", bottom)
+  end
+end

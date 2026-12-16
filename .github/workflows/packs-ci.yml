@@ -44,6 +44,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  chrome:
+    name: Check chrome kit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: jwaldrip/stoop@fa95fd8daf56ee4ce8a46ba8b9eb71eb43e8dfa3 # v0.17.1
+        with:
+          scope: chrome
+      - name: Check chrome kit
+        shell: stoop sh {0}
+        run: sh public/chrome/sync.sh check public/chrome public/style.css public/docs-assets/docs.css
   packs:
     name: Check, test, and build Packs
     runs-on: ubuntu-latest
