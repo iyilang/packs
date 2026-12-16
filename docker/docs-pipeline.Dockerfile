@@ -51,6 +51,6 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     find / -xdev -type d -perm /022 -exec chmod go-w {} +
 COPY --from=build /opt/iyi /opt/iyi
 COPY --from=build /opt/docs /opt/docs
-RUN chmod -R go-w /opt/iyi /opt/docs
+RUN chown -R root:root /opt/iyi /opt/docs && chmod -R go-w /opt/iyi /opt/docs
 ENV PATH=/opt/iyi/bin:/opt/docs/bin:/usr/bin:/bin
 ENTRYPOINT ["/opt/docs/docs-pipeline"]
