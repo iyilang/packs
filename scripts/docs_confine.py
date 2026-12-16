@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run a docs build phase under the hosted builder's Linux confinement."""
+import ctypes
 import os
 import re
 import selectors
@@ -31,6 +32,16 @@ phase_timings = []
 
 
 _UID_RECORD = re.compile(rb'\nTracerPid:\s*[0-9]+\nUid:\s*([0-9]+)\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)\nGid:')
+_STATE_RECORD = re.compile(rb'\nState:[ \t]+([A-Z])[^\n]*\nTgid:[ \t]*[0-9]+\n')
+
+
+def set_subreaper():
+    # Also needed by docker-exec test drivers: orphans reparent to the closest
+    # subreaper, not necessarily the builder server running as PID 1.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        error = ctypes.get_errno()
+        raise OSError(error, 'cannot enable child subreaper')
  
  
 def _uid_from_status(raw):
@@ -41,14 +52,41 @@ def _uid_from_status(raw):
     return tuple(int(value) for value in matches[0].groups())
  
  
+def _state_from_status(raw):
+    matches = list(_STATE_RECORD.finditer(raw))
+    if len(matches) != 1:
+        raise RuntimeError('ambiguous process state record')
+    return matches[0].group(1).decode('ascii')
+
+
+def _survivor_details(pids):
+    details = []
+    for pid in pids[:8]:
+        try:
+            raw = (PROC / str(pid) / 'status').read_bytes()
+            state = _state_from_status(raw)
+            first_line = raw.split(b'\n', 1)[0]
+            name = first_line.partition(b'\t')[2][:32]
+            name = ''.join(chr(byte) if 32 <= byte < 127 else '?' for byte in name)
+            details.append(f'{pid}:{state}:{name}')
+        except FileNotFoundError:
+            details.append(f'{pid}:vanished')
+        except (OSError, RuntimeError):
+            details.append(f'{pid}:unreadable')
+    if len(pids) > 8:
+        details.append(f'plus-{len(pids) - 8}')
+    return ','.join(details)
+
+
 def _uid_processes():
     found = []
     for entry in PROC.iterdir():
         if not entry.name.isdigit():
             continue
         try:
-            uids = _uid_from_status((entry / 'status').read_bytes())
-            if any(uid in UIDS for uid in uids):
+            raw = (entry / 'status').read_bytes()
+            uids = _uid_from_status(raw)
+            if any(uid in UIDS for uid in uids) and _state_from_status(raw) != 'Z':
                 found.append(int(entry.name))
         except FileNotFoundError:
             continue
@@ -81,7 +119,7 @@ def reap():
             except ProcessLookupError:
                 pass
         if time.monotonic() >= deadline:
-            raise RuntimeError('confined processes survived cleanup')
+            raise RuntimeError('confined processes survived cleanup: ' + _survivor_details(pids))
         time.sleep(.02)
 
 
@@ -164,6 +202,7 @@ def _own_tree(root, uid):
 
 def run_helper(command, env, output_limit):
     """Parse exports as an unprivileged, networkless, resource-limited process."""
+    set_subreaper()
     with tempfile.TemporaryDirectory(prefix='lines-', dir=SCRATCH) as tmp:
         root = Path(tmp)
         export = root / 'export.json'
@@ -259,6 +298,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
     status = 125
     marker = b'IYI_DOCS_FETCH_STARTED\n' if action == 'fetch' else b'IYI_DOCS_COMPILER_STARTED\n'
     try:
+        set_subreaper()
         SCRATCH.mkdir(mode=0o711, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='phase-', dir=SCRATCH) as temporary:
             root = Path(temporary)

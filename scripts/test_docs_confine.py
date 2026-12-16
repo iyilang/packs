@@ -14,6 +14,37 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_subreaper_setup_fails_closed(self):
+        libc = mock.Mock()
+        libc.prctl.return_value = 0
+        with mock.patch.object(docs_confine.ctypes, 'CDLL', return_value=libc):
+            docs_confine.set_subreaper()
+            libc.prctl.assert_called_once_with(36, 1, 0, 0, 0)
+            libc.prctl.return_value = -1
+            with self.assertRaisesRegex(OSError, 'cannot enable child subreaper'):
+                docs_confine.set_subreaper()
+
+    def test_reaper_scan_ignores_only_zombies_and_reports_survivors(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            def status(pid, state, name, uid=20001):
+                entry = proc / str(pid)
+                entry.mkdir()
+                (entry / 'status').write_bytes(
+                    b'Name:\t' + name + b'\nState:\t' + state + b' (state)\nTgid:\t' +
+                    str(pid).encode() + b'\nTracerPid:\t0\nUid:\t' +
+                    f'{uid}\t{uid}\t{uid}\t{uid}'.encode() + b'\nGid:\t0\n')
+            status(101, b'Z', b'finished')
+            status(102, b'D', b'busy\xff')
+            status(103, b'S', b'other', uid=0)
+            with mock.patch.object(docs_confine, 'PROC', proc):
+                self.assertEqual(docs_confine._uid_processes(), [102])
+                self.assertEqual(docs_confine._survivor_details([102]), '102:D:busy?')
+                (proc / '102/status').write_bytes(b'Name:\tbroken\nTracerPid:\t0\n'
+                                                   b'Uid:\t20001\t20001\t20001\t20001\nGid:\t0\n')
+                with self.assertRaisesRegex(RuntimeError, 'ambiguous process state'):
+                    docs_confine._uid_processes()
+
     def test_ci_scratch_mount_exec_with_safety_flags(self):
         path = Path(__file__).with_name('proof_docs_builder.py')
         tree = ast.parse(path.read_text())
@@ -172,9 +203,10 @@ class ConfinementTest(unittest.TestCase):
 
     def test_reaper_refuses_surviving_process(self):
         with mock.patch.object(docs_confine, '_uid_processes', return_value=[12345]), \
+             mock.patch.object(docs_confine, '_survivor_details', return_value='12345:D:blocked'), \
              mock.patch.object(os, 'kill'), mock.patch.object(os, 'waitpid', side_effect=ChildProcessError), \
              mock.patch.object(docs_confine.time, 'monotonic', side_effect=[0, 6]):
-            with self.assertRaisesRegex(RuntimeError, 'survived'):
+            with self.assertRaisesRegex(RuntimeError, 'survived cleanup: 12345:D:blocked'):
                 docs_confine.reap()
 
 

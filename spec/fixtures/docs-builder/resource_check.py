@@ -1,9 +1,47 @@
 #!/usr/bin/env python3
 """Exercise aggregate RSS and open-unlinked scratch limits via real macros."""
+import os
+import signal
 import tempfile
 from pathlib import Path
 import docs_confine
 
+
+def check_orphan_reaping():
+    docs_confine.set_subreaper()
+    read_fd, write_fd = os.pipe()
+    intermediate = os.fork()
+    if intermediate == 0:
+        os.close(read_fd)
+        child = os.fork()
+        if child == 0:
+            os.setgid(20001)
+            os.setuid(20001)
+            os._exit(0)
+        os.write(write_fd, str(child).encode())
+        os._exit(0)
+    os.close(write_fd)
+    child = int(os.read(read_fd, 32))
+    os.close(read_fd)
+    os.waitpid(intermediate, 0)
+    signal.alarm(10)
+    try:
+        os.waitid(os.P_PID, child, os.WEXITED | os.WNOWAIT)
+    finally:
+        signal.alarm(0)
+    path = Path('/proc') / str(child) / 'status'
+    status = path.read_bytes()
+    if 20001 not in docs_confine._uid_from_status(status) or docs_confine._state_from_status(status) != 'Z':
+        raise RuntimeError('orphan did not become a confined zombie')
+    if child in docs_confine._uid_processes():
+        raise RuntimeError('zombie counted as a live confined process')
+    docs_confine.reap()
+    if path.exists():
+        raise RuntimeError('orphan zombie was not reaped')
+    print('orphan zombie: detected, excluded from live count and reaped', flush=True)
+
+
+check_orphan_reaping()
 
 with tempfile.TemporaryDirectory(prefix='resource-check-', dir=docs_confine.SCRATCH) as tmp:
     workspace = Path(tmp)

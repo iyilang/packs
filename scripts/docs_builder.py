@@ -93,6 +93,7 @@ def probe():
 def startup():
     if os.geteuid() != 0:
         raise RuntimeError('builder requires root to drop privileges')
+    docs_confine.set_subreaper()
     docs_confine.SCRATCH.mkdir(mode=0o711, exist_ok=True)
     for path, mode in [('/scratch', 0o711), ('/tmp', 0o755), ('/var/tmp', 0o755), ('/dev/shm', 0o755)]:
         os.chmod(path, mode)
