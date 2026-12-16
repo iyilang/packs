@@ -119,6 +119,13 @@ worker uses the same image's baked compiler and standard-library data.
 The Linux integration check exercises both the confined path and an unsafe
 negative control; unsafe mode is for CI only.
 
+The pinned iyi 0.22.0 compiler does not recognize an explicit `kind package`
+directive. The hosted builder returns a nonretryable rejection for that
+directive until a compiler release includes iyilang/iyi#355. It checks the
+manifest at the requested commit and rejects `kind application` before
+dependency resolution or compilation.
+
+
 ## Routes
 
 | Path | |

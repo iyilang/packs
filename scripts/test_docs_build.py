@@ -17,6 +17,24 @@ IMAGE = "sha256:" + "a" * 64
 COMMIT = "b" * 40
 
 
+class ExportLimitsTest(unittest.TestCase):
+    def test_rejects_large_deep_and_duplicate_exports(self):
+        with self.assertRaises(builder.BudgetExceeded):
+            builder.validate_export(b' ' * (builder.MAX_EXPORT_BYTES + 1))
+        with self.assertRaises(builder.Rejected):
+            builder.validate_export(b'[' * 49 + b']' * 49)
+        with self.assertRaises(builder.Rejected):
+            builder.validate_export(b'{"package":"first","package":"second"}')
+
+    def test_rejects_quadratic_import_input(self):
+        document = {"modules": [{"api": {"functions": [{"name": str(i)} for i in range(129)]}}]}
+        with self.assertRaises(builder.BudgetExceeded):
+            builder.validate_export(json.dumps(document).encode())
+        document["modules"][0]["api"]["functions"].pop()
+        self.assertEqual(len(builder.validate_export(json.dumps(document).encode())["modules"]), 1)
+
+
+
 def archive(entries):
     result = io.BytesIO()
     with tarfile.open(fileobj=result, mode="w:gz") as tar:
@@ -71,6 +89,25 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(result["build"]["compiler"], "0.22.0")
         self.assertEqual(result["build"]["inputs"], __import__("hashlib").sha256(self.fetched).hexdigest())
         self.assertEqual(json.loads((self.root / "out/record.json").read_text())["commit"], COMMIT)
+
+    def test_application_and_explicit_package_stop_before_compile(self):
+        for code, marker, reason in [
+            (48, b'IYI_DOCS_APPLICATION\n', 'application:'),
+            (49, b'IYI_DOCS_KIND_UNSUPPORTED\n', 'kind package requires'),
+            (50, b'IYI_DOCS_INVALID_MANIFEST\n', 'invalid kind'),
+        ]:
+            with self.subTest(code=code):
+                out = self.root / f'out-{code}'
+                with mock.patch.object(builder.docs_sandbox, 'run',
+                                       return_value=(code, b'', FETCH_MARKER + marker)) as sandbox:
+                    result = builder.build(IMAGE, 'github.com/o/p', 'v1.0.0', COMMIT,
+                                           'p', '0.22.0', self.lines, out)
+                self.assertEqual(sandbox.call_count, 1)
+                self.assertEqual(result['docs']['status'], 'failed')
+                self.assertEqual(result['docs']['kind'], 'rejected')
+                self.assertFalse(result['docs']['retryable'])
+                self.assertTrue(result['docs']['reason'].startswith(reason))
+                self.assertFalse((out / 'exports.json').exists())
 
     def test_unavailable_sandbox_never_becomes_compile_failure(self):
         def run(image, workspace, action, *args, stdout_sink=None):

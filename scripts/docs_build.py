@@ -28,6 +28,10 @@ MAX_UNPACKED = 512 * 1024 * 1024
 MAX_MEMBERS = 100000
 MAX_FILE = 64 * 1024 * 1024
 MAX_HELPER_OUTPUT = 8 * 1024 * 1024
+MAX_EXPORT_BYTES = 16 * 1024 * 1024
+MAX_EXPORT_DEPTH = 48
+MAX_EXPORT_TOKENS = 100000
+MAX_API_ENTRIES = 128
 MAX_IMPORTS = 64
 MAX_IMPORT_LINE = 256
 MAX_REQUIRES = 64
@@ -130,6 +134,22 @@ def status_reason(stderr, default):
 
 
 def helper_output(lines_command, env):
+    if hasattr(docs_sandbox, "run_helper"):
+        try:
+            code, output = docs_sandbox.run_helper(lines_command, env, MAX_HELPER_OUTPUT)
+        except RuntimeError as error:
+            raise BudgetExceeded(str(error)) from error
+        if code:
+            raise Rejected("import helper could not read the compiler export")
+        try:
+            result = json.loads(output)
+        except (ValueError, UnicodeError) as error:
+            raise Rejected("import helper returned invalid JSON") from error
+        if not isinstance(result, dict) or not isinstance(result.get("imports"), list):
+            raise Rejected("import helper returned invalid imports")
+        if result.get("truncated"):
+            raise BudgetExceeded("compiler export exceeds the import discovery limit")
+        return result["imports"]
     def limit_output():
         resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_HELPER_OUTPUT, MAX_HELPER_OUTPUT))
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -153,6 +173,58 @@ def helper_output(lines_command, env):
     if result.get("truncated"):
         raise BudgetExceeded("compiler export exceeds the import discovery limit")
     return result["imports"]
+
+
+def validate_export(raw):
+    if len(raw) > MAX_EXPORT_BYTES:
+        raise BudgetExceeded("compiler export exceeds transfer limit")
+    # Bound nested containers and structural work before allocating a JSON tree.
+    depth = tokens = 0
+    quoted = escaped = False
+    for byte in raw:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (91, 123):
+            depth += 1
+            tokens += 1
+            if depth > MAX_EXPORT_DEPTH:
+                raise Rejected("compiler export nesting exceeds limit")
+        elif byte in (93, 125):
+            depth -= 1
+            if depth < 0:
+                raise Rejected("compiler export nesting is invalid")
+        elif byte in (44, 58):
+            tokens += 1
+        if tokens > MAX_EXPORT_TOKENS:
+            raise BudgetExceeded("compiler export exceeds structure limit")
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise Rejected("compiler export contains duplicate keys")
+            result[key] = value
+        return result
+    document = json.loads(raw, object_pairs_hook=unique,
+                          parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite JSON")))
+    if isinstance(document, dict) and isinstance(document.get("modules"), list):
+        for module in document["modules"]:
+            if not isinstance(module, dict):
+                continue
+            api = module.get("api", module)
+            if not isinstance(api, dict):
+                continue
+            for key in ("types", "functions", "macros"):
+                value = api.get(key)
+                if isinstance(value, list) and len(value) > MAX_API_ENTRIES:
+                    raise BudgetExceeded("compiler export API exceeds import extraction limit")
+    return document
 
 
 def _write_result(work, output, record, raw=None):
@@ -204,11 +276,11 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                   "build": {"image": image, "compiler": compiler, "inputs": None},
                   "imports": []}
 
-        def fail(kind, reason):
+        def fail(kind, reason, *, retryable=True):
             reason = status_reason(str(reason).encode("utf-8", "replace"), "package failed")
             phase = "compile" if record["install"]["get"]["ok"] else "fetch"
             record["docs"] = {"status": "failed", "kind": kind, "reason": reason, "phase": phase,
-                              "retryable": True, "retry_after": int(time.time()) + 60, "retry_attempts": 1}
+                              "retryable": retryable, "retry_after": int(time.time()) + 60 if retryable else 0, "retry_attempts": 1}
             if not record["install"]["get"]["ok"]:
                 record["install"]["get"]["out"] = reason
             return _write_result(work, output, record)
@@ -226,6 +298,12 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
             if status == 42 and missing:
                 record["date"] = missing.group(1).decode("ascii")
                 return fail("fetch", f"{module}@{tag} has no iyi.mod at its root")
+            if status == 48 and b"IYI_DOCS_APPLICATION\n" in err:
+                return fail("rejected", "application: this module is an application", retryable=False)
+            if status == 49 and b"IYI_DOCS_KIND_UNSUPPORTED\n" in err:
+                return fail("rejected", "kind package requires a compiler release with iyi#355", retryable=False)
+            if status == 50 and b"IYI_DOCS_INVALID_MANIFEST\n" in err:
+                return fail("rejected", "invalid kind directive or manifest", retryable=False)
             if status == 124:
                 return fail("budget", status_reason(err, "fetch exceeded its budget"))
             if status:
@@ -269,7 +347,7 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                 return _write_result(work, output, record)
             return fail("compile", reason)
         try:
-            export = json.loads(raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite JSON")))
+            export = validate_export(raw)
             if not isinstance(export, dict) or export.get("package") != record["mod"]["module"] or export.get("compiler") != compiler:
                 raise Rejected("compiler export does not match the tag manifest or compiler")
             if not isinstance(export.get("modules"), list) or not export["modules"]:

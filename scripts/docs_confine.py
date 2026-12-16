@@ -150,6 +150,48 @@ def _own_tree(root, uid):
             os.chown(os.path.join(directory, name), uid, uid, follow_symlinks=False)
 
 
+def run_helper(command, env, output_limit):
+    """Parse exports as an unprivileged, networkless, resource-limited process."""
+    with tempfile.TemporaryDirectory(prefix='lines-', dir=SCRATCH) as tmp:
+        root = Path(tmp)
+        export = root / 'export.json'
+        shutil.copyfile(env['DOCS_EXPORT'], export)
+        _own_tree(root, 20001)
+        args = ['prlimit', '--cpu=60', '--as=536870912', '--nproc=256',
+                f'--fsize={output_limit}', '--nofile=256', '--',
+                '/opt/docs/bin/extra-deny', '--', '/opt/docs/bin/no-egress',
+                '--user', '20001:20001', '/usr/bin/env',
+                f'DOCS_EXPORT={export}', f'DOCS_PACKAGE={env["DOCS_PACKAGE"]}',
+                f'DOCS_VERSION={env["DOCS_VERSION"]}', f'DOCS_ALIAS={env["DOCS_ALIAS"]}',
+                str(command)]
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            process = None
+            try:
+                process = subprocess.Popen(args, env={'PATH': '/usr/bin:/bin', 'HOME': str(root)},
+                                           stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                                           start_new_session=True)
+                try:
+                    code = process.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                    raise RuntimeError('import helper timed out') from None
+                if stdout.tell() >= output_limit or stderr.tell() >= output_limit:
+                    raise RuntimeError('import helper output exceeded limit')
+                stdout.seek(0)
+                return code, stdout.read(output_limit)
+            finally:
+                if process is not None and process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                try:
+                    reap()
+                except (OSError, RuntimeError):
+                    global cleanup_failed
+                    cleanup_failed = True
+                    raise
+
+
 def write_probe_source(target, action):
     macro = '{{ run("./docs-builder-helper") }}\n'
     if action == 'doc':
@@ -199,6 +241,12 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         env[key] = item
                 shell_index = args.index('/bin/sh')
                 script = args[shell_index + 3]
+                if action == 'fetch':
+                    anchor = 'rm -rf /work/source/.git; '
+                    if anchor not in script:
+                        raise RuntimeError('fetch manifest inspection anchor missing')
+                    script = script.replace(anchor,
+                        '/usr/bin/python3 /opt/docs/scripts/docs_kind.py /work/source/iyi.mod || exit $?; ' + anchor, 1)
                 if action != 'fetch':
                     shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
                     script = script.replace('cp -RP /input/. /work/ && ', '', 1)
