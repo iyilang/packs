@@ -123,8 +123,9 @@ router.get "/*path" do |env|
         owner = parts.size > 2 ? parts[2] : ""
         repo_and_tag = parts.size > 3 ? parts[3].split('@', 2) : [] of String
         repo = repo_and_tag.empty? ? "" : repo_and_tag[0]
-        wrong_case = path.starts_with?("/github.com/") && (owner != owner.downcase || repo != repo.downcase)
+        wrong_case = parts.size > 3 && parts[1].downcase == "github.com" && (parts[1] != "github.com" || owner != owner.downcase || repo != repo.downcase)
         if page.status == 404 && wrong_case
+          parts[1] = "github.com"
           parts[2] = owner.downcase
           parts[3] = repo.downcase + (repo_and_tag.size == 2 ? "@" + repo_and_tag[1] : "")
           lower_path = parts.join("/")
