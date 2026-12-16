@@ -39,6 +39,7 @@ on:
       - docs_wasm_test.iyi
       - spec/fixtures/docs/**
       - public/docs-assets/**
+      - public/chrome/**
       - testdata/**
       - public/**
       - scripts/check-docs-renderer.sh
@@ -84,6 +85,7 @@ on:
       - docs_wasm_test.iyi
       - spec/fixtures/docs/**
       - public/docs-assets/**
+      - public/chrome/**
       - testdata/**
       - public/**
       - scripts/check-docs-renderer.sh

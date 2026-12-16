@@ -17,6 +17,7 @@ COPY Makefile iyi.mod iyi.sum docs.iyi ./
 COPY src ./src
 COPY scripts ./scripts
 COPY public/docs-assets ./public/docs-assets
+COPY public/chrome ./public/chrome
 RUN make build-docs IYI="$IYI"
 
 # Rebuild all four tools and bake twice without network, then exercise the

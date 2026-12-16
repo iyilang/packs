@@ -5,6 +5,7 @@ import std/json::{JSON, Any}
 import std/semantic_version::{SemanticVersion}
 import std/text
 import std/uri::{URI}
+import src/chrome::{Chrome}
 import src/markdown::{render_markdown, inline, markdown_text, inline_markdown}
 import src/imports::{get_line, import_line, example_module, root_name}
 
@@ -180,30 +181,17 @@ end
 
 
 def nav_link(href : String, label : String, current : String) : String
-  "<a class=\"nav-link\" href=\"#{href}\"#{current == href ? " aria-current=\"page\"" : ""}>#{label}</a>"
+  "<li><a href=\"#{href}\"#{current == href ? " aria-current=\"page\"" : ""}>#{label}</a></li>"
 end
 
-def header(shell : Bool, current : String = "") : String
-  "<header class=\"iyi-masthead\"><div class=\"iyi-masthead-inner\">" +
-    "<a class=\"iyi-wordmark\" href=\"https://iyi.dev/\" aria-label=\"iyi, home\"><img src=\"/docs-assets/mascot-28.webp\" alt=\"\" width=\"28\" height=\"26\"><span>iyi</span></a>" +
-    "<nav id=\"site-nav\" aria-label=\"Sections\"><ul>" +
-    "<li><a href=\"https://iyi.dev/why/\">Why iyi</a></li>" +
-    "<li><a href=\"https://guides.iyi.dev/\">Guides</a></li>" +
-    "<li><a href=\"https://iyi.dev/agents/\">Agents</a></li>" +
-    "<li><a href=\"https://iyi.dev/blog/\">Blog</a></li>" +
-    "<li><a href=\"https://iyi.dev/install/\">Install</a></li>" +
-    "<li><a href=\"https://try.iyi.dev/\">Try</a></li>" +
-    "<li><a href=\"https://docs.iyi.dev/\" aria-current=\"page\">Docs</a></li>" +
-    "<li><a href=\"https://packs.iyi.dev/\">Packages</a></li>" +
-    "<li><a href=\"https://forum.iyi.dev/\">Forum</a></li>" +
-    "<li><a href=\"https://github.com/iyilang/iyi\">GitHub</a></li>" +
-    "</ul></nav><button class=\"iyi-menu-toggle\" type=\"button\" aria-controls=\"site-nav\" aria-expanded=\"false\" aria-label=\"Toggle menu\">&#9776;</button></div></header>" +
-    "<nav class=\"iyi-secondary\" aria-label=\"Documentation\">" + nav_link("/browse", "Browse docs", current) + nav_link("/std", "Standard library", current) + nav_link("/packages", "Packages", current) +
-    "<form class=\"search-form search-form-compact\" action=\"/search\" method=\"get\"><label class=\"visually-hidden\" for=\"docs-search\">Search documentation</label><input class=\"search-input\" id=\"docs-search\" name=\"q\" type=\"search\" placeholder=\"Search documentation\"><button class=\"search-button\" type=\"submit\" aria-label=\"Search\">Search</button></form>" +
-    "<button class=\"nav-link theme-toggle\" type=\"button\" aria-label=\"Switch color scheme\" data-theme-toggle><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\" focusable=\"false\"><circle cx=\"8\" cy=\"8\" r=\"3\"></circle><path d=\"M8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.5 1.5M11.5 11.5L13 13M3 13l1.5-1.5M11.5 4.5L13 3\"></path></svg></button></nav>"
+def header(chrome : Chrome, current : String = "") : String
+  chrome.masthead("docs") +
+    "<div class=\"iyi-subbar\" aria-label=\"Documentation\"><div class=\"iyi-subbar-inner\"><div class=\"iyi-subbar-lead\"><ul class=\"iyi-subbar-links\">" +
+    nav_link("/browse", "Browse docs", current) + nav_link("/std", "Standard library", current) + nav_link("/packages", "Packages", current) +
+    "</ul></div><form class=\"iyi-search\" role=\"search\" action=\"/search\" method=\"get\"><label class=\"iyi-visually-hidden\" for=\"docs-search\">Search documentation</label><input class=\"iyi-search-input\" id=\"docs-search\" name=\"q\" type=\"search\" placeholder=\"Search documentation\" autocomplete=\"off\"><button class=\"iyi-search-button\" type=\"submit\">Search</button></form></div></div>"
 end
 
-def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "", current : String = "", canonical : String = "") : String
+def frame(title : String, body : String, shell : Bool, markdown : String = "", json : String = "", current : String = "", canonical : String = "", chrome : Chrome = Chrome.empty) : String
   twins = String.build do |html|
     unless markdown.empty?
       html << "<a href=\"" << escaped(markdown) << "\">Markdown</a>"
@@ -214,16 +202,7 @@ def frame(title : String, body : String, shell : Bool, markdown : String = "", j
   end
   content = shell ? body : "<div class=\"docs-wrap\">#{body}</div>"
   canonical_link = canonical.empty? ? "" : "<link rel=\"canonical\" href=\"#{escaped(canonical)}\">"
-  "<!doctype html><html lang=\"en\" data-theme=\"dark\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title>#{canonical_link}<link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><link rel=\"stylesheet\" href=\"/docs-assets/masthead.css\"><script src=\"/docs-assets/docs.js\" defer></script><script src=\"/docs-assets/masthead.js\" defer></script></head><body><div id=\"site\"><a class=\"skip\" href=\"#main\" data-astro-cid-ybatimd6>Skip to content</a>#{header(shell, current)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{footer(twins)}</div></body></html>"
-end
-
-def footer(twins : String) : String
-  "<footer class=\"colophon\" data-astro-cid-ybatimd6><div class=\"colophon-inner\" data-astro-cid-ybatimd6><div class=\"colophon-top\" data-astro-cid-ybatimd6>" +
-    "<div class=\"colophon-brand\" data-astro-cid-ybatimd6><a class=\"wordmark wordmark--large\" href=\"/\" data-astro-cid-ybatimd6><img src=\"/docs-assets/mascot-40.webp\" srcset=\"/docs-assets/mascot-40.webp 1x, /docs-assets/mascot-40@2x.webp 2x\" alt=\"The iyi mascot, a waving heart\" width=\"40\" height=\"37\" data-astro-cid-ybatimd6><span data-astro-cid-ybatimd6>iyi</span></a>" +
-    "<p data-astro-cid-ybatimd6><strong data-astro-cid-ybatimd6>iyi is Turkish for good.</strong> The API reference for the iyi standard library and community modules.</p></div>" +
-    "<nav class=\"colophon-links\" aria-label=\"Footer\" data-astro-cid-ybatimd6><ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/why/\" data-astro-cid-ybatimd6>Why iyi</a></li><li data-astro-cid-ybatimd6><a href=\"https://guides.iyi.dev/\" data-astro-cid-ybatimd6>Guides</a></li><li data-astro-cid-ybatimd6><a href=\"/\" data-astro-cid-ybatimd6>Docs</a></li></ul>" +
-    "<ul data-astro-cid-ybatimd6><li data-astro-cid-ybatimd6><a href=\"/packages\" data-astro-cid-ybatimd6>Packages</a></li><li data-astro-cid-ybatimd6><a href=\"https://github.com/iyilang/iyi\" data-astro-cid-ybatimd6>Source on GitHub</a></li><li data-astro-cid-ybatimd6><a href=\"https://iyi.dev/install/\" data-astro-cid-ybatimd6>Install iyi</a></li></ul></nav></div>" +
-    "<div class=\"docs-footer\">#{twins}</div></div></footer>"
+  "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>#{escaped(title)} | iyi docs</title>#{chrome.head}#{canonical_link}<link rel=\"stylesheet\" href=\"/docs-assets/docs.css\"><script src=\"/docs-assets/docs.js\" defer></script></head><body><div id=\"site\">#{header(chrome, current)}<main class=\"docs-container#{shell ? " has-shell" : ""}\" id=\"main\" tabindex=\"-1\">#{content}</main>#{chrome.footer(twins)}</div></body></html>"
 end
 
 def title_block(kind : String, title : String, description : String = "") : String
@@ -617,7 +596,7 @@ def markdown_member(member : Any, buffer : String::Builder) : Nil
 end
 
 pub class DocsRenderer
-  def initialize(@catalog : Any, @exports : Any, @canonical_origin : String = "")
+  def initialize(@catalog : Any, @exports : Any, @canonical_origin : String = "", @chrome : Chrome = Chrome.empty)
   end
 
   # Only catalog entries with built documentation are advertised. The
@@ -637,7 +616,7 @@ pub class DocsRenderer
       name = string(pack, "module")
       path = "/" + name
       next if name.empty? || path == "/search" || path == "/health" || path == "/robots.txt" || path == "/sitemap.xml"
-      next if path.starts_with?("/std/") || path.starts_with?("/docs-assets/") || machine_path?(path)
+      next if path.starts_with?("/std/") || path.starts_with?("/docs-assets/") || path.starts_with?("/chrome/") || machine_path?(path)
       paths << path
     end
     String.build do |xml|
@@ -769,7 +748,7 @@ pub class DocsRenderer
     prefix = path == "/" ? "" : path
     suffix = path == "/search" && !query.empty? ? "?q=" + URI.encode_www_form(query) : ""
     canonical = indexable && !@canonical_origin.empty? ? @canonical_origin + URI.encode_path(canonical_path.empty? ? path : canonical_path) : ""
-    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix, current, canonical), indexable)
+    DocsPage.new(status, "text/html; charset=utf-8", frame(title, html, shell, prefix + "/-/index.md" + suffix, prefix + "/-/exports.json" + suffix, current, canonical, @chrome), indexable)
   end
 
   private def compiler_version : String

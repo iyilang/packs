@@ -2,15 +2,16 @@ module docs_test
 
 import std/file::{File}
 import std/json::{JSON}
+import src/chrome::{Chrome}
 import src/docs_renderer::{DocsRenderer}
 import src/imports::{package_alias, get_line, import_path}
 
 bundle = JSON.parse(File.read("spec/fixtures/docs/bundle.json"))
-renderer = DocsRenderer.new(bundle["catalog"], bundle["exports"])
+renderer = DocsRenderer.new(bundle["catalog"], bundle["exports"], "", Chrome.load("public/chrome", "/chrome"))
 
 home = renderer.page("/")
 assert home.status == 200
-nav = home.body.split("<nav id=\"site-nav\"", 2)[1].split("</nav>", 2)[0]
+nav = home.body.split("<nav id=\"iyi-site-nav\"", 2)[1].split("</nav>", 2)[0]
 expected = [
   {"https://iyi.dev/why/", "Why iyi"}, {"https://guides.iyi.dev/", "Guides"},
   {"https://iyi.dev/agents/", "Agents"}, {"https://iyi.dev/blog/", "Blog"},
@@ -24,7 +25,7 @@ expected.each_with_index do |entry, i|
   assert links[i + 1].starts_with?(entry[0] + "\"")
   assert links[i + 1].includes?(">" + entry[1] + "</a>")
 end
-assert nav.includes?("href=\"https://docs.iyi.dev/\" aria-current=\"page\"")
+assert nav.includes?("data-nav=\"docs\" aria-current=\"page\"")
 assert home.body.includes?("github.com/iyilang/miyrate")
 assert home.body.includes?("std/json")
 
@@ -337,7 +338,7 @@ assert no_packages.status == 200
 assert no_packages.body.includes?("No community packages are documented here yet.")
 assert no_packages.body.includes?("href=\"/std\">Browse the standard library</a>")
 assert no_packages.body.includes?("https://github.com/iyilang/packs#importing-the-modules-on-github")
-assert no_packages.body.includes?("<a class=\"nav-link\" href=\"/packages\" aria-current=\"page\">Packages</a>")
+assert no_packages.body.includes?("<a href=\"/packages\" aria-current=\"page\">Packages</a>")
 assert !no_packages.body.includes?("https://packs.iyi.dev/\" data-astro-cid-ybatimd6>Packages")
 assert JSON.parse(grouped.page("/packages/-/exports.json").body)["modules"].as_a.empty?
 assert grouped.page("/packages/-/index.md").body.starts_with?("# Packages\n\nNo community packages are documented here yet.")
@@ -480,12 +481,13 @@ collision_catalog = JSON.parse(%({"modules":[
   {"module":"sitemap.xml","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
   {"module":"std/not-a-standard-module","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
   {"module":"docs-assets/docs.css","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
+  {"module":"chrome/theme.js","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
   {"module":"github.com/example/pkg/-/index.md","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]},
   {"module":"github.com/example/pkg","versions":[{"tag":"v1.0.0","docs":{"status":"built"}}]}
 ],"std":{"modules":[{"module":"std/-/index.md","status":"built"}]}}))
 collision_sitemap = DocsRenderer.new(collision_catalog, bundle["exports"]).sitemap("https://docs.iyi.dev")
 assert collision_sitemap.includes?("<loc>https://docs.iyi.dev/github.com/example/pkg</loc>")
-["search", "health", "robots.txt", "sitemap.xml", "std/not-a-standard-module", "docs-assets/docs.css",
+["search", "health", "robots.txt", "sitemap.xml", "std/not-a-standard-module", "docs-assets/docs.css", "chrome/theme.js",
  "github.com/example/pkg/-/index.md", "std/-/index.md"].each do |path|
   assert !collision_sitemap.includes?("<loc>https://docs.iyi.dev/#{path}</loc>")
 end
