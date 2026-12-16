@@ -130,12 +130,12 @@ def _size_exceeded(root, pids=()):
         fd_dir = PROC / str(pid) / 'fd'
         try:
             descriptors = list(fd_dir.iterdir())
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError):
             continue
         for descriptor in descriptors:
             try:
                 info = descriptor.stat()
-            except FileNotFoundError:
+            except (FileNotFoundError, PermissionError):
                 continue
             if info.st_dev == scratch_device and info.st_nlink == 0:
                 key = (info.st_dev, info.st_ino)
@@ -146,6 +146,13 @@ def _size_exceeded(root, pids=()):
                     if total > MAX_SCRATCH or count > MAX_ENTRIES:
                         return True
     return False
+
+
+def _scratch_exceeded(root, pids, baseline):
+    # statvfs includes allocated tmpfs pages retained by unlinked open files,
+    # including descriptors hidden by the kernel's ptrace permission check.
+    return (_size_exceeded(root, pids) or
+            _allocated_bytes(root) - baseline > MAX_SCRATCH)
 
 
 def _own_tree(root, uid):
@@ -305,8 +312,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         if _phase_rss(pids) > MAX_PHASE_RSS:
                             failure = 'sandbox aggregate memory exceeded its limit'
                             break
-                        if (_size_exceeded(root, pids) or
-                                _allocated_bytes(root) - scratch_baseline > MAX_SCRATCH):
+                        if _scratch_exceeded(root, pids, scratch_baseline):
                             failure = 'sandbox scratch exceeded its limit'
                             break
                         if not selector.get_map():

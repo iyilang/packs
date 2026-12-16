@@ -36,12 +36,16 @@ if sys.argv[1] == 'scratch-unlinked':
     with open(os.path.join(os.environ['HOME'], 'budget-probe-started'), 'w') as marker:
         marker.write('scratch-unlinked')
     descriptors = []
+    chunk = b'x' * (1024 * 1024)
     for index in range(13):
         path = os.path.join(os.environ['HOME'], 'unlinked-' + str(index))
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         descriptors.append(fd)
-        os.ftruncate(fd, 60 * 1024 * 1024)
         os.unlink(path)
+        for _ in range(60):
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(fd, view):]
     time.sleep(30)
     sys.exit(1)
 

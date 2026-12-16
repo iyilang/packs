@@ -2,6 +2,7 @@ import os
 import signal
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,6 +12,39 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_inaccessible_descriptors_still_use_allocated_tmpfs_bytes(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
+            scratch = Path(root)
+            fd_dir = Path(proc_root) / '123/fd'
+            fd_dir.mkdir(parents=True)
+            descriptor = fd_dir / '3'
+            descriptor.touch()
+            real_iterdir = Path.iterdir
+            real_stat = Path.stat
+
+            for denied in ('directory', 'descriptor'):
+                def iterdir(path):
+                    if path == fd_dir and denied == 'directory':
+                        raise PermissionError('ptrace denied')
+                    return real_iterdir(path)
+
+                def stat(path, *args, **kwargs):
+                    if path == descriptor and denied == 'descriptor':
+                        raise PermissionError('ptrace denied')
+                    return real_stat(path, *args, **kwargs)
+
+                with self.subTest(denied=denied), \
+                     mock.patch.object(docs_confine, 'PROC', Path(proc_root)), \
+                     mock.patch.object(Path, 'iterdir', iterdir), \
+                     mock.patch.object(Path, 'stat', stat):
+                    self.assertFalse(docs_confine._size_exceeded(scratch, [123]))
+                    with mock.patch.object(os, 'statvfs', return_value=types.SimpleNamespace(
+                            f_blocks=100 + docs_confine.MAX_SCRATCH + 1, f_bfree=0, f_frsize=1)):
+                        self.assertTrue(docs_confine._scratch_exceeded(scratch, [123], 100))
+                    with mock.patch.object(os, 'statvfs', return_value=types.SimpleNamespace(
+                            f_blocks=100 + docs_confine.MAX_SCRATCH, f_bfree=0, f_frsize=1)):
+                        self.assertFalse(docs_confine._scratch_exceeded(scratch, [123], 100))
+
     def test_aggregate_rss_counts_all_processes(self):
         with tempfile.TemporaryDirectory() as root:
             proc = Path(root)
