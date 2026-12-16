@@ -368,6 +368,20 @@ class PostgresIntegration(unittest.TestCase):
         self.assertIsNone(self.worker.claim("one"))
         self.assertTrue(self.db.rows("SELECT capacity_until IS NOT NULL AS set FROM docs_settings")[0]["set"])
 
+    def test_transport_failure_backoff_schedule(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        self.assertTrue(self.db.lease("one"))
+        for expected in (60, 600, 3600):
+            build = self.worker.claim("one")
+            self.worker.fail_transport(build, 1)
+            row = self.db.rows("""
+                SELECT EXTRACT(EPOCH FROM (next_attempt_at-now())) AS remaining FROM docs_builds
+            """)[0]
+            self.assertGreater(float(row["remaining"]), expected - 10)
+            self.assertLessEqual(float(row["remaining"]), expected)
+            self.db.query("UPDATE docs_builds SET next_attempt_at=now()-interval '1 second'")
+
     def test_discovery_tracks_selected_versions(self):
         self.module()
         first = [{"tag": TAG, "object": COMMIT}]

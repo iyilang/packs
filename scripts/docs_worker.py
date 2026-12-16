@@ -585,7 +585,7 @@ class Worker:
 
     def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay="", attempts=1):
         # Finish and settle in one statement so a restart cannot settle twice.
-        self.db.query("""
+        settled = self.db.query("""
             WITH finished AS (
               UPDATE docs_builds SET state=:'state',kind=:'kind',reason=:'reason',attempts=:'attempts'::integer,
                 record=NULLIF(:'record',''),export_sha256=NULLIF(:'digest',''),
@@ -609,6 +609,8 @@ class Worker:
         """, id=build["id"], state=state, kind=kind, reason=reason[:1024], record=record,
                       digest=digest, size=size, seconds=seconds, delay=delay, attempts=attempts,
                       holder=self.holder or "")
+        if int(settled) != (3 if build["origin"] == "request" else 2):
+            raise RuntimeError("budget reservation could not be settled")
 
     def complete_build(self, build, result, seconds):
         record, export, _ = result
