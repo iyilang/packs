@@ -26,7 +26,7 @@ pub struct ModulePage
   def initialize(@pack : Package, @versions : Array(Version), @selected : Version?, @explicit : Bool, @users : Array(Package), locator : DocsLocator)
     selected = @selected
     tag = selected ? selected.tag : ""
-    @docs = @pack.kind == "application" ? DocsState.new("not_built", "application") : locator.version(@pack.module, tag, @pack.license)
+    @docs = @pack.kind == "application" ? DocsState.new("none", "application") : locator.version(@pack.module, tag, @pack.license)
     manifest = selected ? selected.manifest : nil
     path = (manifest ? manifest.module : nil) || @pack.module
     @alias_name = package_alias(path)

@@ -246,7 +246,8 @@ assert !application.body.includes?("iyi get") && !application.body.includes?("Re
 application_json = JSON.parse(get(app, "/github.com/owner/beta/-/module.json")[1])
 assert application_json["kind"].as_s == "application"
 assert application_json["install"].raw.nil?
-assert application_json["docs"]["state"].as_s == "not_built"
+assert application_json["docs"]["state"].as_s == "none"
+assert application_json["docs"]["reason"].as_s == "application"
 
 # A catalog that cannot be read is a 503 page, not a crash.
 db.close
