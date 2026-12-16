@@ -1,0 +1,84 @@
+"""Exercise the docs schema against a migrated disposable PostgreSQL database."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+from urllib.parse import unquote, urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = json.loads((ROOT / 'spec/fixtures/docs/module-paths.json').read_text())
+
+
+def literal(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+class DocsDatabaseTest(unittest.TestCase):
+    def test_checks_and_privileges(self):
+        url = os.environ.get('PACKS_TEST_DATABASE_URL')
+        if not url:
+            self.skipTest('PACKS_TEST_DATABASE_URL is not set')
+        statements = ['BEGIN;']
+        for key, function, expected in (
+            ('valid_modules', 'docs_valid_module', 'true'),
+            ('invalid_modules', 'docs_valid_module', 'false'),
+            ('valid_tags', 'docs_valid_tag', 'true'),
+            ('invalid_tags', 'docs_valid_tag', 'false'),
+        ):
+            for value in FIXTURES[key]:
+                statements.append(
+                    "DO $$ BEGIN IF %s(%s) IS DISTINCT FROM %s THEN RAISE EXCEPTION 'fixture mismatch'; END IF; END $$;"
+                    % (function, literal(value), expected)
+                )
+        statements.append("""
+INSERT INTO docs_modules (module, source, repo, name, kind)
+VALUES ('github.com/fixture/module', 'catalog', 'fixture/module', 'fixture', 'application');
+INSERT INTO docs_builds (module, tag, commit_sha, compiler, pipeline, origin, priority)
+VALUES ('github.com/fixture/module', 'v1.0.0', repeat('a',40), '0.22.0', repeat('b',64), 'catalog', 1);
+SET LOCAL ROLE docs_web;
+SELECT module, tag, state FROM docs_requests;
+INSERT INTO docs_requests (module, tag) VALUES ('github.com/fixture/module', 'v1.0.0');
+UPDATE docs_requests SET requested_at = now() WHERE module = 'github.com/fixture/module';
+SELECT state, kind, reason FROM docs_builds;
+DO $$ BEGIN
+  BEGIN UPDATE docs_requests SET state = 'invalid'; RAISE EXCEPTION 'state update was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN INSERT INTO docs_builds (module) VALUES ('github.com/fixture/module'); RAISE EXCEPTION 'build insert was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM record FROM docs_builds; RAISE EXCEPTION 'record read was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM attempts, next_attempt_at FROM docs_requests; RAISE EXCEPTION 'retry read was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM * FROM listed; RAISE EXCEPTION 'listed read was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+SET LOCAL ROLE docs_worker;
+UPDATE docs_requests SET attempts = 1, next_attempt_at = now(), reason_kind = 'application';
+DO $$ BEGIN
+  BEGIN DELETE FROM docs_requests; RAISE EXCEPTION 'worker delete was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+  BEGIN INSERT INTO docs_modules (module, source, repo, name) VALUES ('github.com/o/a..b', 'catalog', 'x', 'x'); RAISE EXCEPTION 'bad module accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN INSERT INTO docs_requests (module, tag) VALUES ('github.com/o/p', 'v1.0.0-01'); RAISE EXCEPTION 'bad tag accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE docs_modules SET kind = 'other'; RAISE EXCEPTION 'bad kind accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+ROLLBACK;
+""")
+        parsed = urlsplit(url)
+        env = {**os.environ, 'PGHOST': parsed.hostname or '', 'PGPORT': str(parsed.port or 5432),
+               'PGUSER': unquote(parsed.username or ''), 'PGPASSWORD': unquote(parsed.password or ''),
+               'PGDATABASE': parsed.path.lstrip('/'), 'PGSSLMODE': 'disable'}
+        result = subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
+                                input='\n'.join(statements), text=True, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
