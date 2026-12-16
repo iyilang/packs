@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from docs_db import Database
-from docs_worker import Builder, Worker, manifest_identity, validate_result
+from docs_worker import Builder, Worker, manifest_identity, run_publisher, validate_result
 from fake_docs_builder import FakeBuilder, start
 
 MODULE = "github.com/example/pkg"
@@ -269,6 +270,31 @@ class PostgresIntegration(unittest.TestCase):
                 thread.join()
         self.assertEqual(errors, [])
 
+    def test_publication_timeout_then_next_tick_succeeds(self):
+        class HealthyBuilder:
+            compiler = FakeBuilder.compiler
+            pipeline = PIPELINE
+
+            def admit(self):
+                return "fixture"
+
+        worker = Worker(self.db, self.store, HealthyBuilder())
+        commands = [
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            [sys.executable, "-c", "print('{\"published\":true,\"generation\":\"next\"}')"],
+        ]
+
+        def publication(deadline=None):
+            command = commands.pop(0)
+            return run_publisher({}, timeout=0.1 if commands else 5, command=command)
+
+        with patch.object(worker, "publication", side_effect=publication):
+            with self.assertRaises(TimeoutError):
+                worker.tick()
+            result = worker.tick()
+        self.assertTrue(result["publication"]["published"])
+        self.assertEqual(result["publication"]["generation"], "next")
+
     def test_budget_reservation_settlement_and_capacity(self):
         self.module()
         self.db.query("""
@@ -407,7 +433,9 @@ class PostgresIntegration(unittest.TestCase):
                 store.create(attestation, json.dumps({"pipeline": PIPELINE}).encode())
                 builder = Builder("http://127.0.0.1:" + str(server.server_port),
                                   PIPELINE, FakeBuilder.compiler, store, token_provider=lambda _: "fixture")
-                worker = Worker(self.db, store, builder, requests=True, root=root, docs_dir=mount)
+                from docs_remote_publish import publish
+                worker = Worker(self.db, store, builder, requests=True, root=root, docs_dir=mount,
+                                publisher=publish)
                 self.db.query("""
                     INSERT INTO categories(slug,name,description,icon,position)
                     VALUES ('fixture','Fixture','','',1);

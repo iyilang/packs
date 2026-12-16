@@ -9,7 +9,9 @@ import logging
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -256,11 +258,43 @@ def remote_versions(module):
         raise
 
 
+def run_publisher(payload, timeout=300, command=None):
+    """Bound publication, including all remote I/O, in a killable process group."""
+    command = command or [sys.executable, str(Path(__file__).resolve()), "--publish"]
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out, _ = process.communicate(json.dumps(payload).encode(), timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise TimeoutError("publication deadline exceeded") from error
+    if process.returncode != 0:
+        raise RuntimeError("publication subprocess failed")
+    result = _json(out)
+    if not isinstance(result, dict) or type(result.get("published")) is not bool:
+        raise ValueError("invalid publisher response")
+    return result
+
+
+def publish_child():
+    from docs_remote_publish import publish
+    payload = _json(sys.stdin.buffer.read(65537))
+    result = publish(payload["bucket"], payload["std_dir"], payload["catalog_source"],
+                     payload["target"], payload["plan_path"], payload["results_dir"],
+                     payload["image"], pin_generation=payload["pin_generation"])
+    sys.stdout.write(json.dumps(result, separators=(",", ":")))
+
+
 class Worker:
     def __init__(self, db, store, builder, requests=False, budgets=(28800, 14400, 7200),
-                 root=Path("/opt/docs"), docs_dir=Path("/docs-store")):
+                 root=Path("/opt/docs"), docs_dir=Path("/docs-store"), publisher=None):
         self.db, self.store, self.builder = db, store, builder
         self.root, self.docs_dir = Path(root), Path(docs_dir)
+        self.publisher = publisher
         self.requests = requests
         self.budgets = budgets
         self.compiler = builder.compiler["version"]
@@ -584,10 +618,21 @@ class Worker:
         self._finish(build, seconds, "queued", "transport", "builder transport failed",
                      delay=delay, attempts=attempts)
 
-    def publication(self, pin=None):
-        from docs_remote_publish import publish
-        std_dir = self.root / "std"
-        target = (self.root / "compiler-target").read_text().strip()
+    def publish(self, plan_path=None, results_dir=None, pin=None, timeout=300):
+        payload = {"bucket": os.environ["DOCS_BUCKET"], "std_dir": str(self.root / "std"),
+                   "catalog_source": "https://packs.iyi.dev/packages.json",
+                   "target": (self.root / "compiler-target").read_text().strip() if not pin else None,
+                   "plan_path": str(plan_path) if plan_path else None,
+                   "results_dir": str(results_dir) if results_dir else None,
+                   "image": self.pipeline, "pin_generation": pin}
+        if self.publisher is not None:
+            return self.publisher(payload["bucket"], self.root / "std", payload["catalog_source"],
+                                  payload["target"], plan_path, results_dir, self.pipeline,
+                                  gcs=self.store, publisher=str(self.root / "bin" / "docs_publish"),
+                                  pin_generation=pin)
+        return run_publisher(payload, timeout=timeout)
+
+    def publication(self, pin=None, deadline=None):
         all_modules = self.db.rows("""
             SELECT * FROM docs_modules WHERE NOT hidden AND kind='package' ORDER BY module
         """)
@@ -665,16 +710,16 @@ class Worker:
                 plan["modules"].append(package)
             plan_path = root / "plan.json"
             plan_path.write_text(json.dumps(plan))
-            answer = publish(os.environ["DOCS_BUCKET"], std_dir, "https://packs.iyi.dev/packages.json",
-                             target, plan_path, result_dir, self.pipeline,
-                             gcs=self.store, publisher=str(self.root / "bin" / "docs_publish"),
-                             pin_generation=pin or None)
+            timeout = min(300, deadline - time.monotonic()) if deadline is not None else 300
+            if timeout <= 0:
+                raise TimeoutError("no time left for publication")
+            answer = self.publish(plan_path, result_dir, pin=pin or None, timeout=timeout)
         if answer.get("published"):
             self.db.query("""
                 UPDATE docs_settings SET generation=:'generation',published_at=now()
             """, generation=answer["generation"])
             began = time.monotonic()
-            while time.monotonic() - began < 120:
+            while time.monotonic() - began < 120 and (deadline is None or time.monotonic() < deadline):
                 self.check_fuse()
                 if self.fuse["generation"] == answer["generation"]:
                     self.fuse["lag_seconds"] = int(time.monotonic() - began)
@@ -748,9 +793,7 @@ class Worker:
         try:
             pin = os.environ.get("DOCS_PIN_GENERATION", "")
             if pin:
-                from docs_remote_publish import publish
-                result = publish(os.environ["DOCS_BUCKET"], None, None, None, None, None, None,
-                                 gcs=self.store, pin_generation=pin)
+                result = self.publish(pin=pin, timeout=min(300, max(1, start + 1680 - time.monotonic())))
                 if result.get("published"):
                     self.db.query("UPDATE docs_settings SET generation=:'generation',published_at=now()",
                                   generation=result["generation"])
@@ -771,7 +814,7 @@ class Worker:
             """)[0]["due"]
             if due:
                 self.sync_catalog()
-            deadline = start + 690
+            deadline = start + 500
             self.db.query("""
                 UPDATE docs_builds SET state='queued',next_attempt_at=now(),
                   reason='builder did not return before recovery'
@@ -819,7 +862,9 @@ class Worker:
             if lease_lost.is_set():
                 raise LeaseLost("worker lease lost")
             self.require_lease()
-            publication = self.publication()
+            if time.monotonic() >= start + 1680:
+                raise TimeoutError("no time left for publication")
+            publication = self.publication(deadline=start + 1680)
             if not self.activity and not publication.get("published"):
                 return None
             return {"completed": completed, "publication": publication}
@@ -853,7 +898,8 @@ def configured_worker():
     store = GCS(values["DOCS_BUCKET"])
     return Worker(Database(values["DATABASE_URL"]), store,
                   Builder(values["DOCS_BUILDER_URL"], pipeline, compiler, store),
-                  requests=values["DOCS_REQUESTS"] == "1", budgets=budgets)
+                  requests=values["DOCS_REQUESTS"] == "1", budgets=budgets,
+                  docs_dir=Path(os.environ.get("DOCS_DIR", "/docs-store")))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -911,4 +957,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--publish"]:
+        publish_child()
+    else:
+        main()
