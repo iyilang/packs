@@ -1,0 +1,138 @@
+module src/docs_requests
+
+import db
+import pg
+import db/db/core::{Database}
+import db/db/errors::{DBError}
+import std/mutex::{Mutex}
+import src/docs_renderer::{DocsTarget, DocsRequestState}
+
+# All input is bound as SQL parameters. The docs_web role cannot modify build
+# or worker state. A missing database affects only paths absent from the index.
+STATUS = "SELECT r.state, r.reason_kind, r.reason, " +
+  "COALESCE(b.state,''), COALESCE(b.tag,''), " +
+  "COALESCE(EXTRACT(EPOCH FROM now()-b.started_at)::bigint,0), " +
+  "(SELECT count(*) FROM docs_builds q WHERE q.state='queued' AND (q.priority > b.priority OR (q.priority = b.priority AND q.enqueued_at < b.enqueued_at))), " +
+  "COALESCE(to_char(s.capacity_until AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),''), " +
+  "(SELECT count(*) FROM docs_requests q WHERE q.state IN ('queued','checking') AND q.requested_at < r.requested_at), " +
+  "(r.state = 'invalid' AND r.updated_at < now() - interval '24 hours') " +
+  "FROM docs_requests r LEFT JOIN docs_builds b ON b.id=r.build_id CROSS JOIN docs_settings s WHERE r.module=$1 AND r.tag=$2"
+
+ENQUEUE = "INSERT INTO docs_requests (module,tag) SELECT $1,$2 " +
+  "WHERE (SELECT count(*) FROM docs_requests WHERE state IN ('queued','checking')) < 500 " +
+  "AND (SELECT count(*) FROM docs_requests WHERE requested_at > now() - interval '1 minute') < 60 " +
+  "AND (SELECT count(*) FROM docs_requests WHERE owner=split_part($1,'/',2) AND state IN ('queued','checking')) < 20 " +
+  "ON CONFLICT (module,tag) DO NOTHING RETURNING 1::bigint"
+
+RECHECK = "UPDATE docs_requests SET requested_at=now() WHERE module=$1 AND tag=$2 AND state='invalid' AND updated_at < now()-interval '24 hours' RETURNING 1::bigint"
+
+alias StatusRow = Tuple(String, String, String, String, String, Int64, Int64, String, Int64, Bool)
+
+def unavailable : DocsRequestState
+  DocsRequestState.new(503, 60, "Builds unavailable", "Documentation builds are unavailable right now.")
+end
+
+def queued(position : Int64) : DocsRequestState
+  DocsRequestState.new(202, 5, "Queued", "Your request is number #{position + 1} in line.")
+end
+
+private class RequestConnection
+  getter url : String
+  property database : Database?
+
+  def initialize(@url : String)
+    @database = nil
+  end
+end
+
+# A single process-wide pool is opened lazily, so database outages cannot
+# prevent the index from serving and a later request can retry opening it.
+pub class DocsRequestClient
+  @connection : Mutex(RequestConnection)
+
+  def initialize(url : String)
+    @connection = Mutex.new { RequestConnection.new(url) }
+  end
+
+  def request_state(target : DocsTarget) : DocsRequestState
+    database = @connection.get do |state|
+      if existing = state.database
+        existing
+      else
+        opened = Db.open(state.url)
+        if opened.is_a?(DBError)
+          nil
+        else
+          state.database = opened
+          opened
+        end
+      end
+    end.or_panic
+    return unavailable unless database
+    fetch_state(database, target)
+  end
+end
+
+def fetch_state(database : Database, target : DocsTarget) : DocsRequestState
+  result = database.query_one?(STATUS, target.module_name, target.tag, as: StatusRow)
+  return unavailable if result.is_a?(DBError)
+  if result.nil?
+    inserted = database.query_one?(ENQUEUE, target.module_name, target.tag, as: Int64)
+    return unavailable if inserted.is_a?(DBError)
+    result = database.query_one?(STATUS, target.module_name, target.tag, as: StatusRow)
+    return unavailable if result.is_a?(DBError)
+    if result.nil?
+      return DocsRequestState.new(429, 60, "Too many requests", "Too many new requests. Please try again shortly.")
+    end
+  end
+  row = result.as(StatusRow)
+  if row[0] == "invalid" && row[9]
+    updated = database.query_one?(RECHECK, target.module_name, target.tag, as: Int64)
+    return unavailable if updated.is_a?(DBError)
+    return queued(row[8]) if updated
+  end
+  render_state(target, row)
+end
+
+pub def render_state(target : DocsTarget, row : StatusRow) : DocsRequestState
+  state, reason, detail, build, tag, elapsed, position, capacity, request_position, _ = row
+  if state == "invalid"
+    case reason
+    when "not_found"
+      return DocsRequestState.new(404, 0, "Repository not found", "The repository was not found on GitHub, or it is private.")
+    when "not_module"
+      return DocsRequestState.new(404, 0, "Not an iyi module", detail.empty? ? "The repository is not an iyi module." : detail)
+    when "no_releases"
+      return DocsRequestState.new(404, 0, "No releases", "This module has no vMAJOR.MINOR.PATCH tags.")
+    when "version_not_found"
+      return DocsRequestState.new(404, 0, "Version not found", "This module has no such tag.")
+    when "outside_window"
+      return DocsRequestState.new(404, 0, "Release outside the documented window", "Only the newest 8 releases are documented.")
+    when "hidden"
+      return DocsRequestState.new(404, 0, "Module hidden", "This module is hidden from the iyi catalog.")
+    when "application"
+      return DocsRequestState.new(404, 0, "Application", "This is an application, not a package, so there are no API docs to build.")
+    else
+      return unavailable
+    end
+  end
+  if reason == "upstream_error"
+    return DocsRequestState.new(202, 60, "Retrying GitHub", "GitHub did not answer; retrying.")
+  end
+  return DocsRequestState.new(202, 5, "Checking GitHub", "Checking #{target.module_name} on GitHub.") if state == "checking"
+  if state == "linked"
+    case build
+    when "queued"
+      unless capacity.empty?
+        return DocsRequestState.new(202, 300, "Build capacity reached", "Today's build capacity is used; builds resume after #{capacity} UTC.")
+      end
+      return DocsRequestState.new(202, 5, "Build queued", "This build is number #{position + 1} in the build queue.")
+    when "building"
+      return DocsRequestState.new(202, 5, "Building documentation", "Building #{target.module_name}@#{tag}, started #{elapsed} seconds ago.")
+    when "built", "empty", "failed"
+      return DocsRequestState.new(202, 5, "Publishing", "The build finished and is being published.")
+    end
+    return unavailable
+  end
+  queued(request_position)
+end

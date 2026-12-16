@@ -2,6 +2,7 @@ module src/docs_renderer
 
 import std/html::{HTML}
 import std/json::{JSON, Any}
+import std/regex::{Regex}
 import std/semantic_version::{SemanticVersion}
 import std/text
 import std/uri::{URI}
@@ -595,6 +596,60 @@ def markdown_member(member : Any, buffer : String::Builder) : Nil
   buffer << "\n" << doc << "\n" unless doc.empty?
 end
 
+# A parsed request target carries no database or filesystem capabilities and
+# is shared by the native server and the wasm renderer.
+pub struct DocsTarget
+  getter module_name : String
+  getter tag : String
+  getter subpath : String
+
+  def initialize(@module_name : String, @tag : String, @subpath : String)
+  end
+end
+
+pub struct DocsRequestState
+  getter status : Int32
+  getter refresh : Int32
+  getter title : String
+  getter detail : String
+
+  def initialize(@status : Int32, @refresh : Int32, @title : String, @detail : String)
+  end
+end
+
+pub def parse_docs_target(path : String) : DocsTarget?
+  return nil unless path.starts_with?("/github.com/")
+  parts = path[1, path.size - 1].split('/')
+  return nil if parts.size < 3
+  owner = parts[1]
+  repo_tag = parts[2].split('@', 2)
+  repo = repo_tag[0]
+  return nil unless owner.matches?(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/)
+  return nil unless repo.matches?(/^[a-z0-9][a-z0-9._-]{0,99}$/)
+  return nil if repo.includes?("..")
+  tag = repo_tag.size == 2 ? repo_tag[1] : ""
+  used = 3
+  version = ""
+  # The major version is part of the module only when no tag preceded it.
+  if tag.empty? && parts.size > 3
+    version_tag = parts[3].split('@', 2)
+    if version_tag[0].matches?(/^v(?:[2-9]|[1-9][0-9]+)$/)
+      return nil unless version_tag[0][1, version_tag[0].size - 1].to_i?
+      version = "/" + version_tag[0]
+      tag = version_tag.size == 2 ? version_tag[1] : ""
+      return nil if version_tag.size == 2 && tag.empty?
+      used = 4
+    end
+  end
+  return nil if repo_tag.size == 2 && tag.empty?
+  unless tag.empty?
+    return nil unless tag.matches?(/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/)
+    return nil unless SemanticVersion.parse?(tag[1, tag.size - 1])
+  end
+  subpath = parts.size > used ? parts[used, parts.size - used].join("/") : ""
+  DocsTarget.new("github.com/" + owner + "/" + repo + version, tag, subpath)
+end
+
 pub class DocsRenderer
   def initialize(@catalog : Any, @exports : Any, @canonical_origin : String = "", @chrome : Chrome = Chrome.empty)
   end
@@ -611,6 +666,7 @@ pub class DocsRenderer
       paths << path unless machine_path?(path)
     end
     items(@catalog, "modules").each do |pack|
+      next unless listed_package?(pack)
       version = latest_version(pack)
       next unless version && string(field(version, "docs"), "status") == "built"
       name = string(pack, "module")
@@ -645,6 +701,7 @@ pub class DocsRenderer
     needed = [] of String
     if path == "/search" && !query.empty?
       items(@catalog, "modules").each do |pack|
+        next unless listed_package?(pack)
         if version = latest_version(pack)
           docs = field(version, "docs")
           if string(docs, "status") == "built"
@@ -756,8 +813,39 @@ pub class DocsRenderer
     version.empty? ? string(field(@catalog, "std"), "compiler") : version
   end
 
+  private def listed_package?(pack : Any) : Bool
+    listed = field(pack, "listed")
+    (!listed || listed.as_bool? != false) && string(pack, "kind") != "application"
+  end
+
   private def community_packages : Array(Any)
-    items(@catalog, "modules").sorted_by { |pack| string(pack, "module") }
+    items(@catalog, "modules").select { |pack| listed_package?(pack) }.sorted_by { |pack| string(pack, "module") }
+  end
+
+  # A missing version may be requested; a missing type within an existing
+  # version remains a normal 404 rather than scheduling another build.
+  def missing_target(path : String) : DocsTarget?
+    target = parse_docs_target(path)
+    return nil unless target
+    pack = items(@catalog, "modules").find { |item| string(item, "module") == target.module_name }
+    if pack
+      return nil if target.tag.empty?
+      return nil if items(pack, "versions").any? { |version| string(version, "tag") == target.tag }
+    end
+    target
+  end
+
+  def build_state_page(target : DocsTarget, state : DocsRequestState) : DocsPage
+    detail = "<section class=\"docs-page\">" + title_block("documentation", state.title) + "<p>" + escaped(state.detail) + "</p>"
+    if state.title == "Release outside the documented window"
+      detail += "<p>" + link("/" + target.module_name, "View the latest release") + "</p>"
+    end
+    detail += "</section>"
+    body = frame(state.title, detail, false, "", "", "", "", @chrome)
+    meta = "<meta name=\"robots\" content=\"noindex, nofollow\">"
+    meta += "<meta http-equiv=\"refresh\" content=\"#{state.refresh}\">" if state.refresh > 0
+    body = body.gsub("</head>", meta + "</head>")
+    DocsPage.new(state.status, "text/html; charset=utf-8", body)
   end
 
   # The standard library index on its own page and on the home, browse and
@@ -831,7 +919,12 @@ pub class DocsRenderer
       html << "</section>"
     end
     current = path == "/browse" || path == "/std" ? path : ""
-    respond(title, path, format, content, text, @catalog, false, 200, query, current, path != "/search")
+    data = @catalog
+    if format == "json"
+      data = JSON.parse(@catalog.to_json)
+      data.as_h["modules"] = Any.new(packages)
+    end
+    respond(title, path, format, content, text, data, false, 200, query, current, path != "/search")
   end
 
   # Results in three kinds, each shown only when it has any: community
@@ -918,7 +1011,12 @@ pub class DocsRenderer
       end
       html << "</section>"
     end
-    respond(title, "/search", format, content, text, @catalog, false, 200, query)
+    data = @catalog
+    if format == "json"
+      data = JSON.parse(@catalog.to_json)
+      data.as_h["modules"] = Any.new(community_packages)
+    end
+    respond(title, "/search", format, content, text, data, false, 200, query)
   end
 
   # The community packages this catalog documents, or an explicit empty state
@@ -945,6 +1043,7 @@ pub class DocsRenderer
     hits = [] of Tuple(String, String, String)
     needle = query.downcase
     items(@catalog, "modules").each do |pack|
+      next unless listed_package?(pack)
       version = latest_version(pack)
       next unless version
       docs = field(version, "docs")
@@ -1166,7 +1265,8 @@ pub class DocsRenderer
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
     html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected, tag, module_name)}<div class=\"docs-main\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div>"
-    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages", package == "std" || base == "/" + package, selected)
+    indexable = package == "std" || (pack && listed_package?(pack) && base == "/" + package)
+    respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages", !!indexable, selected)
   end
 
   private def package_content(package : String, import_package : String, tag : String, exp : Any, base : String, pack : Any?, record : Any?) : String

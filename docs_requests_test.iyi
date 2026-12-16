@@ -1,0 +1,88 @@
+module docs_requests_test
+
+import std/json::{JSON}
+import std/env::{ENV}
+import std/file::{File}
+import src/docs_renderer::{DocsRenderer, DocsTarget, DocsRequestState, parse_docs_target}
+import src/docs_requests::{render_state, DocsRequestClient}
+
+catalog = JSON.parse(%({"modules":[],"std":{"modules":[],"exports":{}}}))
+renderer = DocsRenderer.new(catalog, JSON.parse(%({})))
+target = parse_docs_target("/github.com/example/library/v10@v10.2.3-rc.1+build/types/Foo") || raise "target did not parse"
+assert target.module_name == "github.com/example/library/v10"
+assert target.tag == "v10.2.3-rc.1+build"
+assert target.subpath == "types/Foo"
+
+# The pipeline's shared fixture is supplied by P2. A scratch override lets
+# this test run before that slice is integrated.
+fixture_path = ENV["DOCS_MODULE_PATH_FIXTURE"]? || "spec/fixtures/docs/module-paths.json"
+fixtures = JSON.parse(File.read(fixture_path))
+fixtures["urls"].as_a.each do |fixture|
+  parsed = parse_docs_target(fixture["path"].as_s)
+  expected = fixture["module"]
+  if expected.raw.nil?
+    assert parsed.nil?
+  else
+    actual = parsed || raise "fixture URL did not parse"
+    assert actual.module_name == expected.as_s
+    assert actual.tag == fixture["tag"].as_s
+    assert actual.subpath == fixture["subpath"].as_s
+  end
+end
+fixtures["valid_tags"].as_a.each do |entry|
+  tag = entry.as_s
+  parsed = parse_docs_target("/github.com/o/p@" + tag) || raise "valid tag did not parse"
+  assert parsed.tag == tag
+end
+fixtures["invalid_tags"].as_a.each do |entry|
+  tag = entry.as_s
+  # A slash starts a route subpath and is not part of the supplied tag.
+  next if tag.includes?("/")
+  assert parse_docs_target("/github.com/o/p@" + tag).nil?
+end
+["/github.com/Example/library", "/github.com/example/-bad", "/github.com/example/repo@", "/github.com/example/repo@v01.2.3", "/github.com/example/repo@latest", "/github.com/a", "/std/json"].each do |path|
+  assert parse_docs_target(path).nil?
+end
+
+cases = [
+  {"queued", "", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 202, 5, "Queued"},
+  {"checking", "", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 202, 5, "Checking GitHub"},
+  {"queued", "upstream_error", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 202, 60, "Retrying GitHub"},
+  {"linked", "", "", "queued", "v1.0.0", 0_i64, 2_i64, "", 0_i64, false, 202, 5, "Build queued"},
+  {"linked", "", "", "queued", "v1.0.0", 0_i64, 2_i64, "2026-12-17 00:00:00", 0_i64, false, 202, 300, "Build capacity reached"},
+  {"linked", "", "", "building", "v1.0.0", 15_i64, 0_i64, "", 0_i64, false, 202, 5, "Building documentation"},
+  {"linked", "", "", "built", "v1.0.0", 0_i64, 0_i64, "", 0_i64, false, 202, 5, "Publishing"},
+  {"invalid", "not_found", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Repository not found"},
+  {"invalid", "not_module", "reason <unsafe>", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Not an iyi module"},
+  {"invalid", "no_releases", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "No releases"},
+  {"invalid", "version_not_found", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Version not found"},
+  {"invalid", "outside_window", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Release outside the documented window"},
+  {"invalid", "hidden", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Module hidden"},
+  {"invalid", "application", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Application"},
+]
+cases.each do |c|
+  row = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]}
+  state = render_state(target, row)
+  assert state.status == c[10] && state.refresh == c[11] && state.title == c[12]
+  page = renderer.build_state_page(target, state)
+  assert page.status == c[10] && !page.indexable
+  assert page.body.includes?("noindex, nofollow")
+  if c[11] == 0
+    assert !page.body.includes?("http-equiv=\"refresh\"")
+  else
+    assert page.body.includes?("http-equiv=\"refresh\" content=\"#{c[11]}\"")
+  end
+  assert !page.body.includes?("<unsafe>")
+end
+assert DocsRequestClient.new("postgres://127.0.0.1:1/unavailable?max_pool_size=2").request_state(target).status == 503
+if url = ENV["DOCS_REQUEST_TEST_URL"]?
+  client = DocsRequestClient.new(url)
+  queued_state = client.request_state(DocsTarget.new("github.com/test/queued", "", ""))
+  assert queued_state.status == 202 && queued_state.title == "Queued"
+  assert client.request_state(DocsTarget.new("github.com/test/queued", "", "")).status == 202
+  application = client.request_state(DocsTarget.new("github.com/test/app", "", ""))
+  assert application.status == 404 && application.title == "Application"
+  capped = client.request_state(DocsTarget.new("github.com/capped/new", "", ""))
+  assert capped.status == 429 && capped.refresh == 60
+end
+puts "docs requests: target parsing, state pages, and unavailable database passed"
