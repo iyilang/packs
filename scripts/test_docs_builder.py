@@ -26,6 +26,31 @@ with mock.patch.dict(os.environ), mock.patch.object(Path, 'read_text', image_fil
 
 
 class BuilderContractTest(unittest.TestCase):
+    def test_duration_header_matches_worker_integer_parser(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with mock.patch.object(builder, 'REVISION', 'current'), \
+             mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap'), \
+             mock.patch.object(builder, 'build', return_value=(b'archive', 1.001)):
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('POST', '/build', body=b'{}', headers={'X-Docs-Expect-Revision': 'current'})
+                response = client.getresponse()
+                self.assertEqual(response.status, 200)
+                seconds = int(response.headers['X-Docs-Builder-Seconds'])
+                self.assertTrue(0 <= seconds <= 900)
+                self.assertEqual(seconds, 2)
+                response.read()
+                client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
     def test_http_refuses_bad_revision_and_oversized_body(self):
         server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
         server.exit_after_response = False

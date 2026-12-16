@@ -11,6 +11,15 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_status_uses_kernel_credential_record_not_task_name(self):
+        record = b'TracerPid:\t0\nUid:\t20001\t20001\t20001\t20001\nGid:\t20001\n'
+        raw = b'Name:\tbad\xff\x85Uid:\t0\nState:\tS\n' + record
+        self.assertEqual(docs_confine._uid_from_status(raw), (20001,) * 4)
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
+            docs_confine._uid_from_status(raw + record)
+        with self.assertRaisesRegex(RuntimeError, 'ambiguous'):
+            docs_confine._uid_from_status(b'Name:\ttask\nUid:\t20001\n')
+
     def test_probe_source_has_pre_expansion_export_and_macro(self):
         with tempfile.TemporaryDirectory() as root:
             target = Path(root)
@@ -38,7 +47,7 @@ class ConfinementTest(unittest.TestCase):
                 self.assertFalse(docs_confine._size_exceeded(path))
 
     def test_reaper_kills_then_verifies(self):
-        with mock.patch.object(docs_confine, '_uid_processes', side_effect=[[12345], []]), \
+        with mock.patch.object(docs_confine, '_uid_processes', side_effect=[[12345], [], []]), \
              mock.patch.object(os, 'kill') as kill, mock.patch.object(os, 'waitpid', side_effect=ChildProcessError), \
              mock.patch.object(docs_confine.time, 'sleep'):
             docs_confine.reap()

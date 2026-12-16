@@ -2,6 +2,7 @@
 """Single-request hosted documentation builder."""
 import io
 import json
+import math
 import os
 import re
 import resource
@@ -227,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
                     body, elapsed = build(payload)
                     status, kind = 200, 'application/gzip'
                     headers = {'X-Docs-Pipeline': PIPELINE, 'X-Docs-Compiler': COMPILER,
-                               'X-Docs-Builder-Seconds': f'{elapsed:.3f}'}
+                               'X-Docs-Builder-Seconds': str(math.ceil(elapsed))}
             else:
                 status, body = 404, b'{"error":"not found"}'
         except ValueError as error:

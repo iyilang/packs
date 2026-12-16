@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run a docs build phase under the hosted builder's Linux confinement."""
 import os
+import re
 import selectors
 import shutil
 import signal
@@ -24,17 +25,26 @@ cleanup_failed = False
 phase_timings = []
 
 
+_UID_RECORD = re.compile(rb'\nTracerPid:\s*[0-9]+\nUid:\s*([0-9]+)\s+([0-9]+)\s+([0-9]+)\s+([0-9]+)\nGid:')
+ 
+ 
+def _uid_from_status(raw):
+    # /proc task names are untrusted bytes, not Unicode or credential records.
+    matches = list(_UID_RECORD.finditer(raw))
+    if len(matches) != 1:
+        raise RuntimeError('ambiguous process credential record')
+    return tuple(int(value) for value in matches[0].groups())
+ 
+ 
 def _uid_processes():
     found = []
     for entry in Path('/proc').iterdir():
         if not entry.name.isdigit():
             continue
         try:
-            for line in (entry / 'status').read_text().splitlines():
-                if line.startswith('Uid:'):
-                    if int(line.split()[1]) in UIDS:
-                        found.append(int(entry.name))
-                    break
+            uids = _uid_from_status((entry / 'status').read_bytes())
+            if any(uid in UIDS for uid in uids):
+                found.append(int(entry.name))
         except FileNotFoundError:
             continue
     return found
@@ -43,6 +53,7 @@ def _uid_processes():
 def reap():
     """Kill all untrusted processes; refuse reuse if the result cannot be checked."""
     deadline = time.monotonic() + 5
+    empty_scans = 0
     while True:
         while True:
             try:
@@ -53,7 +64,12 @@ def reap():
                 break
         pids = _uid_processes()
         if not pids:
-            return
+            empty_scans += 1
+            if empty_scans >= 2:
+                return
+            time.sleep(.02)
+            continue
+        empty_scans = 0
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGKILL)
