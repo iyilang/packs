@@ -333,6 +333,12 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
                     status = process.returncode
+                    if _probe in ('memory-aggregate', 'scratch-unlinked'):
+                        try:
+                            if (work / 'home/budget-probe-started').read_text() == _probe:
+                                captured['stderr'].extend(b'IYI_DOCS_BUDGET_PROBE_STARTED\n')
+                        except OSError:
+                            pass
                     if _probe == 'spin':
                         try:
                             started = (work / 'home/cpu-started').read_text() == 'started'

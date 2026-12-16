@@ -19,6 +19,8 @@ def report(name, condition):
 
 
 if sys.argv[1] == 'memory-aggregate':
+    with open(os.path.join(os.environ['HOME'], 'budget-probe-started'), 'w') as marker:
+        marker.write('memory-aggregate')
     worker = 'import time; chunks=[]\nwhile True:\n chunks.append(bytearray(8*1024*1024)); time.sleep(.02)'
     children = [subprocess.Popen(['/usr/bin/python3', '-c', worker], stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL) for _ in range(2)]
@@ -31,6 +33,8 @@ if sys.argv[1] == 'memory-aggregate':
             child.wait()
     sys.exit(1)
 if sys.argv[1] == 'scratch-unlinked':
+    with open(os.path.join(os.environ['HOME'], 'budget-probe-started'), 'w') as marker:
+        marker.write('scratch-unlinked')
     descriptors = []
     for index in range(13):
         path = os.path.join(os.environ['HOME'], 'unlinked-' + str(index))
