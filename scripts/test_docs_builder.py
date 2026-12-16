@@ -53,6 +53,31 @@ class BuilderContractTest(unittest.TestCase):
                 thread.join()
                 server.server_close()
 
+    def test_probe_http_reports_sanitized_stderr_tail(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        detail = builder.probe_failure('doc', 'inspect', 1, b'noise\nError: helper failed\n')
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap'), \
+             mock.patch.object(builder, 'probe', side_effect=RuntimeError(detail)):
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('POST', '/probe', body=b'')
+                response = client.getresponse()
+                self.assertEqual(response.status, 500)
+                reason = json.loads(response.read())['reason']
+                self.assertIn('status=1', reason)
+                self.assertIn('Error: helper failed', reason)
+                self.assertLessEqual(len(reason.encode('ascii')), 1024)
+                client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
     def test_health_refuses_reuse_after_cleanup_failure(self):
         server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
         server.exit_after_response = False
