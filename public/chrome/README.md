@@ -8,7 +8,7 @@ sh /tmp/iyi-website/chrome/sync.sh pull COMMIT path/to/chrome
 sh path/to/chrome/sync.sh check path/to/chrome path/to/app.css
 ```
 
-Set `IYI_CHROME_REPO` to a fork URL when testing an unmerged kit. The lock records the canonical upstream source and the exact commit. Add `<path>/chrome/** -text` to `.gitattributes` to preserve vendored bytes. Run `sync.sh check` in CI.
+Set `IYI_CHROME_REPO` to a fork URL when testing an unmerged kit. The lock records the fetch source and exact commit. A fork source fails `check`; pull the upstream merge commit before marking a consumer ready. Add `<path>/chrome/** -text` to `.gitattributes` to preserve vendored bytes. Run `sync.sh check` in CI.
 
 Serve every file except HTML partials, this README, `sync.sh`, and `chrome.lock`. Render the partials on the server: replace `{{chrome}}` with the served URL prefix, mark one masthead `data-nav` key with `aria-current="page"`, and replace `{{footer}}` with escaped site-specific footer markup. Place the masthead first in the body, then any sub-row, one `<main id="main">`, and the footer.
 

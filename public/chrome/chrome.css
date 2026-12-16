@@ -300,6 +300,7 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
   color: var(--mute);
 }
 .iyi-colophon-bottom a {
+  color: var(--brand-deep);
   text-decoration: none;
 }
 

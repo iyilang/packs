@@ -40,7 +40,7 @@ case "$command" in
     [ "${#commit}" -eq 40 ] || { echo 'sync: invalid commit' >&2; exit 1; }
     tmp=$(mktemp "${TMPDIR:-/tmp}/iyi-lock.XXXXXX")
     trap 'rm -f "$tmp"' 0 HUP INT TERM
-    { printf '# iyi chrome kit\nsource %s\ncommit %s\n' "$source_url" "$commit"; manifest "$dir"; } > "$tmp"
+    { printf '# iyi chrome kit\nsource %s\ncommit %s\n' "${IYI_CHROME_REPO:-$source_url}" "$commit"; manifest "$dir"; } > "$tmp"
     mv "$tmp" "$dir/chrome.lock"
     ;;
   check)
