@@ -101,6 +101,11 @@ def _phase_rss(pids):
     return total
 
 
+def _allocated_bytes(root):
+    fs = os.statvfs(root)
+    return (fs.f_blocks - fs.f_bfree) * fs.f_frsize
+
+
 def _size_exceeded(root, pids=()):
     count = total = 0
     scratch_device = root.stat().st_dev
@@ -251,18 +256,18 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
                     script = script.replace('cp -RP /input/. /work/ && ', '', 1)
                 if _probe is not None:
-                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood', 'spin', 'scratch'):
+                    if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
                         raise ValueError('invalid internal probe')
                     target = work / ('source' if action == 'doc' else 'consumer')
-                    redirect = '' if _probe in ('flood', 'spin', 'scratch') else '> \\"$HOME/probe-output\\"'
+                    redirect = '' if _probe in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked') else '> \\"$HOME/probe-output\\"'
                     helper = (Path('/opt/docs/fixtures/docs-builder/macro_probe.cr').read_text()
                               .replace('@CASE@', _probe).replace('@REDIRECT@', redirect)
                               .replace('@STATUS_PATH@', str(work / 'home/probe-system-status')))
                     (target / 'docs-builder-helper.cr').write_text(helper)
                     write_probe_source(target, action)
-                    if action == 'doc' and _probe not in ('flood', 'spin', 'scratch'):
+                    if action == 'doc' and _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
                         script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
-                    if _probe not in ('flood', 'spin', 'scratch'):
+                    if _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
                         script = script.replace('exit "$status"', 'cat "$HOME/probe-output"; exit "$status"')
                 script = script.replace('/work', str(work))
                 env = {key: value.replace('/work', str(work)) for key, value in env.items()}
@@ -271,6 +276,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                 if proxy:
                     script = script.replace('/egress/proxy.sock', proxy.socket_path)
                 _own_tree(root, uid)
+                scratch_baseline = _allocated_bytes(root)
                 shell_args = ['/bin/sh', '-eu', '-c', script, *args[shell_index + 4:]]
                 if os.environ.get('DOCS_BUILDER_UNSAFE') == '1':
                     launch = ['setpriv', f'--reuid={uid}', f'--regid={uid}', '--clear-groups', '--no-new-privs', *shell_args]
@@ -299,7 +305,8 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         if _phase_rss(pids) > MAX_PHASE_RSS:
                             failure = 'sandbox aggregate memory exceeded its limit'
                             break
-                        if _size_exceeded(root, pids):
+                        if (_size_exceeded(root, pids) or
+                                _allocated_bytes(root) - scratch_baseline > MAX_SCRATCH):
                             failure = 'sandbox scratch exceeded its limit'
                             break
                         if not selector.get_map():

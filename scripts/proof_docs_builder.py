@@ -108,6 +108,8 @@ def main():
         print(log, end='')
         _, _, oom_before = memory_metrics(NAMES[0])
         command('docker', 'exec', '-e', 'PYTHONPATH=/opt/docs/scripts', NAMES[0],
+                'python3', '/opt/docs/fixtures/docs-builder/resource_check.py')
+        command('docker', 'exec', '-e', 'PYTHONPATH=/opt/docs/scripts', NAMES[0],
                 'python3', '/opt/docs/fixtures/docs-builder/flood_check.py')
         peak, maximum, oom_after = memory_metrics(NAMES[0])
         if maximum != 4 * 1024 ** 3 or peak > maximum or oom_after != oom_before:

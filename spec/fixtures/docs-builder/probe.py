@@ -18,6 +18,29 @@ def report(name, condition):
     print(f'PROBE {name}: {"REFUSED" if condition else "LEAK"}', flush=True)
 
 
+if sys.argv[1] == 'memory-aggregate':
+    worker = 'import time; chunks=[]\nwhile True:\n chunks.append(bytearray(8*1024*1024)); time.sleep(.02)'
+    children = [subprocess.Popen(['/usr/bin/python3', '-c', worker], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL) for _ in range(2)]
+    try:
+        time.sleep(60)
+    finally:
+        for child in children:
+            child.kill()
+        for child in children:
+            child.wait()
+    sys.exit(1)
+if sys.argv[1] == 'scratch-unlinked':
+    descriptors = []
+    for index in range(13):
+        path = os.path.join(os.environ['HOME'], 'unlinked-' + str(index))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        descriptors.append(fd)
+        os.ftruncate(fd, 60 * 1024 * 1024)
+        os.unlink(path)
+    time.sleep(30)
+    sys.exit(1)
+
 if sys.argv[1] == 'spin':
     with open(os.path.join(os.environ['HOME'], 'cpu-started'), 'w') as stream:
         stream.write('started')
@@ -37,8 +60,14 @@ if sys.argv[1] == 'flood':
     while True:
         os.write(1, chunk)
 if sys.argv[1] == 'plant':
-    subprocess.Popen(['/bin/sleep', '600'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    child = subprocess.Popen(['/usr/bin/python3', '-c',
+                              'import ctypes,os,time; ctypes.CDLL(None).prctl(15, b"bad\\x85Uid:\\t0", 0, 0, 0); os.write(1,b"1"); time.sleep(600)',
+                              'docs-detached-name-probe'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    if child.stdout.read(1) != b'1':
+        raise RuntimeError('detached name probe failed to start')
+    child.stdout.close()
     print('PROBE plant: STARTED', flush=True)
     sys.exit(0)
 if sys.argv[1] == 'check':
@@ -48,7 +77,7 @@ if sys.argv[1] == 'check':
             continue
         try:
             command = open('/proc/' + entry + '/cmdline', 'rb').read()
-            if command.startswith(b'/bin/sleep\0' + b'600\0'):
+            if b'docs-detached-name-probe\0' in command:
                 others.append(entry)
         except (OSError, PermissionError):
             pass
