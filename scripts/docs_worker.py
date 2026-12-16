@@ -779,7 +779,7 @@ class Worker:
         return json.loads(raw)
 
     def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay="",
-                attempts=1, quarantine=False):
+                attempts=1, quarantine=False, request_kind="", request_reason=""):
         # Finish and settle in one statement so a restart cannot settle twice.
         settled = self.db.query("""
             WITH finished AS (
@@ -796,16 +796,22 @@ class Worker:
               WHERE id=:'id'::bigint AND state='building'
                 AND (:'holder'='' OR EXISTS(SELECT 1 FROM docs_settings
                      WHERE lease_holder=:'holder' AND lease_until>now()))
-              RETURNING owner,origin,started_at
+              RETURNING id,owner,origin,started_at
             ), settled AS (
               UPDATE docs_budget d SET seconds=GREATEST(0,d.seconds-900+:'seconds'::integer)
               FROM finished f WHERE d.day=(f.started_at AT TIME ZONE 'UTC')::date
                 AND (d.bucket='total' OR d.bucket='owner:'||f.owner OR (d.bucket='request' AND f.origin='request'))
               RETURNING d.bucket
-            ) SELECT count(*) FROM settled
+            ), requests AS (
+              UPDATE docs_requests r SET state='invalid',reason_kind=:'request_kind',reason=:'request_reason',
+                build_id=NULL,updated_at=now(),next_attempt_at=NULL
+              FROM finished f WHERE r.build_id=f.id AND :'request_kind'<>''
+              RETURNING r.module
+            ) SELECT count(*) FROM settled WHERE (SELECT count(*) FROM requests)>=0
         """, id=build["id"], state=state, kind=kind, reason=reason[:1024], record=record,
                       digest=digest, size=size, seconds=seconds, delay=delay, attempts=attempts,
-                      holder=self.holder or "", quarantine=str(quarantine).lower())
+                      holder=self.holder or "", quarantine=str(quarantine).lower(),
+                      request_kind=request_kind, request_reason=request_reason[:512])
         if int(settled) != (3 if build["origin"] == "request" else 2):
             raise RuntimeError("budget reservation could not be settled")
 
@@ -830,22 +836,13 @@ class Worker:
         self._finish(build, seconds, state, kind, docs.get("reason", ""),
                      json.dumps(record, separators=(",", ":"), ensure_ascii=False),
                      hashlib.sha256(export).hexdigest() if export is not None else "",
-                     len(export) if export is not None else "", delay, attempts, quarantine=application)
-        if application:
-            self.db.query("""
-                UPDATE docs_requests SET state='invalid',reason_kind='application',reason='',
-                  build_id=NULL,updated_at=now(),next_attempt_at=NULL
-                WHERE build_id=:'id'::bigint
-            """, id=build["id"])
+                     len(export) if export is not None else "", delay, attempts, quarantine=application,
+                     request_kind="application" if application else "")
 
     def quarantine_inflight(self, build, seconds):
         self._finish(build, seconds, "failed", "rejected",
-                     "builder result failed structural validation", quarantine=True)
-        self.db.query("""
-            UPDATE docs_requests SET state='invalid',reason_kind='upstream_error',
-              reason='builder result failed validation',build_id=NULL,updated_at=now(),next_attempt_at=NULL
-            WHERE build_id=:'id'::bigint
-        """, id=build["id"])
+                     "builder result failed structural validation", quarantine=True,
+                     request_kind="upstream_error", request_reason="builder result failed validation")
 
     def fail_transport(self, build, seconds):
         attempts = build["attempts"] if build["kind"] == "transport" else 1
