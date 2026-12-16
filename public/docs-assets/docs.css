@@ -10,7 +10,6 @@
 .icon{width:13px;height:13px;flex-shrink:0;vertical-align:-2px;fill:currentColor}
 main:focus{outline:none}
 code,kbd{font-family:var(--font-mono);font-size:.92em}
-.wordmark-site{font-weight:500;color:var(--mute);letter-spacing:-.01em}
 
 
 
@@ -239,7 +238,6 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 .use-check code,.use-note code{white-space:normal}
 .docs-member-doc,.docs-doc{overflow-wrap:break-word}
 .docs-wrap{max-width:calc(var(--page) + 2 * var(--edge));margin:0 auto;padding:0 var(--edge)}
-.docs-footer{display:flex;gap:1rem;padding:2rem var(--edge);border-top:var(--hair) solid var(--hairline);color:var(--graphite)}
 .docs-index .docs-type-header,.docs-packages .docs-type-header,.docs-search .docs-type-header{margin-bottom:34px}
 .std-index{display:grid;grid-template-columns:minmax(0,1fr);gap:26px}
 .std-index-nav{padding-bottom:22px;border-bottom:var(--hair) solid var(--hairline)}
