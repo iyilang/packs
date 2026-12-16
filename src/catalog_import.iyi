@@ -88,14 +88,14 @@ end
 
 # The columns update writes, in the order of the values `row` gives.
 pub INSERT = "INSERT INTO packages (slug, name, module, repo, category, description, source, homepage, usage, license, distribution, " +
-             "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, readme, readme_base, manifest_module, default_branch) " +
-             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27) " +
+             "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, readme, readme_base, manifest_module, default_branch, kind) " +
+             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28) " +
              "ON CONFLICT ((lower(repo))) DO UPDATE SET name=excluded.name, module=excluded.module, repo=excluded.repo, " +
              "category=excluded.category, description=excluded.description, source=excluded.source, homepage=excluded.homepage, usage=excluded.usage, " +
              "license=excluded.license, stars=excluded.stars, forks=excluded.forks, issues=excluded.issues, watchers=excluded.watchers, " +
              "contributors=excluded.contributors, created=excluded.created, pushed=excluded.pushed, version=excluded.version, " +
              "released=excluded.released, requires=excluded.requires, dependents=excluded.dependents, topics=excluded.topics, " +
-             "readme=excluded.readme, readme_base=excluded.readme_base, manifest_module=excluded.manifest_module, default_branch=excluded.default_branch"
+             "readme=excluded.readme, readme_base=excluded.readme_base, manifest_module=excluded.manifest_module, default_branch=excluded.default_branch, kind=excluded.kind"
 
 INSERT_VERSION = "INSERT INTO versions (slug, position, tag, commit_sha, date, iyi_mod, iyi_mod_state) VALUES ($1, $2, $3, $4, $5, $6, $7)"
 
@@ -113,7 +113,7 @@ pub def record_of(pack : Package) : Hash(String, String)
     "license" => pack.license, "stars" => (pack.stars || "").to_s, "forks" => (pack.forks || "").to_s,
     "issues" => (pack.issues || "").to_s, "watchers" => (pack.watchers || "").to_s, "contributors" => pack.contributors || "",
     "created" => pack.created || "", "pushed" => pack.pushed || "", "version" => pack.version, "released" => pack.released,
-    "requires" => pack.requires, "topics" => pack.topics, "default_branch" => pack.default_branch,
+    "requires" => pack.requires, "topics" => pack.topics, "default_branch" => pack.default_branch, "kind" => pack.kind,
   }
 end
 
@@ -132,6 +132,7 @@ pub def row(record : Hash(String, String)) : Array(DBValue)
   manifest_module = record["manifest_module"]? || ""
   values << (manifest_module.empty? ? nil : manifest_module)
   values << (record["default_branch"]? || "")
+  values << (record["kind"]? || "package")
   values
 end
 
@@ -175,6 +176,31 @@ pub def replace_modules(
     conn.exec("INSERT INTO moved (slug, repo) VALUES ($1, $2)", slug, repo)!
   end
   nil
+end
+
+# Invalid kind declarations fall back to package and produce a warning.
+pub def manifest_kind(text : String) : String?
+  result = "package"
+  seen_module = false
+  seen_kind = false
+  seen_require = false
+  text.each_line do |line|
+    fields = line.split('#', 2)[0].split
+    next if fields.empty?
+    case fields[0]
+    when "module"
+      return nil if seen_module || fields.size != 2
+      seen_module = true
+    when "require"
+      seen_require = true
+    when "kind"
+      return nil if !seen_module || seen_kind || seen_require || fields.size != 2
+      return nil unless fields[1] == "package" || fields[1] == "application"
+      result = fields[1]
+      seen_kind = true
+    end
+  end
+  seen_module ? result : nil
 end
 
 pub class Importer
@@ -389,7 +415,13 @@ pub class Importer
   end
 
   def fetch_tag_manifest(full : String, tag : String) : {String, String?} | ImportError
-    status, body = get(@raw_url + "#{full}/#{tag}/iyi.mod")!
+    url = @raw_url + "#{full}/#{tag}/iyi.mod"
+    result = Process.run("curl", ["-sS", "--max-time", "10", "--max-filesize", "65536", "-w", "\n%{http_code}", "--", url])
+    return ImportError.new("cannot run curl") unless result.is_a?(ProcessResult)
+    return {"unknown", nil} unless result.exit_code == 0
+    cut = result.stdout.rindex('\n') || 0
+    status = result.stdout[cut + 1, result.stdout.size].strip.to_i? || 0
+    body = result.stdout[0, cut]
     if status == 200 && body.size <= 65536
       {"present", body}
     elsif status == 404
@@ -472,6 +504,28 @@ pub class Importer
     end
     record["version"] = version_records.empty? ? "" : version_records[0].tag
     record["released"] = version_records.empty? ? "" : (version_records[0].date || "")
+    record["kind"] = "package"
+    all_versions = select_versions(tag_entries, major, 0)
+    newest = all_versions.find { |entry| !entry[0].split("+", 2)[0].includes?("-") } || all_versions.first?
+    if newest
+      tag = newest[0]
+      known = version_records.find { |entry| entry.tag == tag }
+      mod_text = if known
+                   known.iyi_mod
+                 else
+                   _, text = fetch_tag_manifest(full, tag)!
+                   text
+                 end
+      if mod_text
+        if kind = manifest_kind(mod_text)
+          record["kind"] = kind
+        else
+          STDERR.puts "update: invalid kind in #{full}@#{tag}; defaulting to package"
+        end
+      else
+        STDERR.puts "update: cannot read iyi.mod for #{full}@#{tag}; defaulting to package"
+      end
+    end
 
     contributors = api("repos/#{full}/contributors?per_page=100&anon=1")!
     count = contributors ? contributors.as_a.size : 0
@@ -506,7 +560,7 @@ pub class Importer
     db.query_all("SELECT slug, name, module, repo, category, description, source, homepage, usage, note, license, distribution, " +
                  "stars, forks, issues, watchers, contributors, created, pushed, version, released, requires, dependents, topics, " +
                  "CASE WHEN manifest_module IS NULL OR manifest_module = '' THEN 'unverified' ELSE 'manifest' END AS module_status, " +
-                 "default_branch " +
+                 "default_branch, kind " +
                  "FROM packages WHERE distribution = 'GitHub' AND repo IS NOT NULL AND repo <> ''", as: Package).or_panic.each do |pack|
       record = record_of(pack)
       previous[record["repo"].downcase] = record
