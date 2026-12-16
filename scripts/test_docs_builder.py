@@ -53,6 +53,27 @@ class BuilderContractTest(unittest.TestCase):
                 thread.join()
                 server.server_close()
 
+    def test_health_refuses_reuse_after_cleanup_failure(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap', side_effect=RuntimeError('failure')):
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('GET', '/health')
+                response = client.getresponse()
+                self.assertEqual(response.status, 503)
+                self.assertFalse(json.loads(response.read())['ok'])
+                self.assertTrue(server.exit_after_response)
+                client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
     def test_rejects_bad_module_tag_and_sha_before_execution(self):
         for payload in (
             {'module': 'https://example.com/a', 'tag': 'v0.1.0', 'commit': 'a' * 40},
