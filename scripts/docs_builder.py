@@ -48,6 +48,8 @@ def probe():
         (work / '.docs-build-workspace').touch()
         for name in ('source', 'cache', 'consumer'):
             (work / name).mkdir()
+        (work / 'source/iyi.mod').write_text('module github.com/example/probe\n')
+        (work / 'consumer/iyi.mod').write_text('module example.test/docs-consumer\n')
         (work / 'consumer/docs-check.iyi').touch()
         pieces = []
         for action, case in [('doc', 'inspect'), ('check', 'inspect'), ('doc', 'plant'), ('check', 'check')]:

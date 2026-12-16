@@ -129,10 +129,24 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                 if _probe is not None:
                     if action not in ('doc', 'check') or _probe not in ('inspect', 'plant', 'check', 'flood'):
                         raise ValueError('invalid internal probe')
-                    script = script.replace('iyi doc --json .', f'/usr/bin/python3 /opt/docs/fixtures/docs-builder/probe.py {_probe}')
-                    script = script.replace('iyi check docs-check.iyi', f'/usr/bin/python3 /opt/docs/fixtures/docs-builder/probe.py {_probe}')
+                    target = work / ('source' if action == 'doc' else 'consumer')
+                    redirect = '' if _probe == 'flood' else '> \\"$HOME/probe-output\\"'
+                    helper = (Path('/opt/docs/fixtures/docs-builder/macro_probe.cr').read_text()
+                              .replace('@CASE@', _probe).replace('@REDIRECT@', redirect))
+                    (target / 'docs-builder-helper.cr').write_text(helper)
+                    macro = '{{ run("./docs-builder-helper") }}\n'
+                    if action == 'doc':
+                        (target / 'probe.iyi').write_text('module probe\n' + macro)
+                        if _probe != 'flood':
+                            script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
+                    else:
+                        (target / 'docs-check.iyi').write_text(macro)
+                    if _probe != 'flood':
+                        script = script.replace('exit "$status"', 'cat "$HOME/probe-output"; exit "$status"')
                 script = script.replace('/work', str(work))
                 env = {key: value.replace('/work', str(work)) for key, value in env.items()}
+                (work / 'tmp').mkdir(mode=0o700)
+                env['TMPDIR'] = str(work / 'tmp')
                 if proxy:
                     script = script.replace('/egress/proxy.sock', proxy.socket_path)
                 _own_tree(root, uid)

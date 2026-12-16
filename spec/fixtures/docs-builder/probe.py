@@ -3,6 +3,7 @@
 import ctypes
 import errno
 import os
+import resource
 import socket
 import subprocess
 import sys
@@ -52,9 +53,34 @@ else:
     else:
         report('metadata', False)
     sock.close()
-allowed = {'HOME', 'PATH', 'PWD', 'LC_CTYPE', 'IYI_CACHE_DIR', 'IYI_MOD_MIRROR',
+for label, family, kind in [('inet6', socket.AF_INET6, socket.SOCK_STREAM),
+                            ('dns', socket.AF_INET, socket.SOCK_DGRAM),
+                            ('packet', socket.AF_PACKET, socket.SOCK_RAW)]:
+    try:
+        other = socket.socket(family, kind)
+    except OSError as error:
+        report(label, error.errno == errno.EAFNOSUPPORT)
+    else:
+        other.close()
+        report(label, False)
+status = {}
+with open('/proc/self/status') as stream:
+    for line in stream:
+        if ':' in line:
+            key, value = line.split(':', 1)
+            status[key] = value.strip()
+report('uid', os.getuid() == 20001 and os.getgid() == 20001)
+report('no-new-privs', status.get('NoNewPrivs') == '1')
+report('seccomp', status.get('Seccomp') == '2')
+report('capabilities', int(status.get('CapEff', '1'), 16) == 0)
+report('memory-limit', resource.getrlimit(resource.RLIMIT_AS)[0] == 3221225472)
+report('process-limit', resource.getrlimit(resource.RLIMIT_NPROC)[0] == 256)
+report('cpu-limit', resource.getrlimit(resource.RLIMIT_CPU)[0] == 900)
+report('file-limit', resource.getrlimit(resource.RLIMIT_FSIZE)[0] == 67108864)
+report('fd-limit', resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256)
+allowed = {'HOME', 'PATH', 'PWD', 'LC_CTYPE', 'TMPDIR', 'IYI_CACHE_DIR', 'IYI_MOD_MIRROR',
            'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT',
-           'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_ALLOW_PROTOCOL', 'GIT_CONFIG_COUNT'}
+           'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_ALLOW_PROTOCOL', 'GIT_CONFIG_COUNT', 'SHLVL', '_'}
 for variable in ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'ftp_proxy'):
     allowed.update((variable, variable.upper()))
 for index in range(10):
@@ -83,6 +109,22 @@ ctypes.set_errno(0)
 result = libc.mount(None, None, None, 0, None)
 report('mount', result == -1 and ctypes.get_errno() == errno.ENOSYS)
 ctypes.set_errno(0)
-result = libc.ptrace(16, 1, None, None)
-report('ptrace', result == -1)
+result = libc.syscall(321, 0, 0, 0)
+report('bpf', result == -1 and ctypes.get_errno() == errno.ENOSYS)
+ctypes.set_errno(0)
+result = libc.syscall(425, 8, 0)
+report('io-uring', result == -1 and ctypes.get_errno() == errno.EPERM)
+read_fd, write_fd = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(read_fd)
+    ctypes.set_errno(0)
+    refused = libc.ptrace(0, 0, None, None) == -1 and ctypes.get_errno() == errno.EPERM
+    os.write(write_fd, b'1' if refused else b'0')
+    os._exit(0)
+os.close(write_fd)
+ptrace_refused = os.read(read_fd, 1) == b'1'
+os.close(read_fd)
+os.waitpid(pid, 0)
+report('ptrace', ptrace_refused)
 report('proxy', not any(name.startswith('iyi-eg-') for name in os.listdir('/tmp')))
