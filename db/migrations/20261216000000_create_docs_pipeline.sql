@@ -25,7 +25,7 @@ LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS $$
 $$;
 -- +miyrate StatementEnd
 CREATE TABLE docs_settings (id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
-  compiler TEXT COLLATE "C" NOT NULL DEFAULT '', pipeline TEXT COLLATE "C" NOT NULL DEFAULT '',
+  compiler TEXT COLLATE "C" NOT NULL DEFAULT '', pipeline TEXT COLLATE "C" NOT NULL DEFAULT '', identity_changed_at TIMESTAMPTZ,
   generation TEXT COLLATE "C" NOT NULL DEFAULT '', published_at TIMESTAMPTZ, capacity_until TIMESTAMPTZ,
   catalog_synced_at TIMESTAMPTZ, lease_holder TEXT COLLATE "C" NOT NULL DEFAULT '', lease_until TIMESTAMPTZ);
 INSERT INTO docs_settings DEFAULT VALUES;

@@ -57,6 +57,13 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 SET LOCAL ROLE docs_worker;
+UPDATE docs_settings SET compiler = '0.22.0', pipeline = repeat('a', 64), identity_changed_at = now()
+WHERE compiler <> '0.22.0' OR pipeline <> repeat('a', 64);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM docs_settings WHERE compiler = '0.22.0' AND pipeline = repeat('a', 64) AND identity_changed_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'identity timestamp not recorded';
+  END IF;
+END $$;
 UPDATE docs_builds SET attempts = 4, attempt_day = (now() AT TIME ZONE 'UTC')::date - 1;
 UPDATE docs_builds SET attempts = CASE WHEN attempt_day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date THEN 0 ELSE attempts END + 1,
   attempt_day = (now() AT TIME ZONE 'UTC')::date;
