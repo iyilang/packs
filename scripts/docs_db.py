@@ -30,21 +30,19 @@ class Database:
 
     def query(self, sql, **variables):
         args = ["psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"]
+        stdin_vars = []
         for name, value in variables.items():
             if not name.isidentifier():
                 raise ValueError("invalid SQL variable")
             value = str(value)
             if len(value.encode("utf-8")) > 16000:
                 encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
-                chunks = [encoded[i:i + 16000] for i in range(0, len(encoded), 16000)]
-                expression = "convert_from(decode(" + "||".join(
-                    ":'" + name + "_" + str(i) + "'" for i in range(len(chunks))) + ",'base64'),'UTF8')"
+                stdin_vars.append("\\set " + name + " '" + encoded + "'\n")
+                expression = "convert_from(decode(:'" + name + "','base64'),'UTF8')"
                 sql = sql.replace(":'" + name + "'", expression)
-                for i, chunk in enumerate(chunks):
-                    args.extend(("-v", f"{name}_{i}={chunk}"))
             else:
                 args.extend(("-v", f"{name}={value}"))
-        result = subprocess.run(args, input=sql, text=True, stdout=subprocess.PIPE,
+        result = subprocess.run(args, input="".join(stdin_vars) + sql, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, env=self.env, timeout=30)
         if result.returncode:
             raise RuntimeError("database query failed")

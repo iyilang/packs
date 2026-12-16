@@ -403,7 +403,11 @@ class Worker:
             """, module=module, tag=tag)
             try:
                 entries = self.db.rows("SELECT * FROM docs_modules WHERE module=:'module'", module=module)
-                if entries and entries[0]["hidden"]:
+                owner, repo, _ = parse_module(module)
+                hidden = self.db.rows("""
+                    SELECT repo FROM overrides WHERE lower(repo)=lower(:'repo') AND hidden=1
+                """, repo=owner + "/" + repo)
+                if hidden or (entries and entries[0]["hidden"]):
                     self.invalidate_request(module, tag, "hidden")
                     continue
                 if entries and entries[0]["kind"] == "application" and entries[0]["source"] == "catalog":
@@ -419,13 +423,12 @@ class Worker:
                 if not valid:
                     self.invalidate_request(module, tag, "not_module", reason)
                     continue
-                owner, repo, _ = parse_module(module)
                 if not entries:
                     self.db.query("""
                         INSERT INTO docs_modules(module,source,repo,name,kind,last_requested_at)
                         VALUES (:'module','request',:'repo',:'name',:'kind',now())
                         ON CONFLICT(module) DO NOTHING
-                    """, module=module, repo="https://github.com/" + owner + "/" + repo,
+                    """, module=module, repo=owner + "/" + repo,
                                   name=repo, kind=kind)
                 self.db.query("UPDATE docs_modules SET kind=:'kind', last_requested_at=now() WHERE module=:'module'",
                               module=module, kind=kind)
@@ -642,6 +645,8 @@ class Worker:
                     continue
                 versions.sort(key=lambda item: version_sort_key(item["tag"]), reverse=True)
                 package = {key: module[key] for key in ("module", "repo", "name", "description", "readme_markdown")}
+                owner, repo, _ = parse_module(module["module"])
+                package["repo"] = "github.com/" + owner + "/" + repo
                 package.update(discovery={"status": "complete"}, versions=[],
                                listed=module["source"] == "catalog")
                 for build in versions[:8]:

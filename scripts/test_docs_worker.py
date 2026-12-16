@@ -226,6 +226,10 @@ class PostgresIntegration(unittest.TestCase):
             VALUES (:'module','request','https://github.com/example/pkg','pkg','package')
         """, module=MODULE)
 
+    def test_large_database_value_uses_stdin(self):
+        value = "x" * 300000
+        self.assertEqual(self.db.query("SELECT length(:'record');", record=value), "300000")
+
     def test_single_lease(self):
         self.assertTrue(self.db.lease("one"))
         self.assertFalse(self.db.lease("two"))
@@ -337,6 +341,15 @@ class PostgresIntegration(unittest.TestCase):
         remote.assert_not_called()
         self.assertEqual(self.db.rows("SELECT reason_kind FROM docs_requests")[0]["reason_kind"], "hidden")
 
+    def test_hidden_unknown_module_never_discovers(self):
+        self.db.query("INSERT INTO overrides(repo,hidden) VALUES ('example/pkg',1)")
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+        with patch("docs_worker.remote_versions") as remote:
+            self.worker.resolve_requests()
+        remote.assert_not_called()
+        self.assertEqual(self.db.rows("SELECT reason_kind FROM docs_requests")[0]["reason_kind"], "hidden")
+        self.db.query("DELETE FROM overrides WHERE repo='example/pkg'")
+
     def test_upstream_error_and_not_found(self):
         for error, expected in ((FileNotFoundError(), "not_found"), (RuntimeError(), "upstream_error")):
             self.db.query("DELETE FROM docs_requests")
@@ -414,11 +427,12 @@ class PostgresIntegration(unittest.TestCase):
                 index = json.loads(output.stdout.splitlines()[0])
                 package = index["modules"][0]
                 self.assertEqual(package["module"], MODULE)
+                self.assertEqual(package["repo"], "github.com/example/pkg")
                 self.assertTrue(package.get("listed", True))
                 other = "github.com/example/other"
                 self.db.query("""
                     INSERT INTO docs_modules(module,source,repo,name,kind)
-                    VALUES (:'module','request','https://github.com/example/other','other','package')
+                    VALUES (:'module','request','example/other','other','package')
                 """, module=other)
                 worker.discover(other, versions, "package")
                 self.assertTrue(self.db.lease("two"))
