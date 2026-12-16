@@ -116,5 +116,6 @@ jobs:
           export DATABASE_URL="$PACKS_TEST_DATABASE_URL"
           bin/migrate up
           bin/migrate down
+          bin/migrate down
           bin/migrate up
           python3 -m unittest scripts.test_docs_discover scripts.test_docs_db
