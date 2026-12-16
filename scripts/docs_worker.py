@@ -426,10 +426,18 @@ class Worker:
         if not self.requests:
             return
         rows = self.db.rows("""
-            SELECT module,tag FROM docs_requests
-            WHERE ((state IN ('queued','checking') AND (next_attempt_at IS NULL OR next_attempt_at<=now()))
-               OR (state='invalid' AND requested_at>updated_at))
-            ORDER BY requested_at LIMIT 20
+            WITH pending AS (
+              SELECT module,tag,state,requested_at,updated_at,next_attempt_at,
+                row_number() OVER (ORDER BY requested_at,module,tag) AS global_rank,
+                row_number() OVER (PARTITION BY owner ORDER BY requested_at,module,tag) AS owner_rank
+              FROM docs_requests
+              WHERE state IN ('queued','checking') OR (state='invalid' AND requested_at>updated_at)
+            )
+            SELECT module,tag FROM pending
+            WHERE global_rank<=500 AND owner_rank<=20
+              AND ((state IN ('queued','checking') AND (next_attempt_at IS NULL OR next_attempt_at<=now()))
+                   OR (state='invalid' AND requested_at>updated_at))
+            ORDER BY requested_at,module,tag LIMIT 20
         """)
         for row in rows:
             if deadline is not None and time.monotonic() >= deadline:
@@ -533,61 +541,70 @@ class Worker:
                 self.defer_request(module, tag)
 
     def claim(self, holder):
-        self.db.query("""
+        # The settings row serializes candidate selection and reservation with
+        # every other claimant. Bucket limits are evaluated before LIMIT 1.
+        raw = self.db.query(r"""
+            BEGIN;
+            UPDATE docs_settings SET lease_until=lease_until
+              WHERE lease_holder=:'holder' AND lease_until>now();
             UPDATE docs_builds SET next_attempt_at=date_trunc('day',now() AT TIME ZONE 'UTC')
               AT TIME ZONE 'UTC'+interval '1 day'
             WHERE state='queued' AND attempt_day=(now() AT TIME ZONE 'UTC')::date AND day_attempts>=6
               AND next_attempt_at < date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'+interval '1 day'
-        """)
-        candidates = self.db.rows("""
-            SELECT b.id,b.owner,b.origin FROM docs_builds b JOIN docs_modules m USING(module)
-            WHERE b.state='queued' AND b.next_attempt_at<=now() AND b.selected
-              AND b.compiler=:'compiler' AND b.pipeline=:'pipeline'
-              AND NOT m.hidden AND m.kind='package'
-            ORDER BY b.priority DESC,b.enqueued_at,b.id LIMIT 1
-        """, compiler=self.compiler, pipeline=self.pipeline)
-        if not candidates:
-            return None
-        candidate = candidates[0]
-        self.activity = True
-        for bucket in ("total", "request", "owner:" + candidate["owner"]):
-            self.db.query("""
-                INSERT INTO docs_budget(day,bucket,seconds)
-                VALUES ((now() AT TIME ZONE 'UTC')::date,:'bucket',0)
-                ON CONFLICT (day,bucket) DO NOTHING
-            """, bucket=bucket)
-        sql = """
-            WITH owned AS (
-              SELECT id FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now() FOR UPDATE
-            ), claim AS (
+              AND EXISTS(SELECT 1 FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now());
+            INSERT INTO docs_budget(day,bucket,seconds)
+              SELECT (now() AT TIME ZONE 'UTC')::date, bucket, 0
+              FROM (VALUES ('total'),('request')) AS buckets(bucket)
+              WHERE EXISTS(SELECT 1 FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now())
+              ON CONFLICT(day,bucket) DO NOTHING;
+            UPDATE docs_settings SET capacity_until=CASE
+              WHEN COALESCE((SELECT seconds FROM docs_budget
+                WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='total'),0)+900 > :'total'::integer
+              THEN date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'+interval '1 day'
+              ELSE NULL END
+              WHERE lease_holder=:'holder' AND lease_until>now();
+            SELECT COALESCE((
+              SELECT b.id FROM docs_builds b JOIN docs_modules m USING(module)
+              WHERE b.state='queued' AND b.next_attempt_at<=now() AND b.selected
+                AND b.compiler=:'compiler' AND b.pipeline=:'pipeline'
+                AND NOT m.hidden AND m.kind='package'
+                AND EXISTS(SELECT 1 FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now())
+                AND COALESCE((SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date
+                  AND bucket='total'),0)+900<=:'total'::integer
+                AND (b.origin<>'request' OR COALESCE((SELECT seconds FROM docs_budget
+                  WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='request'),0)+900<=:'request'::integer)
+                AND COALESCE((SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date
+                  AND bucket='owner:'||b.owner),0)+900<=:'owner'::integer
+              ORDER BY b.priority DESC,b.enqueued_at,b.id LIMIT 1 FOR UPDATE OF b
+            ),0) AS candidate \gset
+            INSERT INTO docs_budget(day,bucket,seconds)
+              SELECT (now() AT TIME ZONE 'UTC')::date, 'owner:'||b.owner, 0
+              FROM docs_builds b WHERE b.id=:'candidate'::bigint
+              ON CONFLICT(day,bucket) DO NOTHING;
+            WITH claimed AS (
               UPDATE docs_builds b SET state='building',started_at=now(),
                 attempts=CASE WHEN b.attempt_day=(now() AT TIME ZONE 'UTC')::date
-                    THEN b.attempts+1 ELSE 1 END,
+                  THEN b.attempts+1 ELSE 1 END,
                 day_attempts=CASE WHEN b.attempt_day=(now() AT TIME ZONE 'UTC')::date
-                    THEN b.day_attempts+1 ELSE 1 END,
+                  THEN b.day_attempts+1 ELSE 1 END,
                 attempt_day=(now() AT TIME ZONE 'UTC')::date
-              WHERE b.id=:'id'::bigint AND b.state='queued' AND EXISTS(SELECT 1 FROM owned)
-                AND (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='total')+900<=:'total'::integer
-                AND (b.origin<>'request' OR (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='request')+900<=:'request'::integer)
-                AND (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='owner:'||b.owner)+900<=:'owner'::integer
+              WHERE b.id=:'candidate'::bigint AND b.state='queued'
+                AND EXISTS(SELECT 1 FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now())
               RETURNING b.*
             ), reservation AS (
-              UPDATE docs_budget d SET seconds=d.seconds+900 FROM claim c
+              UPDATE docs_budget d SET seconds=d.seconds+900 FROM claimed c
               WHERE d.day=(now() AT TIME ZONE 'UTC')::date AND
                 (d.bucket='total' OR d.bucket='owner:'||c.owner OR (d.bucket='request' AND c.origin='request'))
               RETURNING d.bucket
             )
-            SELECT row_to_json(claim) FROM claim WHERE (SELECT count(*) FROM reservation)>=2;
-        """
-        raw = self.db.query(sql, holder=holder, id=candidate["id"],
+            SELECT row_to_json(claimed) FROM claimed WHERE (SELECT count(*) FROM reservation)>=2;
+            COMMIT;
+        """, holder=holder, compiler=self.compiler, pipeline=self.pipeline,
                             total=self.budgets[0], request=self.budgets[1], owner=self.budgets[2])
         if not raw:
-            self.db.query("""
-                UPDATE docs_settings SET capacity_until=date_trunc('day',now() AT TIME ZONE 'UTC')
-                    AT TIME ZONE 'UTC'+interval '1 day'
-                WHERE lease_holder=:'holder' AND lease_until>now()
-            """, holder=holder)
+            self.require_lease()
             return None
+        self.activity = True
         return json.loads(raw)
 
     def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay="", attempts=1):

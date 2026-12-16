@@ -425,6 +425,72 @@ class PostgresIntegration(unittest.TestCase):
         self.assertIsNone(self.worker.claim("one"))
         self.assertTrue(self.db.rows("SELECT capacity_until IS NOT NULL AS set FROM docs_settings")[0]["set"])
 
+    def test_scoped_budget_exhaustion_does_not_block_affordable_catalog(self):
+        self.module()
+        other = "github.com/other/pkg"
+        self.db.query("""
+            INSERT INTO docs_modules(module,source,repo,name)
+              VALUES (:'other','catalog','other/pkg','other');
+            INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority)
+              VALUES (:'module',:'tag',:'commit',:'compiler',:'pipeline','request',3),
+                     (:'other',:'tag',:'commit',:'compiler',:'pipeline','catalog',1);
+            INSERT INTO docs_budget(day,bucket,seconds)
+              VALUES ((now() AT TIME ZONE 'UTC')::date,'owner:example',7200);
+        """, module=MODULE, other=other, tag=TAG, commit=COMMIT, compiler=COMPILER, pipeline=PIPELINE)
+        self.assertTrue(self.db.lease("one"))
+        build = self.worker.claim("one")
+        self.assertEqual(build["module"], other)
+        self.assertFalse(self.db.rows("SELECT capacity_until IS NOT NULL AS set FROM docs_settings")[0]["set"])
+
+    def test_request_budget_exhaustion_does_not_block_catalog(self):
+        self.module()
+        self.db.query("""
+            INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority)
+              VALUES (:'module',:'tag',:'commit',:'compiler',:'pipeline','request',3),
+                     (:'module','v1.0.1',:'commit',:'compiler',:'pipeline','catalog',1);
+            INSERT INTO docs_budget(day,bucket,seconds)
+              VALUES ((now() AT TIME ZONE 'UTC')::date,'request',14400);
+        """, module=MODULE, tag=TAG, commit=COMMIT, compiler=COMPILER, pipeline=PIPELINE)
+        self.assertTrue(self.db.lease("one"))
+        build = self.worker.claim("one")
+        self.assertEqual(build["origin"], "catalog")
+        self.assertFalse(self.db.rows("SELECT capacity_until IS NOT NULL AS set FROM docs_settings")[0]["set"])
+
+    def test_legacy_refreshed_negatives_are_ranked_with_pending_caps(self):
+        self.db.query("""
+            INSERT INTO docs_requests(module,tag,state,reason_kind,requested_at,updated_at)
+            SELECT 'github.com/example/pkg'||n,'','invalid','not_found',
+                   '2020-01-02'::timestamptz + n * interval '1 second','2020-01-01'::timestamptz
+            FROM generate_series(1,21) n;
+            INSERT INTO docs_requests(module,tag,state,reason_kind,requested_at,updated_at)
+              VALUES ('github.com/example/stale','','invalid','not_found',
+                      '2020-01-01'::timestamptz,'2020-01-01'::timestamptz);
+        """)
+        with patch("docs_worker.remote_versions", side_effect=FileNotFoundError()):
+            self.worker.resolve_requests()
+        rows = self.db.rows("""
+            SELECT module,requested_at>updated_at AS due FROM docs_requests ORDER BY module
+        """)
+        self.assertEqual(sum(row["due"] for row in rows), 1)
+        self.assertTrue(next(row for row in rows if row["module"].endswith("pkg21"))["due"])
+        self.assertFalse(next(row for row in rows if row["module"].endswith("stale"))["due"])
+
+    def test_legacy_refresh_beyond_global_capacity_is_not_run(self):
+        self.db.query("""
+            INSERT INTO docs_requests(module,tag,state,requested_at,next_attempt_at)
+            SELECT 'github.com/o'||(n/20)||'/pkg'||n,'','queued',
+                   '2020-01-01'::timestamptz + n * interval '1 second',now()+interval '1 day'
+            FROM generate_series(0,499) n;
+            INSERT INTO docs_requests(module,tag,state,reason_kind,requested_at,updated_at)
+              VALUES ('github.com/last/pkg','','invalid','not_found',
+                      '2020-02-01'::timestamptz,'2020-01-01'::timestamptz);
+        """)
+        with patch("docs_worker.remote_versions") as remote:
+            self.worker.resolve_requests()
+        remote.assert_not_called()
+        row = self.db.rows("SELECT state,requested_at>updated_at AS due FROM docs_requests WHERE module='github.com/last/pkg'")[0]
+        self.assertEqual(row, {"state": "invalid", "due": True})
+
     def test_transport_failure_backoff_schedule(self):
         self.module()
         self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
