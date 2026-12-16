@@ -11,6 +11,20 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_probe_source_has_pre_expansion_export_and_macro(self):
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root)
+            docs_confine.write_probe_source(target, 'doc')
+            source = (target / 'probe.iyi').read_text()
+            self.assertTrue(source.startswith('module probe\n'))
+            self.assertIn('{{ run("./docs-builder-helper") }}', source)
+            self.assertIn('pub def probe_marker : Int32\n  1\nend\n', source)
+            docs_confine.write_probe_source(target, 'check')
+            self.assertEqual((target / 'docs-check.iyi').read_text(),
+                             '{{ run("./docs-builder-helper") }}\n')
+            with self.assertRaises(ValueError):
+                docs_confine.write_probe_source(target, 'fetch')
+
     def test_scratch_limits_count_entries_and_bytes(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)

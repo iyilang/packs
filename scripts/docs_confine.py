@@ -88,6 +88,20 @@ def _own_tree(root, uid):
             os.chown(os.path.join(directory, name), uid, uid, follow_symlinks=False)
 
 
+def write_probe_source(target, action):
+    macro = '{{ run("./docs-builder-helper") }}\n'
+    if action == 'doc':
+        # `iyi doc` discovers documentable modules before expanding macros.
+        # Keep a visible declaration in the source, not only in macro output.
+        (target / 'probe.iyi').write_text(
+            'module probe\n\n' + macro + '\npub def probe_marker : Int32\n  1\nend\n'
+        )
+    elif action == 'check':
+        (target / 'docs-check.iyi').write_text(macro)
+    else:
+        raise ValueError('invalid probe action')
+
+
 def run(image, workspace, action, module='', tag='', alias='', expected='', *, stdout_sink=None, _probe=None):
     global cleanup_failed
     started = time.monotonic()
@@ -135,13 +149,9 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                               .replace('@CASE@', _probe).replace('@REDIRECT@', redirect)
                               .replace('@STATUS_PATH@', str(work / 'home/probe-system-status')))
                     (target / 'docs-builder-helper.cr').write_text(helper)
-                    macro = '{{ run("./docs-builder-helper") }}\n'
-                    if action == 'doc':
-                        (target / 'probe.iyi').write_text('module probe\n' + macro)
-                        if _probe not in ('flood', 'spin', 'scratch'):
-                            script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
-                    else:
-                        (target / 'docs-check.iyi').write_text(macro)
+                    write_probe_source(target, action)
+                    if action == 'doc' and _probe not in ('flood', 'spin', 'scratch'):
+                        script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
                     if _probe not in ('flood', 'spin', 'scratch'):
                         script = script.replace('exit "$status"', 'cat "$HOME/probe-output"; exit "$status"')
                 script = script.replace('/work', str(work))
