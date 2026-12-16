@@ -1,0 +1,63 @@
+{
+  "valid_modules": [
+    "github.com/a/b",
+    "github.com/iyilang/pg",
+    "github.com/owner-name/repo_name.test-1",
+    "github.com/o/p/v2",
+    "github.com/o/p/v9",
+    "github.com/o/p/v10",
+    "github.com/o/p/v19",
+    "github.com/o/p/v20",
+    "github.com/o/p/v2147483647",
+    "github.com/123456789012345678901234567890123456789/p"
+  ],
+  "invalid_modules": [
+    "github.com/Owner/repo",
+    "github.com/-owner/repo",
+    "github.com/owner-/repo",
+    "github.com/1234567890123456789012345678901234567890/p",
+    "github.com/o/.repo",
+    "github.com/o/a..b",
+    "github.com/o/p/v1",
+    "github.com/o/p/v01",
+    "github.com/o/p/v2147483648",
+    "github.com/o/p/v99999999999",
+    "github.com/o/p/v2/extra",
+    "github.com/o/p%2fextra",
+    "github.com/o/p.git/../../etc",
+    "other.com/o/p"
+  ],
+  "valid_tags": [
+    "v0.0.0",
+    "v1.2.3",
+    "v10.19.20",
+    "v2147483647.0.0",
+    "v1.0.0-0",
+    "v1.0.0-rc.1+build.002",
+    "v1.0.0-01-alpha",
+    "v1.0.0+build-01"
+  ],
+  "invalid_tags": [
+    "1.2.3",
+    "v01.2.3",
+    "v1.02.3",
+    "v1.2.03",
+    "v2147483648.0.0",
+    "v1.2147483648.0",
+    "v1.0.2147483648",
+    "v1.0.0-01",
+    "v1.0.0-rc.01",
+    "v1.0.0-",
+    "v1.0.0+",
+    "v1.0.0/other"
+  ],
+  "urls": [
+    {"path":"/github.com/o/p", "module":"github.com/o/p", "tag":"", "subpath":""},
+    {"path":"/github.com/o/p@v1.2.3", "module":"github.com/o/p", "tag":"v1.2.3", "subpath":""},
+    {"path":"/github.com/o/p/v10@v10.0.0/foo/Bar", "module":"github.com/o/p/v10", "tag":"v10.0.0", "subpath":"foo/Bar"},
+    {"path":"/github.com/o/p/foo", "module":"github.com/o/p", "tag":"", "subpath":"foo"},
+    {"path":"/github.com/Owner/p", "module":null, "tag":null, "subpath":null},
+    {"path":"/github.com/o/p@bad", "module":null, "tag":null, "subpath":null},
+    {"path":"/github.com/o/../p", "module":null, "tag":null, "subpath":null}
+  ]
+}

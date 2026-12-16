@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 
-MODULE = re.compile(r"github\.com/([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9._-]*)(?:/(v[2-9][0-9]*))?\Z")
+MODULE = re.compile(r"github\.com/([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9][a-z0-9._-]{0,99})(?:/(v(?:[2-9]|[1-9][0-9]+)))?\Z")
 VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\Z")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 MAX_REF_BYTES = 16 * 1024 * 1024

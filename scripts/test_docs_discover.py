@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -13,6 +14,22 @@ def row(char, tag):
 
 
 class DiscoveryTest(unittest.TestCase):
+    def test_shared_module_and_tag_fixtures(self):
+        path = Path(__file__).resolve().parent.parent / "spec/fixtures/docs/module-paths.json"
+        fixtures = json.loads(path.read_text())
+        for module in fixtures["valid_modules"]:
+            with self.subTest(module=module):
+                discover.parse_module(module)
+        for module in fixtures["invalid_modules"]:
+            with self.subTest(module=module), self.assertRaises(ValueError):
+                discover.parse_module(module)
+        for tag in fixtures["valid_tags"]:
+            with self.subTest(tag=tag):
+                self.assertIsNotNone(discover.parse_version(tag))
+        for tag in fixtures["invalid_tags"]:
+            with self.subTest(tag=tag):
+                self.assertIsNone(discover.parse_version(tag))
+
     def test_stable_precedes_newer_prerelease_and_major_versions_are_scoped(self):
         refs = (row("a", "v1.10.0-rc.1") + row("b", "v1.9.0") + row("c", "v0.9.0") +
                 row("d", "v2.1.0") + row("e", "v1.09.0") + row("f", "unrelated"))

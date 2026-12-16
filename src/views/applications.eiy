@@ -1,0 +1,9 @@
+<section class="detail">
+<h1>Applications</h1>
+<p>Applications built with iyi.</p>
+<% if apps.empty? %><p>No applications have been listed yet.</p><% else %>
+<ul class="link-list">
+<% apps.each do |app| %><li><h2><a href="/<%= app.module %>"><%= app.name %></a></h2><p><%= app.description %></p><a href="<%= app.source %>">View repository</a></li><% end %>
+</ul>
+<% end %>
+</section>
