@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Compose and publish a validated, immutable docs store generation."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+import docs_publication
+from docs_gcs import GCS, GcsError
+from docs_store_mirror import mirror, parse_pointer, validate_path
+
+
+def _canonical(data):
+    index = json.loads(data)
+    index.pop("generation", None)
+    index.pop("generated_at", None)
+    return index
+
+
+def _pointer(client):
+    current = client.get("current")
+    if current is None:
+        return None, 0
+    parse_pointer(current[0])
+    return current
+
+
+def _index(client, pointer):
+    name, _, digest = parse_pointer(pointer)
+    item = client.get(name)
+    if item is None or hashlib.sha256(item[0]).hexdigest() != digest:
+        raise ValueError("current index is missing or corrupt")
+    return item[0]
+
+
+def _ensure_object(client, name, data):
+    metadata = client.metadata(name)
+    if metadata is not None:
+        md5 = base64.b64encode(hashlib.md5(data).digest()).decode("ascii")
+        if int(metadata["size"]) != len(data) or metadata.get("md5Hash") != md5:
+            raise ValueError("immutable object conflict: " + name)
+    else:
+        client.create(name, data)
+
+
+def _cas(client, pointer, previous_generation):
+    try:
+        client.cas("current", pointer, previous_generation)
+    except GcsError as error:
+        if error.status is not None and error.status != 429 and not 500 <= error.status <= 599:
+            raise
+        current = client.get("current")
+        if current is None or current[0] != pointer:
+            raise
+
+
+def publish(bucket, std_dir, catalog_source, target, plan_path, results_dir, image, *, gcs=None,
+            publisher="/opt/docs/bin/docs_publish", pin_generation=None, categories=None):
+    client = gcs or GCS(bucket)
+    previous, previous_generation = _pointer(client)
+    if pin_generation is not None:
+        if not isinstance(pin_generation, str) or not pin_generation or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-" for c in pin_generation) or pin_generation in (".", ".."):
+            raise ValueError("invalid pinned generation")
+        name = "index/" + pin_generation + ".json"
+        item = client.get(name)
+        if item is None:
+            raise ValueError("pinned index is missing")
+        pointer = (name + " " + hashlib.sha256(item[0]).hexdigest() + "\n").encode()
+        with tempfile.TemporaryDirectory(prefix="docs-pin-") as temp:
+            mirror(client, Path(temp) / "store", pointer)
+        if previous == pointer:
+            return {"published": False, "generation": pin_generation, "pointer": pointer.decode()}
+        _cas(client, pointer, previous_generation)
+        return {"published": True, "generation": pin_generation, "pointer": pointer.decode()}
+
+    with tempfile.TemporaryDirectory(prefix="docs-publication-") as temp:
+        root = Path(temp)
+        publication, store = root / "publication", root / "store"
+        docs_publication.make_std_publication(Path(std_dir), catalog_source, target, publication,
+                                              Path(plan_path) if plan_path is not None else None,
+                                              Path(results_dir) if results_dir is not None else None,
+                                              image, categories=Path(categories) if categories is not None else None)
+        store.mkdir()
+        env = os.environ.copy()
+        env.update(DOCS_DIR=str(store), DOCS_PUBLICATION=str(publication))
+        subprocess.run([str(publisher)], env=env, check=True, capture_output=True, timeout=120)
+        pointer = (store / "current").read_bytes()
+        index_name, generation, expected = parse_pointer(pointer)
+        index_data = (store / index_name).read_bytes()
+        if hashlib.sha256(index_data).hexdigest() != expected:
+            raise ValueError("local index digest mismatch")
+        if previous is not None and _canonical(_index(client, previous)) == _canonical(index_data):
+            return {"published": False, "generation": parse_pointer(previous)[1], "pointer": previous.decode()}
+        index = json.loads(index_data)
+        for entry in index["objects"]:
+            name = validate_path(entry["path"])
+            data = (store / name).read_bytes()
+            if len(data) != entry["bytes"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                raise ValueError("local object digest mismatch: " + name)
+            _ensure_object(client, name, data)
+        _ensure_object(client, index_name, index_data)
+        _cas(client, pointer, previous_generation)
+        return {"published": True, "generation": generation, "pointer": pointer.decode()}

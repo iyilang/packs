@@ -28,6 +28,7 @@ on:
       - '*_test.iyi'
       - scripts/docs_*
       - scripts/test_docs_*
+      - scripts/fake_gcs.py
       - docker/docs-sandbox.Dockerfile
       - scripts/proof_docs_sandbox.py
       - scripts/proof_docs_http.py
@@ -74,6 +75,7 @@ on:
       - '*_test.iyi'
       - scripts/docs_*
       - scripts/test_docs_*
+      - scripts/fake_gcs.py
       - docker/docs-sandbox.Dockerfile
       - scripts/proof_docs_sandbox.py
       - scripts/proof_docs_http.py
@@ -165,6 +167,12 @@ jobs:
           "$IYI" build scripts/docs_markdown_timing.iyi --no-color -o "$RUNNER_TEMP/docs-markdown-timing"
           time timeout 5 "$RUNNER_TEMP/docs-markdown-timing"
           python3 -m unittest scripts.test_docs_catalog_build scripts.test_docs_build scripts.test_docs_publication scripts.test_docs_std scripts.test_docs_std_categories scripts.test_docs_discover scripts.test_docs_sandbox scripts.test_docs_egress
+      - name: Build docs store tools
+        shell: stoop sh {0}
+        run: make build-docs IYI="$RUNNER_TEMP/docs-toolchain/iyi/bin/iyi"
+      - name: Test remote store publication
+        shell: bash
+        run: stoop run --allow-network -- python3 -m unittest scripts.test_docs_remote_publish
       - name: Trace store reads and interrupted publication
         env:
           IYI: ${{ runner.temp }}/docs-toolchain/iyi/bin/iyi
