@@ -116,7 +116,7 @@ def fetch_state(database : Database, target : DocsTarget) : DocsRequestState
     # return a cap refusal if it still needs admission after that race.
     if admitted == 0_i64
       if result.nil? || (result[0] == "invalid" && result[9] && !result[10])
-        return DocsRequestState.new(429, 60, "Too many requests", "Too many new requests. Please try again shortly.")
+        return DocsRequestState.new(429, 60, "Too many requests", "Too many new requests. Please try again shortly.", 60)
       end
     end
     return unavailable if result.nil?
@@ -144,6 +144,8 @@ pub def render_state(target : DocsTarget, row : StatusRow) : DocsRequestState
       return DocsRequestState.new(404, 0, "Module hidden", "This module is hidden from the iyi catalog.")
     when "application"
       return DocsRequestState.new(404, 0, "Application", "This is an application, not a package, so there are no API docs to build.")
+    when "upstream_error"
+      return DocsRequestState.new(503, 0, "GitHub unavailable", "GitHub could not be reached. Please try again later.", 3600)
     else
       return unavailable
     end

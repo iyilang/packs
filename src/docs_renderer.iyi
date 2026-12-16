@@ -612,8 +612,9 @@ pub struct DocsRequestState
   getter refresh : Int32
   getter title : String
   getter detail : String
+  getter retry_after : Int32
 
-  def initialize(@status : Int32, @refresh : Int32, @title : String, @detail : String)
+  def initialize(@status : Int32, @refresh : Int32, @title : String, @detail : String, @retry_after : Int32 = 0)
   end
 end
 

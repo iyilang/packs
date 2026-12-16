@@ -136,7 +136,7 @@ router.get "/*path" do |env|
         elsif page.status == 404 && target && !request_database_url.empty?
           state = requests.request_state(target)
           page = renderer.build_state_page(target, state)
-          env.response.headers["Retry-After"] = "60" if state.status == 429
+          env.response.headers["Retry-After"] = state.retry_after.to_s if state.retry_after > 0
         end
         env.response.status_code = page.status
         env.response.headers.delete("X-Robots-Tag") if canonical_request && page.indexable

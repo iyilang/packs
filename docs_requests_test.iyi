@@ -61,6 +61,7 @@ cases = [
   {"invalid", "outside_window", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Release outside the documented window"},
   {"invalid", "hidden", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Module hidden"},
   {"invalid", "application", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Application"},
+  {"invalid", "upstream_error", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 503, 0, "GitHub unavailable"},
 ]
 cases.each do |c|
   row = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], false}
@@ -75,6 +76,10 @@ cases.each do |c|
     assert page.body.includes?("http-equiv=\"refresh\" content=\"#{c[11]}\"")
   end
   assert !page.body.includes?("<unsafe>")
+  if c[0] == "invalid" && c[1] == "upstream_error"
+    assert state.retry_after == 3600
+    assert page.body.includes?("GitHub could not be reached. Please try again later.")
+  end
 end
 assert DocsRequestClient.new("postgres://127.0.0.1:1/unavailable?max_pool_size=2").request_state(target).status == 503
 if url = ENV["DOCS_REQUEST_TEST_URL"]?
