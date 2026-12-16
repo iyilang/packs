@@ -11,6 +11,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit, urlunsplit
 
 from docs_db import Database
 from docs_worker import Builder, Worker, manifest_identity, run_publisher, validate_result
@@ -231,6 +232,23 @@ class PostgresIntegration(unittest.TestCase):
         value = "x" * 300000
         self.assertEqual(self.db.query("SELECT length(:'record');", record=value), "300000")
 
+    def test_database_role_status_and_forbidden_column(self):
+        self.db.query("CREATE ROLE p4_worker_fixture LOGIN PASSWORD 'fixture'; GRANT docs_worker TO p4_worker_fixture;")
+        parts = urlsplit(os.environ["DOCS_TEST_DATABASE_URL"])
+        address = "p4_worker_fixture:fixture@" + parts.hostname
+        if parts.port:
+            address += ":" + str(parts.port)
+        login = Database(urlunsplit((parts.scheme, address, parts.path, parts.query, "")))
+        try:
+            self.assertTrue(login.healthy())
+            self.assertTrue(login.roles_ok())
+            worker = Worker(login, self.store, self.builder)
+            self.assertEqual(worker.status()["db"], {"ok": True, "roles_ok": True})
+            self.db.query("GRANT SELECT(name) ON packages TO docs_worker")
+            self.assertFalse(login.roles_ok())
+        finally:
+            self.db.query("REVOKE SELECT(name) ON packages FROM docs_worker; DROP ROLE p4_worker_fixture;")
+
     def test_single_lease(self):
         self.assertTrue(self.db.lease("one"))
         self.assertFalse(self.db.lease("two"))
@@ -279,21 +297,27 @@ class PostgresIntegration(unittest.TestCase):
                 return "fixture"
 
         worker = Worker(self.db, self.store, HealthyBuilder())
-        commands = [
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            [sys.executable, "-c", "print('{\"published\":true,\"generation\":\"next\"}')"],
-        ]
+        with tempfile.TemporaryDirectory(prefix="p4-timeout-") as temp:
+            pointer = Path(temp) / "current"
+            commands = [
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                [sys.executable, "-c",
+                 "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('next'); "
+                 "print('{\"published\":true,\"generation\":\"next\"}')", str(pointer)],
+            ]
 
-        def publication(deadline=None):
-            command = commands.pop(0)
-            return run_publisher({}, timeout=0.1 if commands else 5, command=command)
+            def publication(deadline=None):
+                command = commands.pop(0)
+                return run_publisher({}, timeout=0.1 if commands else 5, command=command)
 
-        with patch.object(worker, "publication", side_effect=publication):
-            with self.assertRaises(TimeoutError):
-                worker.tick()
-            result = worker.tick()
-        self.assertTrue(result["publication"]["published"])
-        self.assertEqual(result["publication"]["generation"], "next")
+            with patch.object(worker, "publication", side_effect=publication):
+                with self.assertRaises(TimeoutError):
+                    worker.tick()
+                self.assertFalse(pointer.exists())
+                result = worker.tick()
+            self.assertTrue(result["publication"]["published"])
+            self.assertEqual(result["publication"]["generation"], "next")
+            self.assertEqual(pointer.read_text(), "next")
 
     def test_budget_reservation_settlement_and_capacity(self):
         self.module()

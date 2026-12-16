@@ -203,6 +203,7 @@ class Builder:
             return raw, response.headers
 
     def admit(self):
+        self.revision = None
         raw, _ = self._request("GET", "/health")
         health = _json(raw)
         compiler = health.get("compiler") if isinstance(health, dict) else None
@@ -739,7 +740,8 @@ class Worker:
             self.publication_counts = {"modules": len(modules),
                                        "versions": sum(len(module["versions"]) for module in modules)}
         except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
-            self.fuse.update(ok=False, error="cannot read current store")
+            self.fuse.update(ok=False, generation=None, error="cannot read current store")
+            self.publication_counts = {"modules": None, "versions": None}
 
     def status(self):
         settings = self.db.rows("""
@@ -755,10 +757,13 @@ class Worker:
             ORDER BY seconds DESC
         """)
         self.check_fuse()
-        return {"lease": {"holder": settings["lease_holder"], "until": settings["lease_until"]},
+        counts = self.publication_counts if self.fuse["generation"] == settings["generation"] else {
+            "modules": None, "versions": None}
+        return {"db": {"ok": True, "roles_ok": self.db.roles_ok()},
+                "lease": {"holder": settings["lease_holder"], "until": settings["lease_until"]},
                 "last_tick": self.last_tick,
                 "last_publication": {"generation": settings["generation"], "at": settings["published_at"],
-                                     **self.publication_counts},
+                                     **counts},
                 "fuse": self.fuse, "queue": queues,
                 "budget": {"day": time.strftime("%Y-%m-%d", time.gmtime()),
                            "total": next((b["seconds"] for b in budget if b["bucket"] == "total"), 0),
@@ -929,7 +934,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(404)
         except Exception:
             logging.exception("worker read failed")
-            self.respond(503, {"ok": False})
+            self.respond(503, {"ok": False, "db": {"ok": False, "roles_ok": False}})
 
     def do_POST(self):
         if self.path != "/tick":

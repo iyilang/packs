@@ -60,3 +60,20 @@ class Database:
 
     def healthy(self):
         return self.query("SELECT 1;") == "1"
+
+    def roles_ok(self):
+        checks = ["COALESCE(pg_has_role(current_user,to_regrole('docs_worker'),'MEMBER'),false)"]
+        for table in ("docs_settings", "docs_modules", "docs_builds", "docs_requests", "docs_budget"):
+            for privilege in ("SELECT", "INSERT", "UPDATE"):
+                checks.append(f"has_table_privilege(current_user,'{table}','{privilege}')")
+            checks.append(f"NOT has_table_privilege(current_user,'{table}','DELETE')")
+        for table in ("listed", "overrides", "catalog_state"):
+            checks.append(f"has_table_privilege(current_user,'{table}','SELECT')")
+        for column in ("slug", "readme"):
+            checks.append(f"has_column_privilege(current_user,'packages','{column}','SELECT')")
+        for column in ("name", "repo", "description"):
+            checks.append(f"NOT has_column_privilege(current_user,'packages','{column}','SELECT')")
+        for privilege in ("INSERT", "UPDATE", "DELETE"):
+            checks.append(f"NOT has_table_privilege(current_user,'packages','{privilege}')")
+        checks.append("has_sequence_privilege(current_user,'docs_builds_id_seq','USAGE')")
+        return self.query("SELECT (" + " AND ".join(checks) + ")::text;") == "true"
