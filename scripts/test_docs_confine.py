@@ -11,6 +11,42 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_aggregate_rss_counts_all_processes(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            for pid, pages in [(10, 100), (11, 200)]:
+                (proc / str(pid)).mkdir()
+                (proc / str(pid) / 'statm').write_bytes(f'500 {pages} 0\n'.encode())
+            with mock.patch.object(docs_confine, 'PROC', proc), mock.patch.object(os, 'sysconf', return_value=4096):
+                self.assertEqual(docs_confine._phase_rss([10, 11]), 300 * 4096)
+                (proc / '11/statm').write_bytes(b'invalid\n')
+                with self.assertRaisesRegex(RuntimeError, 'memory record'):
+                    docs_confine._phase_rss([10, 11])
+
+    def test_open_unlinked_scratch_file_is_counted_once(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
+            scratch = Path(root)
+            fd_dir = Path(proc_root) / '123/fd'
+            fd_dir.mkdir(parents=True)
+            file = scratch / 'held'
+            with file.open('wb') as held:
+                held.write(b'x' * 20)
+                held.flush()
+                file.unlink()
+                (fd_dir / '3').touch()
+                (fd_dir / '4').touch()
+                actual_stat = Path.stat
+                def fd_stat(path, *args, **kwargs):
+                    if path.parent == fd_dir:
+                        return os.fstat(held.fileno())
+                    return actual_stat(path, *args, **kwargs)
+                with mock.patch.object(docs_confine, 'PROC', Path(proc_root)), \
+                     mock.patch.object(Path, 'stat', fd_stat):
+                    with mock.patch.object(docs_confine, 'MAX_SCRATCH', 19):
+                        self.assertTrue(docs_confine._size_exceeded(scratch, [123]))
+                    with mock.patch.object(docs_confine, 'MAX_SCRATCH', 20):
+                        self.assertFalse(docs_confine._size_exceeded(scratch, [123]))
+
     def test_status_uses_kernel_credential_record_not_task_name(self):
         record = b'TracerPid:\t0\nUid:\t20001\t20001\t20001\t20001\nGid:\t20001\n'
         raw = b'Name:\tbad\xff\x85Uid:\t0\nState:\tS\n' + record

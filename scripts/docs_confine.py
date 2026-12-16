@@ -19,7 +19,12 @@ MAX_STDOUT = docs_sandbox.MAX_STDOUT
 MAX_STDERR = docs_sandbox.MAX_STDERR
 MAX_SCRATCH = 768 * 1024 * 1024
 MAX_ENTRIES = 100000
+# RSS counts shared pages once per process, deliberately conservative. This
+# leaves room below the 4 GiB instance for scratch, the supervisor and bursts.
+MAX_PHASE_RSS = 1024 * 1024 * 1024
+WATCH_INTERVAL = 0.05
 SCRATCH = Path('/scratch')
+PROC = Path('/proc')
 UIDS = (20001, 20002)
 cleanup_failed = False
 phase_timings = []
@@ -38,7 +43,7 @@ def _uid_from_status(raw):
  
 def _uid_processes():
     found = []
-    for entry in Path('/proc').iterdir():
+    for entry in PROC.iterdir():
         if not entry.name.isdigit():
             continue
         try:
@@ -80,8 +85,26 @@ def reap():
         time.sleep(.02)
 
 
-def _size_exceeded(root):
+def _phase_rss(pids):
+    total = 0
+    page_size = os.sysconf('SC_PAGE_SIZE')
+    for pid in pids:
+        try:
+            fields = (PROC / str(pid) / 'statm').read_bytes().split()
+            if len(fields) < 2:
+                raise RuntimeError('ambiguous process memory record')
+            total += int(fields[1]) * page_size
+        except FileNotFoundError:
+            continue
+        except ValueError as error:
+            raise RuntimeError('ambiguous process memory record') from error
+    return total
+
+
+def _size_exceeded(root, pids=()):
     count = total = 0
+    scratch_device = root.stat().st_dev
+    seen = set()
     for directory, dirs, files in os.walk(root, followlinks=False):
         count += len(dirs) + len(files)
         if count > MAX_ENTRIES:
@@ -91,9 +114,32 @@ def _size_exceeded(root):
                 info = os.lstat(os.path.join(directory, name))
             except FileNotFoundError:
                 continue
-            total += info.st_size
+            key = (info.st_dev, info.st_ino)
+            if key not in seen:
+                seen.add(key)
+                total += info.st_size
             if total > MAX_SCRATCH:
                 return True
+    # Unlinked tmpfs files retain their pages until the last descriptor closes.
+    for pid in pids:
+        fd_dir = PROC / str(pid) / 'fd'
+        try:
+            descriptors = list(fd_dir.iterdir())
+        except FileNotFoundError:
+            continue
+        for descriptor in descriptors:
+            try:
+                info = descriptor.stat()
+            except FileNotFoundError:
+                continue
+            if info.st_dev == scratch_device and info.st_nlink == 0:
+                key = (info.st_dev, info.st_ino)
+                if key not in seen:
+                    seen.add(key)
+                    count += 1
+                    total += info.st_size
+                    if total > MAX_SCRATCH or count > MAX_ENTRIES:
+                        return True
     return False
 
 
@@ -196,15 +242,22 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     deadline = time.monotonic() + TIMEOUTS[action]
                     for stream in ('stdout', 'stderr'):
                         selector.register(getattr(process, stream), selectors.EVENT_READ, stream)
-                    while selector.get_map():
+                    while selector.get_map() or process.poll() is None:
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             failure = 'sandbox timed out'
                             break
-                        if _size_exceeded(root):
+                        pids = _uid_processes()
+                        if _phase_rss(pids) > MAX_PHASE_RSS:
+                            failure = 'sandbox aggregate memory exceeded its limit'
+                            break
+                        if _size_exceeded(root, pids):
                             failure = 'sandbox scratch exceeded its limit'
                             break
-                        for key, _ in selector.select(min(remaining, 1)):
+                        if not selector.get_map():
+                            time.sleep(min(remaining, WATCH_INTERVAL))
+                            continue
+                        for key, _ in selector.select(min(remaining, WATCH_INTERVAL)):
                             data = os.read(key.fileobj.fileno(), 65536)
                             if not data:
                                 selector.unregister(key.fileobj)
