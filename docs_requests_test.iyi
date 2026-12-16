@@ -1,0 +1,216 @@
+module docs_requests_test
+
+import std/json::{JSON}
+import std/env::{ENV}
+import std/file::{File}
+import db
+import pg
+import src/docs_renderer::{DocsRenderer, DocsTarget, DocsRequestState, parse_docs_target}
+import src/docs_requests::{render_state, DocsRequestClient}
+
+catalog = JSON.parse(%({"modules":[],"std":{"modules":[],"exports":{}}}))
+renderer = DocsRenderer.new(catalog, JSON.parse(%({})))
+target = parse_docs_target("/github.com/example/library/v10@v10.2.3-rc.1+build/types/Foo") || raise "target did not parse"
+assert target.module_name == "github.com/example/library/v10"
+assert target.tag == "v10.2.3-rc.1+build"
+assert target.subpath == "types/Foo"
+
+# The pipeline's shared fixture is supplied by P2. A scratch override lets
+# this test run before that slice is integrated.
+fixture_path = ENV["DOCS_MODULE_PATH_FIXTURE"]? || "spec/fixtures/docs/module-paths.json"
+fixtures = JSON.parse(File.read(fixture_path))
+fixtures["urls"].as_a.each do |fixture|
+  parsed = parse_docs_target(fixture["path"].as_s)
+  expected = fixture["module"]
+  if expected.raw.nil?
+    assert parsed.nil?
+  else
+    actual = parsed || raise "fixture URL did not parse"
+    assert actual.module_name == expected.as_s
+    assert actual.tag == fixture["tag"].as_s
+    assert actual.subpath == fixture["subpath"].as_s
+  end
+end
+fixtures["valid_tags"].as_a.each do |entry|
+  tag = entry.as_s
+  parsed = parse_docs_target("/github.com/o/p@" + tag) || raise "valid tag did not parse"
+  assert parsed.tag == tag
+end
+fixtures["invalid_tags"].as_a.each do |entry|
+  tag = entry.as_s
+  # A slash starts a route subpath and is not part of the supplied tag.
+  next if tag.includes?("/")
+  assert parse_docs_target("/github.com/o/p@" + tag).nil?
+end
+["/github.com/Example/library", "/github.com/example/-bad", "/github.com/example/repo@", "/github.com/example/repo@v01.2.3", "/github.com/example/repo@latest", "/github.com/a", "/std/json"].each do |path|
+  assert parse_docs_target(path).nil?
+end
+
+cases = [
+  {"queued", "", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 202, 5, "Queued"},
+  {"checking", "", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 202, 5, "Checking GitHub"},
+  {"queued", "upstream_error", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 202, 60, "Retrying GitHub"},
+  {"linked", "", "", "queued", "v1.0.0", 0_i64, 2_i64, "", 0_i64, false, 202, 5, "Build queued"},
+  {"linked", "", "", "queued", "v1.0.0", 0_i64, 2_i64, "2026-12-17 00:00:00", 0_i64, false, 202, 300, "Build capacity reached"},
+  {"linked", "", "", "building", "v1.0.0", 15_i64, 0_i64, "", 0_i64, false, 202, 5, "Building documentation"},
+  {"linked", "", "", "built", "v1.0.0", 0_i64, 0_i64, "", 0_i64, false, 202, 5, "Publishing"},
+  {"invalid", "not_found", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Repository not found"},
+  {"invalid", "not_module", "reason <unsafe>", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Not an iyi module"},
+  {"invalid", "no_releases", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "No releases"},
+  {"invalid", "version_not_found", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Version not found"},
+  {"invalid", "outside_window", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Release outside the documented window"},
+  {"invalid", "hidden", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Module hidden"},
+  {"invalid", "application", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 404, 0, "Application"},
+  {"invalid", "upstream_error", "", "", "", 0_i64, 0_i64, "", 0_i64, false, 503, 0, "GitHub unavailable"},
+]
+cases.each do |c|
+  row = {c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], false}
+  state = render_state(target, row)
+  assert state.status == c[10] && state.refresh == c[11] && state.title == c[12]
+  page = renderer.build_state_page(target, state)
+  assert page.status == c[10] && !page.indexable
+  assert page.body.includes?("noindex, nofollow")
+  if c[11] == 0
+    assert !page.body.includes?("http-equiv=\"refresh\"")
+  else
+    assert page.body.includes?("http-equiv=\"refresh\" content=\"#{c[11]}\"")
+  end
+  assert !page.body.includes?("<unsafe>")
+  if c[0] == "invalid" && c[1] == "upstream_error"
+    assert state.retry_after == 3600
+    assert page.body.includes?("GitHub could not be reached. Please try again later.")
+  end
+end
+assert DocsRequestClient.new("postgres://127.0.0.1:1/unavailable?max_pool_size=2").request_state(target).status == 503
+if url = ENV["DOCS_REQUEST_TEST_URL"]?
+  client = DocsRequestClient.new(url)
+  queued_state = client.request_state(DocsTarget.new("github.com/test/queued", "", ""))
+  assert queued_state.status == 202 && queued_state.title == "Queued"
+  assert client.request_state(DocsTarget.new("github.com/test/queued", "", "")).status == 202
+  application = client.request_state(DocsTarget.new("github.com/test/app", "", ""))
+  assert application.status == 404 && application.title == "Application"
+  capped = client.request_state(DocsTarget.new("github.com/capped/new", "", ""))
+  assert capped.status == 429 && capped.refresh == 60
+
+  # Only a disposable database may be used for this write test.
+  if admin_url = ENV["DOCS_REQUEST_TEST_ADMIN_URL"]?
+    admin = Db.open(admin_url).or_panic
+    admin.exec("DELETE FROM docs_requests WHERE owner = 'racefixture'").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/racefixture/p' || n, now() - interval '2 minutes' FROM generate_series(1,19) n").or_panic
+    ready = Channel(Nil).new
+    start = Channel(Nil).new
+    results = Channel(Int32).new
+    group do |g|
+      g.spawn(unit: :new) do
+        ready.send(nil)
+        start.receive
+        results.send(client.request_state(DocsTarget.new("github.com/racefixture/first", "", "")).status)
+      end
+      g.spawn(unit: :new) do
+        ready.send(nil)
+        start.receive
+        results.send(client.request_state(DocsTarget.new("github.com/racefixture/second", "", "")).status)
+      end
+      ready.receive
+      ready.receive
+      start.send(nil)
+      start.send(nil)
+      statuses = [results.receive.or_panic, results.receive.or_panic].sorted
+      assert statuses == [202, 429]
+    end
+    rows = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='racefixture' AND state IN ('queued','checking')", as: Int64).or_panic
+    assert rows == 20_i64
+
+    # Clear this disposable database between cap scenarios so the tests do
+    # not depend on the number of fixtures a caller has already installed.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/old/negative', 'invalid', 'not_found', now()-interval '2 days', now()-interval '25 hours')").or_panic
+    first = client.request_state(DocsTarget.new("github.com/old/negative", "", ""))
+    assert first.status == 202
+    requested = admin.query_one("SELECT requested_at::text FROM docs_requests WHERE module='github.com/old/negative'", as: String).or_panic
+    assert client.request_state(DocsTarget.new("github.com/old/negative", "", "")).status == 202
+    assert admin.query_one("SELECT requested_at::text FROM docs_requests WHERE module='github.com/old/negative'", as: String).or_panic == requested
+    assert admin.query_one("SELECT count(*) FROM docs_requests WHERE state='invalid' AND requested_at > updated_at", as: Int64).or_panic == 1_i64
+
+    # Both the owner cap and the global cap include an admitted negative.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/full/p' || n, now()-interval '2 minutes' FROM generate_series(1,20) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/full/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    owner_refused = client.request_state(DocsTarget.new("github.com/full/negative", "", ""))
+    assert owner_refused.status == 429 && owner_refused.refresh == 60
+    assert admin.query_one("SELECT requested_at <= updated_at FROM docs_requests WHERE module='github.com/full/negative'", as: Bool).or_panic
+    assert client.request_state(DocsTarget.new("github.com/full/new", "", "")).status == 429
+
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/g' || n || '/p', now()-interval '2 minutes' FROM generate_series(1,500) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/global/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    assert client.request_state(DocsTarget.new("github.com/global/negative", "", "")).status == 429
+    assert admin.query_one("SELECT requested_at <= updated_at FROM docs_requests WHERE module='github.com/global/negative'", as: Bool).or_panic
+    assert client.request_state(DocsTarget.new("github.com/global/new", "", "")).status == 429
+
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) SELECT 'github.com/rate/p' || n, 'invalid', 'not_found', now(), now() FROM generate_series(1,60) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/rate/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    assert client.request_state(DocsTarget.new("github.com/rate/negative", "", "")).status == 429
+    assert admin.query_one("SELECT requested_at <= updated_at FROM docs_requests WHERE module='github.com/rate/negative'", as: Bool).or_panic
+    assert client.request_state(DocsTarget.new("github.com/rate/new", "", "")).status == 429
+
+    # An insertion and a recheck race for the last owner slot. Exactly one
+    # succeeds, and the negative cannot escape the count when it wins.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/mixed/p' || n, now()-interval '2 minutes' FROM generate_series(1,19) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/mixed/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    mixed_ready = Channel(Nil).new
+    mixed_start = Channel(Nil).new
+    mixed_results = Channel(Int32).new
+    group do |g|
+      g.spawn(unit: :new) do
+        mixed_ready.send(nil)
+        mixed_start.receive
+        mixed_results.send(client.request_state(DocsTarget.new("github.com/mixed/negative", "", "")).status)
+      end
+      g.spawn(unit: :new) do
+        mixed_ready.send(nil)
+        mixed_start.receive
+        mixed_results.send(client.request_state(DocsTarget.new("github.com/mixed/new", "", "")).status)
+      end
+      mixed_ready.receive
+      mixed_ready.receive
+      mixed_start.send(nil)
+      mixed_start.send(nil)
+      assert [mixed_results.receive.or_panic, mixed_results.receive.or_panic].sorted == [202, 429]
+    end
+    pending = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='mixed' AND (state IN ('queued','checking') OR (state='invalid' AND requested_at > updated_at))", as: Int64).or_panic
+    assert pending == 20_i64
+
+    # Two readers of one expired negative enqueue it once, and neither
+    # reports a cap refusal after the other has already admitted it.
+    admin.exec("DELETE FROM docs_requests").or_panic
+    admin.exec("INSERT INTO docs_requests(module, requested_at) SELECT 'github.com/same/p' || n, now()-interval '2 minutes' FROM generate_series(1,19) n").or_panic
+    admin.exec("INSERT INTO docs_requests(module, state, reason_kind, requested_at, updated_at) VALUES ('github.com/same/negative','invalid','not_found',now()-interval '2 days',now()-interval '25 hours')").or_panic
+    same_ready = Channel(Nil).new
+    same_start = Channel(Nil).new
+    same_results = Channel(Int32).new
+    group do |g|
+      g.spawn(unit: :new) do
+        same_ready.send(nil)
+        same_start.receive
+        same_results.send(client.request_state(DocsTarget.new("github.com/same/negative", "", "")).status)
+      end
+      g.spawn(unit: :new) do
+        same_ready.send(nil)
+        same_start.receive
+        same_results.send(client.request_state(DocsTarget.new("github.com/same/negative", "", "")).status)
+      end
+      same_ready.receive
+      same_ready.receive
+      same_start.send(nil)
+      same_start.send(nil)
+      assert [same_results.receive.or_panic, same_results.receive.or_panic].sorted == [202, 202]
+    end
+    pending = admin.query_one("SELECT count(*) FROM docs_requests WHERE owner='same' AND (state IN ('queued','checking') OR (state='invalid' AND requested_at > updated_at))", as: Int64).or_panic
+    assert pending == 20_i64
+    admin.close
+  end
+end
+puts "docs requests: target parsing, state pages, and unavailable database passed"

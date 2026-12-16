@@ -6,8 +6,9 @@ import web/iyi_web/config::{config}
 import web/iyi_web/dsl::*
 import web/iyi_web/router::{Router}
 import src/chrome::{Chrome}
-import src/docs_renderer::{DocsRenderer}
-import src/docs_store::{DocsStore, DocsStoreError}
+import src/docs_renderer::{DocsRenderer, DocsRequestState, parse_docs_target}
+import src/docs_requests::{DocsRequestClient}
+import src/docs_store::{DocsStore, DocsStoreError, DocsMetadataCache}
 
 SEARCH_MAX_QUERY_BYTES = 256
 SEARCH_MAX_OBJECTS = 256_i64
@@ -17,6 +18,9 @@ ROBOTS_TAG = "noindex, nofollow"
 chrome = Chrome.load("public/chrome", "/chrome")
 root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
 store = DocsStore.new(root)
+metadata_cache = DocsMetadataCache.new(store)
+request_database_url = ENV["DATABASE_URL"]? || ""
+requests = DocsRequestClient.new(request_database_url)
 canonical_origin = ENV["DOCS_CANONICAL_ORIGIN"]? || ""
 canonical_host = ""
 unless canonical_origin.empty?
@@ -51,7 +55,7 @@ router.before do |env|
 end
 
 router.get "/health" do |env|
-  snapshot = store.read_current_metadata
+  snapshot = metadata_cache.read
   if snapshot.is_a?(DocsStoreError)
     env.response.status_code = 503
     env.text("documentation store unavailable")
@@ -70,7 +74,7 @@ router.get "/sitemap.xml" do |env|
     env.response.status_code = 404
     env.text("Sitemap unavailable.")
   else
-    metadata = store.read_current_metadata
+    metadata = metadata_cache.read
     if metadata.is_a?(DocsStoreError)
       env.response.status_code = 503
       env.text("Documentation is unavailable.")
@@ -82,7 +86,7 @@ router.get "/sitemap.xml" do |env|
 end
 
 router.get "/*path" do |env|
-  metadata = store.read_current_metadata
+  metadata = metadata_cache.read
   if metadata.is_a?(DocsStoreError)
     env.response.status_code = 503
     env.text("Documentation is unavailable.")
@@ -112,7 +116,28 @@ router.get "/*path" do |env|
         request_host = forwarded_host || env.request.headers["Host"]? || ""
         canonical_request = !canonical_host.empty? && request_host == canonical_host
         origin = canonical_request ? canonical_origin : ""
-        page = DocsRenderer.new(snapshot.index, snapshot.exports, origin, chrome).page(path, query)
+        renderer = DocsRenderer.new(snapshot.index, snapshot.exports, origin, chrome)
+        page = renderer.page(path, query)
+        target = renderer.missing_target(path)
+        parts = path.split('/')
+        owner = parts.size > 2 ? parts[2] : ""
+        repo_and_tag = parts.size > 3 ? parts[3].split('@', 2) : [] of String
+        repo = repo_and_tag.empty? ? "" : repo_and_tag[0]
+        wrong_case = parts.size > 3 && parts[1].downcase == "github.com" && (parts[1] != "github.com" || owner != owner.downcase || repo != repo.downcase)
+        if page.status == 404 && wrong_case
+          parts[1] = "github.com"
+          parts[2] = owner.downcase
+          parts[3] = repo.downcase + (repo_and_tag.size == 2 ? "@" + repo_and_tag[1] : "")
+          lower_path = parts.join("/")
+          lower = parse_docs_target(lower_path)
+          if lower
+            page = renderer.build_state_page(lower, DocsRequestState.new(404, 0, "Use a lowercase path", "GitHub module paths use lowercase. Try #{lower_path}."))
+          end
+        elsif page.status == 404 && target && !request_database_url.empty?
+          state = requests.request_state(target)
+          page = renderer.build_state_page(target, state)
+          env.response.headers["Retry-After"] = state.retry_after.to_s if state.retry_after > 0
+        end
         env.response.status_code = page.status
         env.response.headers.delete("X-Robots-Tag") if canonical_request && page.indexable
         env.text(page.body, content_type: page.content_type)
