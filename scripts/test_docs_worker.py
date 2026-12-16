@@ -231,6 +231,23 @@ class StagingIsolationTest(unittest.TestCase):
         self.assertEqual([item["module"] for item in plans[0]["modules"]], [good_module])
 
 
+class DatabaseFenceProtocolTest(unittest.TestCase):
+    def test_fence_commits_generation_through_held_session(self):
+        with tempfile.TemporaryDirectory(prefix="p4-fake-psql-") as temp:
+            path = Path(temp) / "psql"
+            path.write_text("#!" + sys.executable + "\n"
+                            "import sys\n"
+                            "for line in sys.stdin:\n"
+                            " if \"THEN 'FENCED'\" in line: print('FENCED', flush=True)\n"
+                            " if \"RETURNING 'SAVED'\" in line: print('SAVED', flush=True)\n"
+                            " if \"SELECT 'COMMITTED'\" in line: print('COMMITTED', flush=True)\n")
+            path.chmod(0o755)
+            db = Database("postgres://worker:fixture@localhost/test")
+            db.env["PATH"] = temp + os.pathsep + os.defpath
+            with db.publication_fence("one") as fence:
+                fence.set_generation("safe-generation")
+
+
 class StagingDeadlineTest(unittest.TestCase):
     def test_hung_staging_is_killed_and_next_attempt_can_publish(self):
         class DB:
@@ -240,9 +257,12 @@ class StagingDeadlineTest(unittest.TestCase):
         worker = Worker(DB(), Store({}), FakeBuilder)
         worker.holder = "one"
         calls = []
+        temporary_paths = []
 
         def runner(payload, timeout, command):
             calls.append(command[-1])
+            temporary_paths.append(Path(payload["temp_dir"]))
+            (temporary_paths[-1] / "staged").write_bytes(b"fixture")
             if len(calls) == 1:
                 return run_publisher({}, timeout=0.1,
                                      command=[sys.executable, "-c", "import time; time.sleep(60)"])
@@ -252,7 +272,9 @@ class StagingDeadlineTest(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 worker.bounded_publication(time.monotonic() + 5)
             self.assertFalse(worker.fence_active.is_set())
+            self.assertFalse(temporary_paths[0].exists())
             self.assertEqual(worker.bounded_publication(time.monotonic() + 5)["generation"], "next")
+        self.assertFalse(temporary_paths[1].exists())
         self.assertEqual(calls, ["--stage-and-publish", "--stage-and-publish"])
 
 
@@ -785,7 +807,7 @@ class PostgresIntegration(unittest.TestCase):
               VALUES ('github.com/last/pkg','','invalid','not_found',
                       '2020-02-01'::timestamptz,'2020-01-01'::timestamptz);
         """)
-        with patch("docs_worker.remote_versions") as remote:
+        with patch("docs_worker.remote_versions", side_effect=FileNotFoundError()) as remote:
             self.worker.resolve_requests()
         remote.assert_not_called()
         row = self.db.rows("SELECT state,requested_at>updated_at AS due FROM docs_requests WHERE module='github.com/last/pkg'")[0]

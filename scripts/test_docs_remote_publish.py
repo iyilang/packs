@@ -117,6 +117,16 @@ class RemotePublicationTest(unittest.TestCase):
         self.assertEqual(restored["generation"], first["generation"])
         self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
 
+    def test_filtered_snapshot_refuses_corrupt_retained_objects(self):
+        first = self.run_publish()
+        generation = self.client.get("current")[1]
+        name = next(name for name in self.server.objects if name.startswith("exports/"))
+        object_generation, data = self.server.objects[name]
+        self.server.history[(name, object_generation)] = (object_generation, data + b"x")
+        with self.assertRaises(ValueError):
+            publish_filtered("test", [], gcs=self.client, expected_generation=generation, reader=self.reader)
+        self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
+
     def test_cas_conflict_and_ambiguous_success(self):
         first = self.run_publish()
         self.add_release()
