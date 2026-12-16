@@ -29,6 +29,16 @@ from docs_catalog_build import result_id
 MAX_ARCHIVE = 24 * 1024 * 1024
 LIMITS = {"record.json": 1024 * 1024, "exports.json": 16 * 1024 * 1024,
           "build.log": 64 * 1024}
+# Leave half the store's 64 MiB / 100,000-entry index for standard docs.
+COMMUNITY_INDEX_BYTES = 32 * 1024 * 1024
+COMMUNITY_ENTRIES = 50000
+COMMUNITY_STAGE_BYTES = 512 * 1024 * 1024
+REQUEST_INDEX_BYTES = 8 * 1024 * 1024
+REQUEST_ENTRIES = 10000
+REQUEST_STAGE_BYTES = 96 * 1024 * 1024
+MAX_CATALOG_MODULES = 1800
+MAX_REQUEST_MODULES = 200
+MAX_COMMUNITY_VERSIONS = 10000
 
 
 def _object(pairs):
@@ -38,6 +48,34 @@ def _object(pairs):
             raise ValueError("duplicate JSON key")
         obj[key] = value
     return obj
+
+
+class CorpusBudget:
+    """Admission for a complete community index and its staged immutable objects."""
+    def __init__(self):
+        self.index = self.entries = self.stage = 0
+        self.request_index = self.request_entries = self.request_stage = 0
+
+    def admit(self, source, index_bytes, entries, stage_bytes):
+        if min(index_bytes, entries, stage_bytes) < 0:
+            return False
+        if (self.index + index_bytes > COMMUNITY_INDEX_BYTES
+                or self.entries + entries > COMMUNITY_ENTRIES
+                or self.stage + stage_bytes > COMMUNITY_STAGE_BYTES):
+            return False
+        if source == "request" and (
+                self.request_index + index_bytes > REQUEST_INDEX_BYTES
+                or self.request_entries + entries > REQUEST_ENTRIES
+                or self.request_stage + stage_bytes > REQUEST_STAGE_BYTES):
+            return False
+        self.index += index_bytes
+        self.entries += entries
+        self.stage += stage_bytes
+        if source == "request":
+            self.request_index += index_bytes
+            self.request_entries += entries
+            self.request_stage += stage_bytes
+        return True
 
 
 def validate_record_structure(record, module):
@@ -73,11 +111,27 @@ def validate_record_structure(record, module):
         raise ValueError("invalid version date")
     if docs["status"] != "built" and "exports" in docs:
         raise ValueError("non-built result references export")
+    if any(key in docs and not isinstance(docs[key], str) for key in ("kind", "reason")):
+        raise ValueError("invalid documentation detail")
+    if "retryable" in docs and type(docs["retryable"]) is not bool:
+        raise ValueError("invalid retryable flag")
+    if docs["status"] == "built" and mod is None:
+        raise ValueError("built result has no manifest")
 
 
 def _json(raw):
     return json.loads(raw, object_pairs_hook=_object,
                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite number")))
+
+
+def validate_export(raw, module, compiler):
+    document = _json(raw)
+    if not isinstance(document, dict) or document.get("package") != module or document.get("compiler") != compiler:
+        raise ValueError("export package or compiler mismatch")
+    if (not isinstance(document.get("modules"), list) or not document["modules"]
+            or any(not isinstance(entry, dict) or not isinstance(entry.get("module"), str)
+                   or not entry["module"] for entry in document["modules"])):
+        raise ValueError("invalid export modules")
 
 
 def validate_result(body, module, tag, commit, compiler, pipeline):
@@ -135,13 +189,7 @@ def validate_result(body, module, tag, commit, compiler, pipeline):
         digest = hashlib.sha256(export).hexdigest()
         if docs.get("exports") != f"exports/sha256/{digest}.json" or type(docs.get("bytes")) is not int or docs["bytes"] != len(export):
             raise ValueError("export digest or size mismatch")
-        document = _json(export)
-        if not isinstance(document, dict) or document.get("package") != module or document.get("compiler") != compiler:
-            raise ValueError("export package or compiler mismatch")
-        if (not isinstance(document.get("modules"), list) or not document["modules"]
-                or any(not isinstance(entry, dict) or not isinstance(entry.get("module"), str)
-                       or not entry["module"] for entry in document["modules"])):
-            raise ValueError("invalid export modules")
+        validate_export(export, module, compiler)
     if status in ("empty", "failed"):
         if docs.get("kind") not in ("fetch", "budget", "compile", "rejected"):
             raise ValueError("unknown failure kind")
@@ -252,7 +300,7 @@ class Builder:
         revision = health.get("revision")
         if not isinstance(revision, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,128}", revision):
             raise ValueError("invalid builder revision")
-        attestation = self.store.get("attest/" + revision + ".json")
+        attestation = self.store.get("attest/" + revision + ".json", max_bytes=1024 * 1024)
         if not attestation:
             raise ValueError("builder revision has no attestation")
         document = _json(attestation[0])
@@ -808,12 +856,26 @@ class Worker:
         finally:
             self.fence_active.clear()
 
+    def quarantine_stored(self, build):
+        self.require_lease()
+        self.db.query("""
+            BEGIN;
+            UPDATE docs_builds SET selected=false,state='failed',kind='rejected',
+              reason='stored result failed validation',record=NULL,export_sha256=NULL,export_bytes=NULL
+              WHERE id=:'id'::bigint;
+            UPDATE docs_requests SET state='invalid',reason_kind='upstream_error',
+              reason='stored result failed validation',build_id=NULL,updated_at=now(),next_attempt_at=NULL
+              WHERE build_id=:'id'::bigint;
+            COMMIT;
+        """, id=build["id"])
+
     def selected_results(self):
         return self.db.rows("""
-            SELECT wanted.module,wanted.tag,chosen.commit_sha,chosen.record,chosen.export_sha256
-            FROM docs_builds wanted
+            SELECT wanted.module,wanted.tag,chosen.id,chosen.commit_sha,chosen.record_bytes,
+                   chosen.export_sha256,chosen.export_bytes
+            FROM docs_builds wanted JOIN docs_modules m ON m.module=wanted.module
             JOIN LATERAL (
-              SELECT b.commit_sha,b.record,b.export_sha256
+              SELECT b.id,b.commit_sha,octet_length(b.record) AS record_bytes,b.export_sha256,b.export_bytes
               FROM docs_builds b
               WHERE b.module=wanted.module AND b.tag=wanted.tag
                 AND b.compiler=wanted.compiler AND b.pipeline=wanted.pipeline AND b.record IS NOT NULL
@@ -821,17 +883,37 @@ class Worker:
               LIMIT 1
             ) chosen ON true
             WHERE wanted.compiler=:'compiler' AND wanted.pipeline=:'pipeline' AND wanted.selected
-        """, compiler=self.compiler, pipeline=self.pipeline)
+              AND NOT m.hidden AND m.kind='package'
+            ORDER BY (m.source='catalog') DESC,wanted.module,wanted.tag
+            LIMIT :'limit'::integer
+        """, compiler=self.compiler, pipeline=self.pipeline, limit=MAX_COMMUNITY_VERSIONS)
 
     def publication(self, pin=None, deadline=None):
         all_modules = self.db.rows("""
-            SELECT * FROM docs_modules WHERE NOT hidden AND kind='package' ORDER BY module
-        """)
+            WITH ranked AS (
+              SELECT module,source,discovery,tags_total,
+                CASE WHEN octet_length(name)<=512 THEN name ELSE module END AS name,
+                CASE WHEN octet_length(description)<=4096 THEN description ELSE '' END AS description,
+                CASE WHEN octet_length(readme_markdown)<=16384 THEN readme_markdown ELSE NULL END AS readme_markdown,
+                row_number() OVER (PARTITION BY source ORDER BY module) AS position
+              FROM docs_modules WHERE NOT hidden AND kind='package'
+            )
+            SELECT module,source,discovery,tags_total,name,description,readme_markdown
+            FROM ranked WHERE (source='catalog' AND position<=:'catalog_limit'::integer)
+               OR (source='request' AND position<=:'request_limit'::integer)
+            ORDER BY (source='catalog') DESC,module
+        """, catalog_limit=MAX_CATALOG_MODULES, request_limit=MAX_REQUEST_MODULES)
         modules = [module for module in all_modules if module["discovery"] == "complete"]
         desired = self.db.rows("""
-            SELECT module,tag,commit_sha,record FROM docs_builds
-            WHERE compiler=:'compiler' AND pipeline=:'pipeline' AND selected
-        """, compiler=self.compiler, pipeline=self.pipeline)
+            SELECT b.module,b.tag,b.commit_sha,b.record IS NOT NULL AS complete FROM docs_builds b
+            JOIN docs_modules m ON m.module=b.module
+            WHERE b.compiler=:'compiler' AND b.pipeline=:'pipeline' AND b.selected
+              AND NOT m.hidden AND m.kind='package'
+            ORDER BY (m.source='catalog') DESC,b.module,b.tag
+            LIMIT :'limit'::integer
+        """, compiler=self.compiler, pipeline=self.pipeline, limit=MAX_COMMUNITY_VERSIONS)
+        eligible_modules = {module["module"] for module in all_modules}
+        desired = [build for build in desired if build["module"] in eligible_modules]
         desired_tags = {(build["module"], build["tag"]) for build in desired}
         builds = self.selected_results()
         builds = [build for build in builds if (build["module"], build["tag"]) in desired_tags]
@@ -840,12 +922,12 @@ class Worker:
             by_module.setdefault(build["module"], []).append(build)
         previous = set()
         old_identity = False
-        current = self.store.get("current")
+        current = self.store.get("current", max_bytes=1024)
         if current:
             pointer = current[0].decode("ascii").strip().split(" ")
             if len(pointer) != 2 or not re.fullmatch(r"index/[A-Za-z0-9._-]+\.json", pointer[0]) or not re.fullmatch(r"[0-9a-f]{64}", pointer[1]):
                 raise ValueError("invalid current pointer")
-            source = self.store.get(pointer[0])
+            source = self.store.get(pointer[0], max_bytes=64 * 1024 * 1024)
             if not source or hashlib.sha256(source[0]).hexdigest() != pointer[1]:
                 raise ValueError("current index unavailable or corrupt")
             index = _json(source[0])
@@ -858,7 +940,7 @@ class Worker:
         eligible = {row["module"] for row in all_modules}
         previous = {item for item in previous if item[0] in eligible}
         incomplete = any(module["discovery"] != "complete" for module in all_modules)
-        incomplete = incomplete or any(build["record"] is None for build in desired)
+        incomplete = incomplete or any(not build["complete"] for build in desired)
         hold = self.db.rows("""
             SELECT identity_changed_at IS NOT NULL AND
                    identity_changed_at > now()-interval '24 hours' AS active
@@ -871,28 +953,75 @@ class Worker:
             result_dir = root / "results"
             result_dir.mkdir()
             plan = {"schema": 1, "modules": []}
+            budget = CorpusBudget()
             for module in modules:
                 versions = by_module.get(module["module"], [])
                 if not versions and module["tags_total"]:
                     continue
                 versions.sort(key=lambda item: version_sort_key(item["tag"]), reverse=True)
-                package = {key: module[key] for key in ("module", "repo", "name", "description", "readme_markdown")}
+                package = {key: module[key] for key in ("module", "name", "description", "readme_markdown")}
                 owner, repo, _ = parse_module(module["module"])
                 package["repo"] = "github.com/" + owner + "/" + repo
                 package.update(discovery={"status": "complete"}, versions=[],
                                listed=module["source"] == "catalog")
+                metadata_bytes = len(json.dumps(package, ensure_ascii=True).encode()) + 4096
+                if not budget.admit(module["source"], metadata_bytes, 1, metadata_bytes):
+                    logging.warning("publication module capacity reached for %s", module["module"])
+                    continue
                 for build in versions[:8]:
-                    item = {"tag": build["tag"], "object": build["commit_sha"]}
-                    package["versions"].append(item)
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError("publication staging deadline exceeded")
+                    try:
+                        if (not isinstance(build["record_bytes"], int)
+                                or not 0 < build["record_bytes"] <= LIMITS["record.json"]):
+                            raise ValueError("stored record size invalid")
+                        rows = self.db.rows("SELECT record FROM docs_builds WHERE id=:'id'::bigint", id=build["id"])
+                        if not rows or not isinstance(rows[0]["record"], str):
+                            raise ValueError("stored result unavailable")
+                        record_text = rows[0]["record"]
+                        record = _json(record_text)
+                        if not isinstance(record, dict):
+                            raise ValueError("stored result is not an object")
+                        validate_record_structure(record, module["module"])
+                        if (record.get("tag") != build["tag"] or record.get("commit") != build["commit_sha"]
+                                or record.get("build", {}).get("compiler") != self.compiler
+                                or record.get("build", {}).get("image") != self.pipeline):
+                            raise ValueError("stored result identity mismatch")
+                        export = None
+                        export_size = build["export_bytes"] if build["export_sha256"] else 0
+                        if not isinstance(export_size, int) or not 0 <= export_size <= LIMITS["exports.json"]:
+                            raise ValueError("stored export size invalid")
+                        index_bytes = len(record_text.encode()) * 2 + 4096
+                        stage_bytes = build["record_bytes"] + export_size
+                        if not budget.admit(module["source"], index_bytes, len(record["imports"]) + 1, stage_bytes):
+                            logging.warning("publication version capacity reached for %s", module["module"])
+                            continue
+                        if record["docs"]["status"] == "built":
+                            digest = build["export_sha256"]
+                            if not digest or record["docs"].get("exports") != "exports/sha256/" + digest + ".json":
+                                raise ValueError("stored export identity mismatch")
+                            raw = self.store.get("exports/sha256/" + digest + ".json", max_bytes=LIMITS["exports.json"])
+                            if not raw or hashlib.sha256(raw[0]).hexdigest() != digest:
+                                raise ValueError("stored export unavailable or corrupt")
+                            export = raw[0]
+                            if (type(record["docs"].get("bytes")) is not int
+                                    or record["docs"]["bytes"] != len(export) or export_size != len(export)):
+                                raise ValueError("stored export size mismatch")
+                            validate_export(export, module["module"], self.compiler)
+                        elif build["export_sha256"]:
+                            raise ValueError("non-built result has export")
+                    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+                        self.quarantine_stored(build)
+                        continue
                     result = result_dir / result_id(module["module"], build["tag"], build["commit_sha"],
                                                      self.compiler, self.pipeline)
                     result.mkdir()
-                    (result / "record.json").write_text(build["record"])
-                    if build["export_sha256"]:
-                        raw = self.store.get("exports/sha256/" + build["export_sha256"] + ".json")
-                        if not raw or hashlib.sha256(raw[0]).hexdigest() != build["export_sha256"]:
-                            raise ValueError("stored export unavailable or corrupt")
-                        (result / "exports.json").write_bytes(raw[0])
+                    (result / "record.json").write_text(record_text)
+                    if export is not None:
+                        (result / "exports.json").write_bytes(export)
+                    package["versions"].append({"tag": build["tag"], "object": build["commit_sha"]})
+                if not package["versions"] and module["tags_total"]:
+                    continue
                 package["latest"] = package["versions"][0]["tag"] if package["versions"] else None
                 plan["modules"].append(package)
             plan_path = root / "plan.json"
@@ -984,7 +1113,7 @@ class Worker:
         try:
             pin = os.environ.get("DOCS_PIN_GENERATION", "")
             if pin:
-                current = self.store.get("current")
+                current = self.store.get("current", max_bytes=1024)
                 return self.fenced_publish(pin=pin, timeout=min(300, max(1, start + 1680 - time.monotonic())),
                                            expected_generation=int(current[1]) if current else 0)
             self.builder.admit()

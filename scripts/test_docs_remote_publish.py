@@ -153,6 +153,12 @@ class RemotePublicationTest(unittest.TestCase):
             self.run_publish()
         self.assertIsNone(self.client.get("current"))
 
+    def test_bounded_gcs_read_refuses_oversize(self):
+        self.client.create("builds/large", b"12345")
+        with self.assertRaises(ValueError):
+            self.client.get("builds/large", max_bytes=4)
+        self.assertEqual(self.client.get("builds/large", max_bytes=5)[0], b"12345")
+
     def test_existing_403_and_412_are_verified(self):
         self.client.create("builds/a", b"same")
         for status in (403, 412):

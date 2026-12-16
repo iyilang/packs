@@ -25,7 +25,7 @@ def _pointer(client):
     if current is None:
         return None, 0
     parse_pointer(current[0])
-    return current
+    return current[0], int(current[1])
 
 
 def _index(client, pointer):

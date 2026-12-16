@@ -17,7 +17,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
 from docs_db import Database
-from docs_worker import Builder, Handler, Worker, manifest_identity, run_publisher, validate_result
+from docs_worker import Builder, CorpusBudget, Handler, Worker, manifest_identity, run_publisher, validate_result
 from fake_docs_builder import FakeBuilder, start
 
 MODULE = "github.com/example/pkg"
@@ -61,8 +61,10 @@ class Store:
         self.mount = mount
         self.generation = 0
 
-    def get(self, name):
+    def get(self, name, max_bytes=None):
         value = self.objects.get(name)
+        if value is not None and max_bytes is not None and len(value) > max_bytes:
+            raise ValueError("object exceeds limit")
         return (value, str(self.generation) if name == "current" else "1") if value is not None else None
 
     def create(self, name, value):
@@ -87,6 +89,27 @@ class Store:
         self.objects[name] = value
         if self.mount is not None:
             (self.mount / name).write_bytes(value)
+
+
+class CorpusBudgetTest(unittest.TestCase):
+    def test_unlisted_cap_preserves_catalog_capacity(self):
+        with patch.multiple("docs_worker", COMMUNITY_INDEX_BYTES=100, COMMUNITY_ENTRIES=100,
+                            COMMUNITY_STAGE_BYTES=100, REQUEST_INDEX_BYTES=20,
+                            REQUEST_ENTRIES=20, REQUEST_STAGE_BYTES=20):
+            budget = CorpusBudget()
+            self.assertTrue(budget.admit("request", 20, 20, 20))
+            self.assertFalse(budget.admit("request", 1, 1, 1))
+            self.assertTrue(budget.admit("catalog", 80, 80, 80))
+            self.assertFalse(budget.admit("catalog", 1, 1, 1))
+
+    def test_entry_and_byte_limits_are_independent(self):
+        with patch.multiple("docs_worker", COMMUNITY_INDEX_BYTES=10, COMMUNITY_ENTRIES=2,
+                            COMMUNITY_STAGE_BYTES=10):
+            budget = CorpusBudget()
+            self.assertTrue(budget.admit("catalog", 1, 2, 1))
+            self.assertFalse(budget.admit("catalog", 1, 1, 1))
+            self.assertFalse(CorpusBudget().admit("catalog", 11, 1, 1))
+            self.assertFalse(CorpusBudget().admit("catalog", 1, 1, 11))
 
 
 class WorkerHttpTest(unittest.TestCase):
