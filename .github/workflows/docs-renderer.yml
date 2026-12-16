@@ -136,7 +136,7 @@ jobs:
           gh release download wasi-sdk-24 --repo WebAssembly/wasi-sdk --pattern 'wasi-sdk-24.0-x86_64-linux.tar.gz'
           echo 'c6c38aab56e5de88adf6c1ebc9c3ae8da72f88ec2b656fb024eda8d4167a0bc5  wasi-sdk-24.0-x86_64-linux.tar.gz' | sha256sum -c -
           tar xzf wasi-sdk-24.0-x86_64-linux.tar.gz --strip-components=1
-      - uses: jwaldrip/stoop@fa95fd8daf56ee4ce8a46ba8b9eb71eb43e8dfa3 # v0.17.1
+      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
         with:
           scope: docs-renderer
       - name: Check native and wasm renderer
@@ -186,7 +186,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - uses: jwaldrip/stoop@fa95fd8daf56ee4ce8a46ba8b9eb71eb43e8dfa3 # v0.17.1
+      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
         with:
           scope: docs-sandbox-proof
       - name: Build the pinned sandbox image on this runner
