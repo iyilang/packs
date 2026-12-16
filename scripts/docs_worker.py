@@ -367,22 +367,42 @@ def run_publisher(payload, timeout=300, command=None):
     return result
 
 
-def publish_child():
-    from docs_remote_publish import publish
+def publication_child():
+    from docs_remote_publish import publish, publish_filtered
     payload = _json(sys.stdin.buffer.read(65537))
-    result = publish(payload["bucket"], payload["std_dir"], payload["catalog_source"],
-                     payload["target"], payload["plan_path"], payload["results_dir"],
-                     payload["image"], pin_generation=payload["pin_generation"],
-                     expected_generation=payload["expected_generation"])
+    worker = configured_worker()
+    worker.holder = payload["holder"]
+    worker.publisher = publish
+    worker.filtered_publisher = publish_filtered
+    deadline = time.monotonic() + payload["seconds"]
+    result = (worker.pin_generation(payload["pin"], deadline) if payload.get("pin")
+              else worker.publication(deadline=deadline))
+    result["fuse"] = worker.fuse
+    sys.stdout.write(json.dumps(result, separators=(",", ":")))
+
+
+def publish_child():
+    from docs_remote_publish import publish, publish_filtered
+    payload = _json(sys.stdin.buffer.read(4 * 1024 * 1024 + 1))
+    if payload["allowed_modules"] is not None:
+        result = publish_filtered(payload["bucket"], payload["allowed_modules"],
+                                  source_generation=payload["pin_generation"],
+                                  expected_generation=payload["expected_generation"])
+    else:
+        result = publish(payload["bucket"], payload["std_dir"], payload["catalog_source"],
+                         payload["target"], payload["plan_path"], payload["results_dir"],
+                         payload["image"], pin_generation=payload["pin_generation"],
+                         expected_generation=payload["expected_generation"])
     sys.stdout.write(json.dumps(result, separators=(",", ":")))
 
 
 class Worker:
     def __init__(self, db, store, builder, requests=False, budgets=(28800, 14400, 7200),
-                 root=Path("/opt/docs"), docs_dir=Path("/docs-store"), publisher=None):
+                 root=Path("/opt/docs"), docs_dir=Path("/docs-store"), publisher=None, filtered_publisher=None):
         self.db, self.store, self.builder = db, store, builder
         self.root, self.docs_dir = Path(root), Path(docs_dir)
         self.publisher = publisher
+        self.filtered_publisher = filtered_publisher
         self.requests = requests
         self.budgets = budgets
         self.compiler = builder.compiler["version"]
@@ -827,21 +847,28 @@ class Worker:
         self._finish(build, seconds, "queued", "transport", "builder transport failed",
                      delay=delay, attempts=attempts)
 
-    def publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=None):
+    def publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=None,
+                allowed_modules=None):
         payload = {"bucket": os.environ["DOCS_BUCKET"], "std_dir": str(self.root / "std"),
                    "catalog_source": "https://packs.iyi.dev/packages.json",
-                   "target": (self.root / "compiler-target").read_text().strip() if not pin else None,
+                   "target": (self.root / "compiler-target").read_text().strip() if not pin and allowed_modules is None else None,
                    "plan_path": str(plan_path) if plan_path else None,
                    "results_dir": str(results_dir) if results_dir else None,
-                   "image": self.pipeline, "pin_generation": pin, "expected_generation": expected_generation}
-        if self.publisher is not None:
+                   "image": self.pipeline, "pin_generation": pin, "expected_generation": expected_generation,
+                   "allowed_modules": allowed_modules}
+        if allowed_modules is not None and self.filtered_publisher is not None:
+            return self.filtered_publisher(payload["bucket"], allowed_modules, gcs=self.store,
+                                           source_generation=pin, expected_generation=expected_generation,
+                                           reader=str(self.root / "bin" / "docs_read_current"))
+        if allowed_modules is None and self.publisher is not None:
             return self.publisher(payload["bucket"], self.root / "std", payload["catalog_source"],
                                   payload["target"], plan_path, results_dir, self.pipeline,
                                   gcs=self.store, publisher=str(self.root / "bin" / "docs_publish"),
                                   pin_generation=pin, expected_generation=expected_generation)
         return run_publisher(payload, timeout=timeout)
 
-    def fenced_publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=0):
+    def fenced_publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=0,
+                       allowed_modules=None):
         if self.holder is None:
             raise LeaseLost("publication needs an active lease")
         self.require_lease()
@@ -849,12 +876,30 @@ class Worker:
         try:
             with self.db.publication_fence(self.holder) as fence:
                 answer = self.publish(plan_path, results_dir, pin=pin, timeout=timeout,
-                                      expected_generation=expected_generation)
-                if answer.get("published"):
+                                      expected_generation=expected_generation, allowed_modules=allowed_modules)
+                if answer.get("generation"):
                     fence.set_generation(answer["generation"])
                 return answer
         finally:
             self.fence_active.clear()
+
+    def allowed_snapshot_modules(self, index):
+        packages = index.get("modules")
+        if not isinstance(packages, list) or len(packages) > 100000:
+            raise ValueError("invalid snapshot modules")
+        names = [package.get("module") if isinstance(package, dict) else None for package in packages]
+        if any(not isinstance(name, str) for name in names):
+            raise ValueError("invalid snapshot module")
+        encoded = json.dumps(names)
+        if len(encoded.encode()) > 4 * 1024 * 1024:
+            raise ValueError("snapshot module list exceeds limit")
+        rows = self.db.rows("""
+            SELECT m.module FROM docs_modules m
+            WHERE m.module IN (SELECT jsonb_array_elements_text(:'names'::jsonb))
+              AND NOT m.hidden AND m.kind='package'
+              AND NOT EXISTS(SELECT 1 FROM overrides o WHERE lower(o.repo)=lower(m.repo) AND o.hidden=1)
+        """, names=encoded)
+        return sorted(row["module"] for row in rows)
 
     def quarantine_stored(self, build):
         self.require_lease()
@@ -868,6 +913,39 @@ class Worker:
               WHERE build_id=:'id'::bigint;
             COMMIT;
         """, id=build["id"])
+
+    def bounded_publication(self, deadline, pin=None):
+        if self.publisher is not None:
+            return self.pin_generation(pin, deadline) if pin else self.publication(deadline=deadline)
+        remaining = min(300, deadline - time.monotonic())
+        if remaining <= 1:
+            raise TimeoutError("no time left for publication")
+        if not self.holder or not self.db.lease(self.holder):
+            raise LeaseLost("publication needs an active lease")
+        self.fence_active.set()
+        try:
+            result = run_publisher({"holder": self.holder, "seconds": max(1, remaining - 2), "pin": pin},
+                                   timeout=remaining,
+                                   command=[sys.executable, str(Path(__file__).resolve()), "--stage-and-publish"])
+            if isinstance(result.get("fuse"), dict):
+                self.fuse = result["fuse"]
+            return result
+        finally:
+            self.fence_active.clear()
+
+    def pin_generation(self, pin, deadline):
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", pin) or pin in (".", ".."):
+            raise ValueError("invalid pinned generation")
+        current = self.store.get("current", max_bytes=1024)
+        target = self.store.get("index/" + pin + ".json", max_bytes=64 * 1024 * 1024)
+        if not target:
+            raise ValueError("pinned index is missing")
+        allowed = self.allowed_snapshot_modules(_json(target[0]))
+        timeout = min(300, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("no time left for pin")
+        return self.fenced_publish(pin=pin, allowed_modules=allowed, timeout=timeout,
+                                   expected_generation=int(current[1]) if current else 0)
 
     def selected_results(self):
         return self.db.rows("""
@@ -931,6 +1009,13 @@ class Worker:
             if not source or hashlib.sha256(source[0]).hexdigest() != pointer[1]:
                 raise ValueError("current index unavailable or corrupt")
             index = _json(source[0])
+            allowed = self.allowed_snapshot_modules(index)
+            if len(allowed) != len(index.get("modules", [])):
+                timeout = min(300, deadline - time.monotonic()) if deadline is not None else 300
+                if timeout <= 0:
+                    raise TimeoutError("no time left for moderation")
+                return self.fenced_publish(allowed_modules=allowed, timeout=timeout,
+                                           expected_generation=int(current[1]))
             old_identity = index.get("compiler", {}).get("version") != self.compiler
             for package in index.get("modules", []):
                 for version in package.get("versions", []):
@@ -983,9 +1068,11 @@ class Worker:
                         if not isinstance(record, dict):
                             raise ValueError("stored result is not an object")
                         validate_record_structure(record, module["module"])
-                        if (record.get("tag") != build["tag"] or record.get("commit") != build["commit_sha"]
-                                or record.get("build", {}).get("compiler") != self.compiler
-                                or record.get("build", {}).get("image") != self.pipeline):
+                        build_metadata = record.get("build")
+                        if (not isinstance(build_metadata, dict)
+                                or record.get("tag") != build["tag"] or record.get("commit") != build["commit_sha"]
+                                or build_metadata.get("compiler") != self.compiler
+                                or build_metadata.get("image") != self.pipeline):
                             raise ValueError("stored result identity mismatch")
                         export = None
                         export_size = build["export_bytes"] if build["export_sha256"] else 0
@@ -1113,9 +1200,7 @@ class Worker:
         try:
             pin = os.environ.get("DOCS_PIN_GENERATION", "")
             if pin:
-                current = self.store.get("current", max_bytes=1024)
-                return self.fenced_publish(pin=pin, timeout=min(300, max(1, start + 1680 - time.monotonic())),
-                                           expected_generation=int(current[1]) if current else 0)
+                return self.bounded_publication(start + 1680, pin=pin)
             self.builder.admit()
             identity = self.db.rows("""
                 SELECT compiler<>:'compiler' OR pipeline<>:'pipeline' AS changed FROM docs_settings
@@ -1191,7 +1276,7 @@ class Worker:
             self.require_lease()
             if time.monotonic() >= start + 1680:
                 raise TimeoutError("no time left for publication")
-            publication = self.publication(deadline=start + 1680)
+            publication = self.bounded_publication(deadline=start + 1680)
             if not self.activity and not publication.get("published"):
                 return None
             return {"completed": completed, "publication": publication}
@@ -1286,5 +1371,7 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--publish"]:
         publish_child()
+    elif sys.argv[1:] == ["--stage-and-publish"]:
+        publication_child()
     else:
         main()

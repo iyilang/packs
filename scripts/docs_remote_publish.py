@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Compose and publish a validated, immutable docs store generation."""
 import base64
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import uuid
 from pathlib import Path
 import subprocess
 import tempfile
@@ -55,6 +57,71 @@ def _cas(client, pointer, previous_generation):
         current = client.get("current")
         if current is None or current[0] != pointer:
             raise
+
+
+def publish_filtered(bucket, allowed_modules, *, gcs=None, source_generation=None,
+                     expected_generation=None, reader="/opt/docs/bin/docs_read_current"):
+    """Atomically move to a validated snapshot with ineligible modules removed."""
+    client = gcs or GCS(bucket)
+    previous, current_generation = _pointer(client)
+    if expected_generation is not None and current_generation != expected_generation:
+        raise GcsError(412, "current generation changed before moderation")
+    if source_generation is None:
+        if previous is None:
+            return {"published": False, "generation": "", "pointer": ""}
+        pointer = previous
+    else:
+        if (not isinstance(source_generation, str) or not source_generation
+                or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-"
+                       for c in source_generation) or source_generation in (".", "..")):
+            raise ValueError("invalid pinned generation")
+        name = "index/" + source_generation + ".json"
+        item = client.get(name)
+        if item is None:
+            raise ValueError("pinned index is missing")
+        pointer = (name + " " + hashlib.sha256(item[0]).hexdigest() + "\n").encode()
+    raw = _index(client, pointer)
+    index = json.loads(raw)
+    modules = index.get("modules")
+    if not isinstance(modules, list) or not isinstance(allowed_modules, list):
+        raise ValueError("invalid moderation input")
+    allowed = set(allowed_modules)
+    filtered = [module for module in modules if module.get("module") in allowed]
+    if len(filtered) == len(modules):
+        if source_generation is None:
+            return {"published": False, "generation": index["generation"], "pointer": pointer.decode()}
+        return publish(bucket, None, None, None, None, None, None, gcs=client,
+                       pin_generation=source_generation, expected_generation=current_generation)
+    objects = index.get("objects")
+    if (not isinstance(objects, list) or len(objects) > 100000
+            or any(type(item.get("bytes")) is not int or not 0 <= item["bytes"] <= 64 * 1024 * 1024
+                   for item in objects if isinstance(item, dict))
+            or any(not isinstance(item, dict) for item in objects)
+            or sum(item["bytes"] for item in objects) > 1024 * 1024 * 1024):
+        raise ValueError("moderation snapshot exceeds object capacity")
+    with tempfile.TemporaryDirectory(prefix="docs-moderation-") as temp:
+        store = Path(temp) / "store"
+        mirror(client, store, pointer)
+        generation = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:12]
+        index["generation"] = generation
+        index["generated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        index["modules"] = filtered
+        data = json.dumps(index, separators=(",", ":"), ensure_ascii=False).encode()
+        if len(data) > 64 * 1024 * 1024:
+            raise ValueError("moderated index exceeds size limit")
+        name = "index/" + generation + ".json"
+        updated = (name + " " + hashlib.sha256(data).hexdigest() + "\n").encode()
+        target = store / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        (store / "current").write_bytes(updated)
+        env = os.environ.copy()
+        env["DOCS_DIR"] = str(store)
+        subprocess.run([str(reader)], env=env, check=True, capture_output=True, timeout=120)
+        _ensure_object(client, name, data)
+        _cas(client, updated, current_generation)
+        return {"published": True, "generation": generation, "pointer": updated.decode(),
+                "removed": len(modules) - len(filtered)}
 
 
 def publish(bucket, std_dir, catalog_source, target, plan_path, results_dir, image, *, gcs=None,

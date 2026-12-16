@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docs_gcs import GCS, GcsError
-from docs_remote_publish import publish
+from docs_remote_publish import publish, publish_filtered
 from docs_store_mirror import mirror
 from fake_gcs import FakeGCS
 import docs_publication
@@ -92,6 +92,30 @@ class RemotePublicationTest(unittest.TestCase):
         self.assertTrue(pinned["published"])
         self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
         self.assertFalse(any(method == "DELETE" for method, _ in self.server.calls))
+
+    def test_removal_and_filtered_pin_are_atomic(self):
+        first = self.run_publish()
+        old_generation = self.client.get("current")[1]
+        self.server.calls.clear()
+        removed = publish_filtered("test", [], gcs=self.client, expected_generation=old_generation,
+                                   reader=self.reader)
+        self.assertTrue(removed["published"])
+        self.assertEqual(self.assert_mirror(removed["generation"])["modules"], [])
+        self.assertEqual([name for method, name in self.server.calls if method == "POST" and name == "current"],
+                         ["current"])
+        current_generation = self.client.get("current")[1]
+        self.server.calls.clear()
+        pinned = publish_filtered("test", [], gcs=self.client, source_generation=first["generation"],
+                                  expected_generation=current_generation, reader=self.reader)
+        self.assertTrue(pinned["published"])
+        self.assertEqual(self.assert_mirror(pinned["generation"])["modules"], [])
+        self.assertEqual([name for method, name in self.server.calls if method == "POST" and name == "current"],
+                         ["current"])
+        safe_generation = self.client.get("current")[1]
+        restored = publish_filtered("test", [self.module], gcs=self.client, source_generation=first["generation"],
+                                    expected_generation=safe_generation, reader=self.reader)
+        self.assertEqual(restored["generation"], first["generation"])
+        self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
 
     def test_cas_conflict_and_ambiguous_success(self):
         first = self.run_publish()

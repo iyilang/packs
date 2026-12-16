@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -110,6 +111,149 @@ class CorpusBudgetTest(unittest.TestCase):
             self.assertFalse(budget.admit("catalog", 1, 1, 1))
             self.assertFalse(CorpusBudget().admit("catalog", 11, 1, 1))
             self.assertFalse(CorpusBudget().admit("catalog", 1, 1, 11))
+
+
+class StagingIsolationTest(unittest.TestCase):
+    def test_moderation_bypasses_identity_hold_and_applies_to_pin(self):
+        hidden, allowed = "github.com/a/hidden", "github.com/b/allowed"
+        index = {"generation": "old", "compiler": {"version": "0.1.0"},
+                 "modules": [{"module": hidden, "versions": []}, {"module": allowed, "versions": []}]}
+        raw = json.dumps(index).encode()
+        pointer = ("index/old.json " + hashlib.sha256(raw).hexdigest() + "\n").encode()
+        store = Store({"current": pointer, "index/old.json": raw})
+        store.generation = 7
+
+        class Fence:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def set_generation(self, value):
+                pass
+
+        class DB:
+            def query(self, *args, **kwargs):
+                return "1"
+
+            def publication_fence(self, holder):
+                return Fence()
+
+            def rows(self, sql, **variables):
+                if "WITH ranked" in sql:
+                    return [{"module": allowed, "source": "catalog", "discovery": "pending",
+                             "tags_total": 1, "name": "allowed", "description": "", "readme_markdown": None}]
+                if "SELECT b.module,b.tag" in sql or "SELECT wanted.module" in sql:
+                    return []
+                if "SELECT m.module FROM docs_modules" in sql:
+                    return [{"module": allowed}]
+                raise AssertionError(sql)
+
+        calls = []
+
+        def filtered(bucket, names, **kwargs):
+            calls.append((names, kwargs["source_generation"], kwargs["expected_generation"]))
+            return {"published": True, "generation": "filtered", "pointer": "filtered"}
+
+        with tempfile.TemporaryDirectory(prefix="p4-moderation-") as temp:
+            worker = Worker(DB(), store, FakeBuilder, root=Path(temp), filtered_publisher=filtered)
+            worker.holder = "one"
+            with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                self.assertTrue(worker.publication()["published"])
+                self.assertTrue(worker.pin_generation("old", time.monotonic() + 5)["published"])
+        self.assertEqual(calls, [([allowed], None, 7), ([allowed], "old", 7)])
+
+    def test_bad_stored_result_does_not_block_an_unrelated_publication(self):
+        bad_module, good_module = "github.com/a/bad", "github.com/b/good"
+        good_record = result_record(b"")
+        good_record.update(mod=None, date=None)
+        good_record["docs"] = {"status": "failed", "kind": "compile", "reason": "failed"}
+        good_text = json.dumps(good_record)
+        records = {1: "{}", 2: good_text}
+
+        class Fence:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def set_generation(self, value):
+                pass
+
+        class DB:
+            quarantined = []
+
+            def query(self, sql, **variables):
+                if "SELECT 1 FROM docs_settings" in sql:
+                    return "1"
+                if "stored result failed validation" in sql:
+                    self.quarantined.append(int(variables["id"]))
+                return ""
+
+            def publication_fence(self, holder):
+                return Fence()
+
+            def rows(self, sql, **variables):
+                if "WITH ranked" in sql:
+                    return [{"module": name, "source": "catalog", "discovery": "complete",
+                             "tags_total": 1, "name": name, "description": "", "readme_markdown": None}
+                            for name in (bad_module, good_module)]
+                if "SELECT b.module,b.tag" in sql:
+                    return [{"module": name, "tag": TAG, "commit_sha": COMMIT, "complete": True}
+                            for name in (bad_module, good_module)]
+                if "SELECT wanted.module" in sql:
+                    return [{"module": name, "tag": TAG, "id": ident, "commit_sha": COMMIT,
+                             "record_bytes": len(records[ident]), "export_sha256": None, "export_bytes": None}
+                            for ident, name in ((1, bad_module), (2, good_module))]
+                if "SELECT record FROM docs_builds" in sql:
+                    return [{"record": records[int(variables["id"])]}]
+                if "identity_changed_at" in sql:
+                    return [{"active": False}]
+                raise AssertionError(sql)
+
+        plans = []
+
+        def publisher(bucket, std, source, target, plan_path, results, image, **kwargs):
+            plans.append(json.loads(plan_path.read_text()))
+            return {"published": False, "generation": "", "pointer": ""}
+
+        with tempfile.TemporaryDirectory(prefix="p4-staging-") as temp:
+            root = Path(temp)
+            (root / "compiler-target").write_text("test-target")
+            db = DB()
+            worker = Worker(db, Store({}), FakeBuilder, root=root, publisher=publisher)
+            worker.holder = "one"
+            with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                self.assertFalse(worker.publication()["published"])
+        self.assertEqual(db.quarantined, [1])
+        self.assertEqual([item["module"] for item in plans[0]["modules"]], [good_module])
+
+
+class StagingDeadlineTest(unittest.TestCase):
+    def test_hung_staging_is_killed_and_next_attempt_can_publish(self):
+        class DB:
+            def lease(self, holder):
+                return True
+
+        worker = Worker(DB(), Store({}), FakeBuilder)
+        worker.holder = "one"
+        calls = []
+
+        def runner(payload, timeout, command):
+            calls.append(command[-1])
+            if len(calls) == 1:
+                return run_publisher({}, timeout=0.1,
+                                     command=[sys.executable, "-c", "import time; time.sleep(60)"])
+            return {"published": True, "generation": "next"}
+
+        with patch("docs_worker.run_publisher", side_effect=runner):
+            with self.assertRaises(TimeoutError):
+                worker.bounded_publication(time.monotonic() + 5)
+            self.assertFalse(worker.fence_active.is_set())
+            self.assertEqual(worker.bounded_publication(time.monotonic() + 5)["generation"], "next")
+        self.assertEqual(calls, ["--stage-and-publish", "--stage-and-publish"])
 
 
 class WorkerHttpTest(unittest.TestCase):
@@ -428,8 +572,8 @@ class PostgresIntegration(unittest.TestCase):
                 if not finish.wait(10):
                     raise RuntimeError("fixture timeout")
 
-        first = Worker(self.db, self.store, BlockingBuilder())
-        second = Worker(self.db, self.store, BlockingBuilder())
+        first = Worker(self.db, self.store, BlockingBuilder(), publisher=lambda *args, **kwargs: None)
+        second = Worker(self.db, self.store, BlockingBuilder(), publisher=lambda *args, **kwargs: None)
         errors = []
 
         def run():
@@ -457,7 +601,7 @@ class PostgresIntegration(unittest.TestCase):
             def admit(self):
                 return "fixture"
 
-        worker = Worker(self.db, self.store, HealthyBuilder())
+        worker = Worker(self.db, self.store, HealthyBuilder(), publisher=lambda *args, **kwargs: None)
         with tempfile.TemporaryDirectory(prefix="p4-timeout-") as temp:
             pointer = Path(temp) / "current"
             commands = [
@@ -832,9 +976,9 @@ class PostgresIntegration(unittest.TestCase):
                 store.create(attestation, json.dumps({"pipeline": PIPELINE}).encode())
                 builder = Builder("http://127.0.0.1:" + str(server.server_port),
                                   PIPELINE, FakeBuilder.compiler, store, token_provider=lambda _: "fixture")
-                from docs_remote_publish import publish
+                from docs_remote_publish import publish, publish_filtered
                 worker = Worker(self.db, store, builder, requests=True, root=root, docs_dir=mount,
-                                publisher=publish)
+                                publisher=publish, filtered_publisher=publish_filtered)
                 self.db.query("""
                     INSERT INTO categories(slug,name,description,icon,position)
                     VALUES ('fixture','Fixture','','',1);
@@ -870,6 +1014,7 @@ class PostgresIntegration(unittest.TestCase):
                 with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
                     result = worker.publication()
                 self.assertTrue(result["published"])
+                second_generation = result["generation"]
                 output = subprocess.run([str(root / "bin" / "docs_read_current")],
                                         env=env, text=True, capture_output=True, check=True)
                 index = json.loads(output.stdout.splitlines()[0])
@@ -894,6 +1039,25 @@ class PostgresIntegration(unittest.TestCase):
                 output = subprocess.run([str(root / "bin" / "docs_read_current")],
                                         env=env, text=True, capture_output=True, check=True)
                 self.assertEqual(json.loads(output.stdout.splitlines()[0])["generation"], original_generation)
+                self.db.query("UPDATE docs_modules SET hidden=true WHERE module=:'module'", module=MODULE)
+                self.assertTrue(self.db.lease("three"))
+                worker.holder = "three"
+                worker.pipeline = "d"*64
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                    moderated = worker.publication()
+                self.assertTrue(moderated["published"])
+                output = subprocess.run([str(root / "bin" / "docs_read_current")],
+                                        env=env, text=True, capture_output=True, check=True)
+                self.assertEqual(json.loads(output.stdout.splitlines()[0])["modules"], [])
+                self.db.release("three")
+                worker.holder = None
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture", "DOCS_PIN_GENERATION": second_generation}):
+                    filtered_pin = worker.tick()
+                self.assertTrue(filtered_pin["published"])
+                output = subprocess.run([str(root / "bin" / "docs_read_current")],
+                                        env=env, text=True, capture_output=True, check=True)
+                modules = json.loads(output.stdout.splitlines()[0])["modules"]
+                self.assertEqual([item["module"] for item in modules], [other])
             finally:
                 server.shutdown()
                 server.server_close()

@@ -81,13 +81,13 @@ class GCS:
 
     def metadata(self, name):
         try:
-            return json.loads(self._request("GET", self._object(name)))
+            return json.loads(self._request("GET", self._object(name), max_bytes=1024 * 1024))
         except GcsError as error:
             if error.status == 404:
                 return None
             raise
 
-    def get(self, name, max_bytes=None):
+    def get(self, name, max_bytes=64 * 1024 * 1024):
         metadata = self.metadata(name)
         if metadata is None:
             return None
