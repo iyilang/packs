@@ -20,9 +20,15 @@ pub struct Chrome
   end
 
   def masthead(current : String) : String
-    return @masthead if current.empty? || @masthead.empty?
+    return @masthead if current.empty?
+    valid = case current
+            when "why", "guides", "agents", "blog", "install", "try", "docs", "packages", "forum", "github" then true
+            else false
+            end
+    raise "Unknown chrome navigation key: #{current}" unless valid
+    return @masthead if @masthead.empty?
     key = "data-nav=\"#{current}\""
-    raise "Unknown chrome navigation key: #{current}" unless @masthead.includes?(key)
+    raise "Missing chrome navigation key: #{current}" unless @masthead.includes?(key)
     @masthead.gsub(key, key + " aria-current=\"page\"")
   end
 
