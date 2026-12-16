@@ -324,7 +324,8 @@ def publish_child():
     payload = _json(sys.stdin.buffer.read(65537))
     result = publish(payload["bucket"], payload["std_dir"], payload["catalog_source"],
                      payload["target"], payload["plan_path"], payload["results_dir"],
-                     payload["image"], pin_generation=payload["pin_generation"])
+                     payload["image"], pin_generation=payload["pin_generation"],
+                     expected_generation=payload["expected_generation"])
     sys.stdout.write(json.dumps(result, separators=(",", ":")))
 
 
@@ -343,6 +344,7 @@ class Worker:
         self.publication_counts = {"modules": None, "versions": None}
         self.holder = None
         self.activity = False
+        self.fence_active = threading.Event()
 
     def require_lease(self):
         if self.holder is None:
@@ -777,19 +779,34 @@ class Worker:
         self._finish(build, seconds, "queued", "transport", "builder transport failed",
                      delay=delay, attempts=attempts)
 
-    def publish(self, plan_path=None, results_dir=None, pin=None, timeout=300):
+    def publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=None):
         payload = {"bucket": os.environ["DOCS_BUCKET"], "std_dir": str(self.root / "std"),
                    "catalog_source": "https://packs.iyi.dev/packages.json",
                    "target": (self.root / "compiler-target").read_text().strip() if not pin else None,
                    "plan_path": str(plan_path) if plan_path else None,
                    "results_dir": str(results_dir) if results_dir else None,
-                   "image": self.pipeline, "pin_generation": pin}
+                   "image": self.pipeline, "pin_generation": pin, "expected_generation": expected_generation}
         if self.publisher is not None:
             return self.publisher(payload["bucket"], self.root / "std", payload["catalog_source"],
                                   payload["target"], plan_path, results_dir, self.pipeline,
                                   gcs=self.store, publisher=str(self.root / "bin" / "docs_publish"),
-                                  pin_generation=pin)
+                                  pin_generation=pin, expected_generation=expected_generation)
         return run_publisher(payload, timeout=timeout)
+
+    def fenced_publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=0):
+        if self.holder is None:
+            raise LeaseLost("publication needs an active lease")
+        self.require_lease()
+        self.fence_active.set()
+        try:
+            with self.db.publication_fence(self.holder) as fence:
+                answer = self.publish(plan_path, results_dir, pin=pin, timeout=timeout,
+                                      expected_generation=expected_generation)
+                if answer.get("published"):
+                    fence.set_generation(answer["generation"])
+                return answer
+        finally:
+            self.fence_active.clear()
 
     def selected_results(self):
         return self.db.rows("""
@@ -883,11 +900,9 @@ class Worker:
             timeout = min(300, deadline - time.monotonic()) if deadline is not None else 300
             if timeout <= 0:
                 raise TimeoutError("no time left for publication")
-            answer = self.publish(plan_path, result_dir, pin=pin or None, timeout=timeout)
+            answer = self.fenced_publish(plan_path, result_dir, pin=pin or None, timeout=timeout,
+                                         expected_generation=int(current[1]) if current else 0)
         if answer.get("published"):
-            self.db.query("""
-                UPDATE docs_settings SET generation=:'generation',published_at=now()
-            """, generation=answer["generation"])
             began = time.monotonic()
             while time.monotonic() - began < 120 and (deadline is None or time.monotonic() < deadline):
                 self.check_fuse()
@@ -954,6 +969,8 @@ class Worker:
 
         def renew():
             while not stop.wait(60):
+                if self.fence_active.is_set():
+                    continue
                 try:
                     if not self.db.lease(holder):
                         lease_lost.set()
@@ -967,11 +984,9 @@ class Worker:
         try:
             pin = os.environ.get("DOCS_PIN_GENERATION", "")
             if pin:
-                result = self.publish(pin=pin, timeout=min(300, max(1, start + 1680 - time.monotonic())))
-                if result.get("published"):
-                    self.db.query("UPDATE docs_settings SET generation=:'generation',published_at=now()",
-                                  generation=result["generation"])
-                return result
+                current = self.store.get("current")
+                return self.fenced_publish(pin=pin, timeout=min(300, max(1, start + 1680 - time.monotonic())),
+                                           expected_generation=int(current[1]) if current else 0)
             self.builder.admit()
             identity = self.db.rows("""
                 SELECT compiler<>:'compiler' OR pipeline<>:'pipeline' AS changed FROM docs_settings

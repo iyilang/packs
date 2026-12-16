@@ -367,6 +367,32 @@ class PostgresIntegration(unittest.TestCase):
         self.db.release("one")
         self.assertTrue(self.db.lease("two"))
 
+    def test_publication_fence_serializes_lease_and_settings(self):
+        self.assertTrue(self.db.lease("one"))
+        done = threading.Event()
+        result = []
+
+        def contend():
+            self.db.query("SELECT 1 FROM docs_settings FOR UPDATE")
+            result.append(self.db.lease("two"))
+            done.set()
+
+        with self.db.publication_fence("one") as fence:
+            thread = threading.Thread(target=contend)
+            thread.start()
+            self.assertFalse(done.wait(0.2))
+            fence.set_generation("gen-one")
+        thread.join(5)
+        self.assertTrue(done.is_set())
+        self.assertEqual(result, [False])
+        self.assertEqual(self.db.rows("SELECT generation FROM docs_settings")[0]["generation"], "gen-one")
+        self.db.release("one")
+        self.assertTrue(self.db.lease("two"))
+        with self.assertRaises(RuntimeError):
+            with self.db.publication_fence("one"):
+                self.fail("stale holder acquired publication fence")
+        self.assertEqual(self.db.rows("SELECT generation FROM docs_settings")[0]["generation"], "gen-one")
+
     def test_concurrent_ticks_reject_second(self):
         entered, finish = threading.Event(), threading.Event()
 
@@ -814,10 +840,10 @@ class PostgresIntegration(unittest.TestCase):
                 """, module=other)
                 worker.discover(other, versions, "package")
                 self.assertTrue(self.db.lease("two"))
+                worker.holder = "two"
                 build = worker.claim("two")
                 record, export, log, seconds = builder.build(other, TAG, COMMIT)
                 worker.complete_build(build, (record, export, log), seconds)
-                self.db.release("two")
                 with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
                     result = worker.publication()
                 self.assertTrue(result["published"])
@@ -835,6 +861,8 @@ class PostgresIntegration(unittest.TestCase):
                 self.assertTrue(held["held"])
                 self.assertEqual((mount / "current").read_bytes(), before)
                 worker.pipeline = PIPELINE
+                self.db.release("two")
+                worker.holder = None
                 builder.revision = None
                 with patch.dict(os.environ, {"DOCS_BUCKET": "fixture",
                                              "DOCS_PIN_GENERATION": original_generation}):

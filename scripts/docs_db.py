@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """PostgreSQL access for the docs worker, via psql and libpq environment."""
 import base64
+from contextlib import contextmanager
 import json
 import os
+import re
+import select
 import subprocess
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -60,6 +63,50 @@ class Database:
 
     def healthy(self):
         return self.query("SELECT 1;") == "1"
+
+    @contextmanager
+    def publication_fence(self, holder):
+        """Hold the lease row lock through CAS and the matching settings update."""
+        args = ["psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1", "-v", f"holder={holder}"]
+        process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True, bufsize=1, env=self.env)
+        class Fence:
+            generation = None
+
+            def set_generation(self, value):
+                if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", value):
+                    raise ValueError("invalid generation")
+                self.generation = value
+
+        fence = Fence()
+        try:
+            process.stdin.write("""
+                BEGIN;
+                UPDATE docs_settings SET lease_until=now()+interval '1800 seconds'
+                  WHERE lease_holder=:'holder' AND lease_until>now();
+                SELECT CASE WHEN EXISTS(SELECT 1 FROM docs_settings
+                  WHERE lease_holder=:'holder' AND lease_until>now())
+                  THEN 'FENCED' ELSE 'DENIED' END;
+            """)
+            process.stdin.flush()
+            ready, _, _ = select.select([process.stdout], [], [], 30)
+            if not ready or process.stdout.readline().strip() != "FENCED":
+                raise RuntimeError("publication lease unavailable")
+            yield fence
+            command = ""
+            if fence.generation is not None:
+                command += "\\set generation '" + fence.generation + "'\n"
+                command += ("UPDATE docs_settings SET generation=:'generation',published_at=now() "
+                            "WHERE lease_holder=:'holder' AND lease_until>now() RETURNING 'SAVED';\n")
+            command += "COMMIT;\nSELECT 'COMMITTED';\n"
+            output, _ = process.communicate(command, timeout=30)
+            expected = ["SAVED", "COMMITTED"] if fence.generation is not None else ["COMMITTED"]
+            if process.returncode or output.splitlines() != expected:
+                raise RuntimeError("publication fence commit failed")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
 
     def roles_ok(self):
         checks = ["COALESCE(pg_has_role(current_user,to_regrole('docs_worker'),'MEMBER'),false)"]

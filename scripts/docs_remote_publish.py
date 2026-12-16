@@ -58,9 +58,16 @@ def _cas(client, pointer, previous_generation):
 
 
 def publish(bucket, std_dir, catalog_source, target, plan_path, results_dir, image, *, gcs=None,
-            publisher="/opt/docs/bin/docs_publish", pin_generation=None, categories=None):
+            publisher="/opt/docs/bin/docs_publish", pin_generation=None, categories=None,
+            expected_generation=None):
     client = gcs or GCS(bucket)
     previous, previous_generation = _pointer(client)
+    if expected_generation is not None:
+        if type(expected_generation) is not int or expected_generation < 0:
+            raise ValueError("invalid expected current generation")
+        if previous_generation != expected_generation:
+            raise GcsError(412, "current generation changed before publication")
+        previous_generation = expected_generation
     if pin_generation is not None:
         if not isinstance(pin_generation, str) or not pin_generation or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-" for c in pin_generation) or pin_generation in (".", ".."):
             raise ValueError("invalid pinned generation")

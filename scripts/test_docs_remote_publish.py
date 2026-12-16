@@ -123,6 +123,20 @@ class RemotePublicationTest(unittest.TestCase):
             self.run_publish()
         self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
 
+    def test_expected_generation_refuses_stale_plans_and_pins(self):
+        first = b"index/first.json " + b"a" * 64 + b"\n"
+        second = b"index/second.json " + b"b" * 64 + b"\n"
+        self.client.create("current", first)
+        old_generation = self.client.get("current")[1]
+        self.client.cas("current", second, old_generation)
+        self.server.calls.clear()
+        for pin in (None, "first"):
+            with self.subTest(pin=pin), self.assertRaises(GcsError) as failure:
+                self.run_publish(pin_generation=pin, expected_generation=old_generation)
+            self.assertEqual(failure.exception.status, 412)
+            self.assertEqual(self.client.get("current")[0], second)
+        self.assertFalse([call for call in self.server.calls if call[0] == "POST"])
+
     def test_retry_is_bounded_and_does_not_retry_cas(self):
         self.client.create("builds/example", b"data")
         self.server.failures = [429, 503]
