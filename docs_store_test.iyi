@@ -4,7 +4,7 @@ import std/digest::{SHA256}
 import std/dir::{Dir}
 import std/file::{File, FileIO}
 import std/json::{Any, JSON}
-import src/docs_store::{DocsStore, DocsStoreError, DocsSnapshot}
+import src/docs_store::{DocsStore, DocsStoreError, DocsSnapshot, DocsMetadataCache}
 import src/docs_renderer::{DocsRenderer}
 
 # Each invocation gets its own directory under the runner's TMPDIR.
@@ -58,6 +58,19 @@ File.write(root + "/index/one.json", index.gsub("Example", "Examplf"))
 assert store.read_current_metadata.is_a?(DocsStoreError)
 File.write(root + "/index/one.json", index)
 assert store.read_current_metadata.is_a?(DocsSnapshot)
+
+# A cached generation remains available without reopening its index. Once
+# current changes, the new index must be read and selected objects rechecked.
+cache = DocsMetadataCache.new(store)
+assert cache.read.as(DocsSnapshot).index["generation"].as_s == "one"
+File.delete(root + "/index/one.json")
+assert cache.read.as(DocsSnapshot).index["generation"].as_s == "one"
+File.write(root + "/index/one.json", index)
+next_index = index.gsub("\"generation\":\"one\"", "\"generation\":\"two\"")
+assert store.publish(next_index).nil?
+assert cache.read.as(DocsSnapshot).index["generation"].as_s == "two"
+assert store.publish(index).nil?
+
 too_many = String.build do |buffer|
   count = 0
   while count < 100001

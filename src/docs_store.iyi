@@ -5,6 +5,7 @@ import std/digest::{SHA256}
 import std/file::{FileIO}
 import std/json::{Any, JSON}
 import std/text
+import std/mutex::{Mutex}
 
 # Files are bounded before parsing. Compiler exports are kept as their exact
 # bytes; the parsed values are only used to validate and serve a snapshot.
@@ -13,6 +14,7 @@ MAX_OBJECT_BYTES = 67108864
 MAX_CURRENT_BYTES = 1024
 MAX_INDEX_ENTRIES = 100000
 
+@[Share]
 pub struct DocsStoreError
   getter message : String
 
@@ -20,6 +22,8 @@ pub struct DocsStoreError
   end
 end
 
+# Snapshots are immutable after validation. Consumers only read the JSON.
+@[Share]
 pub struct DocsSnapshot
   getter index : Any
   getter exports : Any
@@ -225,6 +229,42 @@ private def valid_imports?(entries : Array(Any)) : Bool
   true
 end
 
+private class MetadataState
+  property pointer : String
+  property snapshot : DocsSnapshot?
+
+  def initialize
+    @pointer = ""
+    @snapshot = nil
+  end
+end
+
+pub class DocsMetadataCache
+  @state : Mutex(MetadataState)
+
+  def initialize(@store : DocsStore)
+    @state = Mutex.new { MetadataState.new }
+  end
+
+  def read : DocsSnapshot | DocsStoreError
+    @state.get do |state|
+      pointer = @store.read_pointer
+      if pointer.is_a?(DocsStoreError)
+        pointer
+      elsif pointer == state.pointer && (cached = state.snapshot)
+        cached
+      else
+        snapshot = @store.read_pointer_metadata(pointer)
+        unless snapshot.is_a?(DocsStoreError)
+          state.pointer = pointer
+          state.snapshot = snapshot
+        end
+        snapshot
+      end
+    end.or_panic
+  end
+end
+
 pub class DocsStore
   def initialize(@root : String)
   end
@@ -293,6 +333,24 @@ pub class DocsStore
     read_current_with({} of String => Bool)
   end
 
+  # Read the exact bytes of current through the same bounded, symlink-safe path
+  # as the index reader.
+  def read_pointer : String | DocsStoreError
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    read_relative(root, "current", MAX_CURRENT_BYTES)
+  end
+
+  # Bind the metadata to the pointer the caller observed, even if current
+  # changes while the index is being read.
+  def read_pointer_metadata(pointer : String) : DocsSnapshot | DocsStoreError
+    root = open_root
+    return DocsStoreError.new("store root unavailable") if root < 0
+    defer __iyi_close(root)
+    read_pointer_with(root, pointer, {} of String => Bool)
+  end
+
   # The selection is evaluated against the captured index, not a newly read
   # current pointer. A concurrent publication cannot mix two generations.
   def read_selected(snapshot : DocsSnapshot, requested : Array(String)) : DocsSnapshot | DocsStoreError
@@ -334,6 +392,10 @@ pub class DocsStore
     defer __iyi_close(root)
     pointer = read_relative(root, "current", MAX_CURRENT_BYTES)
     return pointer if pointer.is_a?(DocsStoreError)
+    read_pointer_with(root, pointer, selected)
+  end
+
+  private def read_pointer_with(root : Int64, pointer : String, selected : Hash(String, Bool)?) : DocsSnapshot | DocsStoreError
     return DocsStoreError.new("malformed current pointer") unless pointer.ends_with?("\n")
     fields = pointer[0, pointer.bytesize - 1].split(' ')
     return DocsStoreError.new("malformed current pointer") unless fields.size == 2

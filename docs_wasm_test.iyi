@@ -1,7 +1,7 @@
 module docs_wasm_test
 
 import std/json::{JSON}
-import src/docs_renderer::{DocsRenderer}
+import src/docs_renderer::{DocsRenderer, DocsTarget, DocsRequestState}
 
 catalog = JSON.parse(%({"modules":[],"std":{"modules":[],"exports":{}}}))
 exports = JSON.parse(%({}))
@@ -9,6 +9,26 @@ page = DocsRenderer.new(catalog, exports).page("/")
 assert page.status == 200
 assert page.body.includes?("iyi documentation")
 assert page.body.includes?("No standard library modules are documented in this build.")
+state_page = DocsRenderer.new(catalog, exports).build_state_page(DocsTarget.new("github.com/example/library", "", ""), DocsRequestState.new(202, 5, "Queued", "Waiting for a build."))
+assert state_page.status == 202
+assert state_page.body.includes?("<meta http-equiv=\"refresh\" content=\"5\">")
+assert state_page.body.includes?("noindex, nofollow")
+assert !state_page.indexable
+visibility_catalog = JSON.parse(%({"modules":[{"module":"github.com/example/public","versions":[]},{"module":"github.com/example/private","listed":false,"latest":"v1.0.0","versions":[{"tag":"v1.0.0","docs":{"status":"built","exports":"p"}}]},{"module":"github.com/example/app","kind":"application","versions":[]}],"std":{"modules":[],"exports":{}}}))
+visibility_exports = JSON.parse(%({"p":{"package":"github.com/example/private","compiler":"0.22.0","modules":[{"module":"private","api":{"types":[],"functions":[]}}]}}))
+visibility = DocsRenderer.new(visibility_catalog, visibility_exports, "https://docs.iyi.dev")
+["/packages", "/browse", "/packages/-/exports.json", "/browse/-/exports.json"].each do |path|
+  body = visibility.page(path).body
+  assert body.includes?("github.com/example/public")
+  assert !body.includes?("github.com/example/private")
+  assert !body.includes?("github.com/example/app")
+end
+assert !visibility.sitemap("https://docs.iyi.dev").includes?("github.com/example/private")
+unlisted = visibility.page("/github.com/example/private")
+assert unlisted.status == 200 && !unlisted.indexable
+assert !unlisted.body.includes?("rel=\"canonical\"")
+assert visibility.missing_target("/github.com/example/private/v1/Missing").nil?
+assert !visibility.missing_target("/github.com/example/private@v2.0.0").nil?
 packages = DocsRenderer.new(catalog, exports).page("/packages")
 assert packages.status == 200
 assert packages.body.includes?("No community packages are documented here yet.")
