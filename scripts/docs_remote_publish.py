@@ -59,6 +59,55 @@ def _cas(client, pointer, previous_generation):
             raise
 
 
+def _retained_objects(index, modules):
+    """Keep only objects referenced by the retained packages and standard library."""
+    referenced = set()
+    standard = index.get("std")
+    if not isinstance(standard, dict) or not isinstance(standard.get("modules"), list):
+        raise ValueError("invalid standard index")
+    for entry in standard["modules"]:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid standard entry")
+        referenced.add(validate_path(entry.get("record")))
+        if entry.get("exports"):
+            referenced.add(validate_path(entry["exports"]))
+    exports = standard.get("exports")
+    if not isinstance(exports, dict):
+        raise ValueError("invalid standard exports")
+    for name in exports.values():
+        referenced.add(validate_path(name))
+    for module in modules:
+        if not isinstance(module, dict) or not isinstance(module.get("versions"), list):
+            raise ValueError("invalid package entry")
+        for release in module["versions"]:
+            if not isinstance(release, dict) or not isinstance(release.get("docs"), dict):
+                raise ValueError("invalid release entry")
+            referenced.add(validate_path(release.get("record")))
+            if release["docs"].get("exports"):
+                referenced.add(validate_path(release["docs"]["exports"]))
+    objects = index.get("objects")
+    if not isinstance(objects, list) or len(objects) > 100000:
+        raise ValueError("invalid object manifest")
+    selected = {}
+    for item in objects:
+        if not isinstance(item, dict):
+            raise ValueError("invalid object entry")
+        name = validate_path(item.get("path"))
+        if name not in referenced:
+            continue
+        digest, size = item.get("sha256"), item.get("bytes")
+        if (not isinstance(digest, str) or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)
+                or type(size) is not int or not 0 <= size <= 64 * 1024 * 1024):
+            raise ValueError("invalid object identity")
+        if name in selected and selected[name] != item:
+            raise ValueError("conflicting object entry")
+        selected[name] = item
+    if set(selected) != referenced or sum(item["bytes"] for item in selected.values()) > 1024 * 1024 * 1024:
+        raise ValueError("moderation snapshot exceeds object capacity or is incomplete")
+    return list(selected.values())
+
+
 def publish_filtered(bucket, allowed_modules, *, gcs=None, source_generation=None,
                      expected_generation=None, reader="/opt/docs/bin/docs_read_current"):
     """Atomically move to a validated snapshot with ineligible modules removed."""
@@ -86,26 +135,31 @@ def publish_filtered(bucket, allowed_modules, *, gcs=None, source_generation=Non
     if not isinstance(modules, list) or not isinstance(allowed_modules, list):
         raise ValueError("invalid moderation input")
     allowed = set(allowed_modules)
+    if any(not isinstance(module, dict) for module in modules):
+        raise ValueError("invalid package entry")
     filtered = [module for module in modules if module.get("module") in allowed]
+    objects = _retained_objects(index, filtered)
     if len(filtered) == len(modules):
         if source_generation is None:
             return {"published": False, "generation": index["generation"], "pointer": pointer.decode()}
         return publish(bucket, None, None, None, None, None, None, gcs=client,
                        pin_generation=source_generation, expected_generation=current_generation)
-    objects = index.get("objects")
-    if (not isinstance(objects, list) or len(objects) > 100000
-            or any(type(item.get("bytes")) is not int or not 0 <= item["bytes"] <= 64 * 1024 * 1024
-                   for item in objects if isinstance(item, dict))
-            or any(not isinstance(item, dict) for item in objects)
-            or sum(item["bytes"] for item in objects) > 1024 * 1024 * 1024):
-        raise ValueError("moderation snapshot exceeds object capacity")
     with tempfile.TemporaryDirectory(prefix="docs-moderation-", dir=os.environ.get("DOCS_PUBLICATION_TEMP_DIR")) as temp:
         store = Path(temp) / "store"
-        mirror(client, store, pointer)
+        store.mkdir()
+        for item in objects:
+            obj = client.get(item["path"], max_bytes=item["bytes"])
+            if (obj is None or len(obj[0]) != item["bytes"]
+                    or hashlib.sha256(obj[0]).hexdigest() != item["sha256"]):
+                raise ValueError("moderation object is missing or corrupt")
+            target = store / item["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(obj[0])
         generation = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:12]
         index["generation"] = generation
         index["generated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         index["modules"] = filtered
+        index["objects"] = objects
         data = json.dumps(index, separators=(",", ":"), ensure_ascii=False).encode()
         if len(data) > 64 * 1024 * 1024:
             raise ValueError("moderated index exceeds size limit")
