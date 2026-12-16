@@ -1,0 +1,849 @@
+#!/usr/bin/env python3
+"""Trusted coordinator for documentation builds."""
+import concurrent.futures
+import gzip
+import hashlib
+import io
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from docs_discover import SHA, list_remote, parse_module, parse_version, version_sort_key
+from docs_db import Database
+from docs_catalog_build import result_id
+
+MAX_ARCHIVE = 24 * 1024 * 1024
+LIMITS = {"record.json": 1024 * 1024, "exports.json": 16 * 1024 * 1024,
+          "build.log": 64 * 1024}
+
+
+def _object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
+def _json(raw):
+    return json.loads(raw, object_pairs_hook=_object,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("non-finite number")))
+
+
+def validate_result(body, module, tag, commit, compiler, pipeline):
+    """Validate the complete untrusted builder response before any store write."""
+    parse_module(module)
+    if not parse_version(tag) or not SHA.fullmatch(commit):
+        raise ValueError("invalid requested identity")
+    if len(body) > MAX_ARCHIVE:
+        raise ValueError("builder response exceeds limit")
+    members = {}
+    try:
+        # Bound decompression before tarfile interprets any untrusted headers.
+        with gzip.GzipFile(fileobj=io.BytesIO(body)) as compressed:
+            unpacked = compressed.read(sum(LIMITS.values()) + 128 * 1024 + 1)
+        if len(unpacked) > sum(LIMITS.values()) + 128 * 1024:
+            raise ValueError("decompressed builder archive exceeds limit")
+        with tarfile.open(fileobj=io.BytesIO(unpacked), mode="r:") as archive:
+            for member in archive:
+                if len(members) >= len(LIMITS):
+                    raise ValueError("too many builder archive members")
+                name = member.name
+                if name not in LIMITS or name in members or not member.isfile():
+                    raise ValueError("unexpected builder archive member")
+                if member.size < 0 or member.size > LIMITS[name]:
+                    raise ValueError("builder archive member exceeds limit")
+                stream = archive.extractfile(member)
+                raw = stream.read(member.size + 1) if stream else b""
+                if len(raw) != member.size:
+                    raise ValueError("truncated builder archive member")
+                members[name] = raw
+    except (tarfile.TarError, EOFError, OSError, gzip.BadGzipFile) as error:
+        raise ValueError("invalid builder archive") from error
+    if not {"record.json", "build.log"}.issubset(members):
+        raise ValueError("missing builder archive member")
+    record = _json(members["record.json"])
+    if not isinstance(record, dict) or record.get("tag") != tag or record.get("commit") != commit:
+        raise ValueError("builder result identity mismatch")
+    build = record.get("build")
+    if not isinstance(build, dict) or build.get("compiler") != compiler or build.get("image") != pipeline:
+        raise ValueError("builder compiler or pipeline mismatch")
+    mod = record.get("mod")
+    if mod is not None and (not isinstance(mod, dict) or mod.get("module") != module):
+        raise ValueError("builder module mismatch")
+    docs = record.get("docs")
+    if not isinstance(docs, dict) or docs.get("status") not in ("built", "empty", "failed"):
+        raise ValueError("unknown builder result status")
+    status = docs["status"]
+    if ("exports.json" in members) != (status == "built"):
+        raise ValueError("export presence disagrees with status")
+    export = members.get("exports.json")
+    if export is not None:
+        if not isinstance(mod, dict) or mod.get("module") != module:
+            raise ValueError("built result has no matching module")
+        digest = hashlib.sha256(export).hexdigest()
+        if docs.get("exports") != f"exports/sha256/{digest}.json" or type(docs.get("bytes")) is not int or docs["bytes"] != len(export):
+            raise ValueError("export digest or size mismatch")
+        document = _json(export)
+        if not isinstance(document, dict) or document.get("package") != module or document.get("compiler") != compiler:
+            raise ValueError("export package or compiler mismatch")
+        if not isinstance(document.get("modules"), list) or not document["modules"]:
+            raise ValueError("export has no modules")
+    if status in ("empty", "failed"):
+        if docs.get("kind") not in ("fetch", "budget", "compile", "rejected"):
+            raise ValueError("unknown failure kind")
+        if not isinstance(docs.get("reason"), str) or len(docs["reason"]) > 1024:
+            raise ValueError("invalid failure reason")
+    return record, export, members["build.log"]
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_manifest(module, tag):
+    """Fetch only the pinned GitHub raw manifest, without following redirects."""
+    owner, repo, _ = parse_module(module)
+    if not parse_version(tag):
+        raise ValueError("invalid tag")
+    url = "https://raw.githubusercontent.com/{}/{}/{}/iyi.mod".format(
+        owner, repo, urllib.parse.quote(tag, safe=""))
+    opener = urllib.request.build_opener(NoRedirect())
+    request = urllib.request.Request(url, headers={"User-Agent": "iyi-docs-worker"})
+    try:
+        with opener.open(request, timeout=10) as response:
+            raw = response.read(65537)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise RuntimeError("manifest fetch failed") from error
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise RuntimeError("manifest fetch failed") from error
+    if len(raw) > 65536:
+        raise ValueError("manifest exceeds size limit")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError as error:
+        raise ValueError("manifest is not UTF-8") from error
+
+
+def manifest_identity(text, module):
+    """Return a module verdict and kind, defaulting malformed kinds to package."""
+    if text is None:
+        return False, "package", "no iyi.mod at the root of the release"
+    modules = []
+    kinds = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        parts = line.split()
+        if parts and parts[0] == "module":
+            modules.append(parts[1:] if len(parts) > 1 else [])
+        elif parts and parts[0] == "kind":
+            kinds.append(parts[1:])
+    if len(modules) != 1 or len(modules[0]) != 1:
+        return False, "package", "missing or invalid module declaration"
+    if modules[0][0] != module:
+        return False, "package", "declares " + modules[0][0][:400]
+    if not kinds:
+        return True, "package", ""
+    if len(kinds) != 1 or len(kinds[0]) != 1 or kinds[0][0] not in ("package", "application"):
+        logging.warning("invalid kind directive for %s; using package", module)
+        return True, "package", ""
+    return True, kinds[0][0], ""
+
+
+def identity_token(audience):
+    url = ("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/"
+           "default/identity?audience=" + urllib.parse.quote(audience, safe=""))
+    request = urllib.request.Request(url, headers={"Metadata-Flavor": "Google"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read(16385).decode("ascii")
+
+
+class Builder:
+    def __init__(self, url, pipeline, compiler, store, token_provider=identity_token):
+        self.url = url.rstrip("/")
+        self.pipeline = pipeline
+        self.compiler = compiler
+        self.store = store
+        self.token_provider = token_provider
+        self.revision = None
+
+    def _request(self, method, path, data=None, headers=None, timeout=10, limit=65536):
+        token = self.token_provider(self.url)
+        if not token or len(token) > 16384:
+            raise RuntimeError("builder identity token unavailable")
+        values = {"Authorization": "Bearer " + token}
+        values.update(headers or {})
+        request = urllib.request.Request(self.url + path, data=data, method=method, headers=values)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("builder response exceeds limit")
+            return raw, response.headers
+
+    def admit(self):
+        raw, _ = self._request("GET", "/health")
+        health = _json(raw)
+        compiler = health.get("compiler") if isinstance(health, dict) else None
+        if (not isinstance(health, dict) or health.get("ok") is not True or health.get("confined") is not True
+                or health.get("unsafe") is not False or health.get("pipeline") != self.pipeline
+                or compiler != self.compiler):
+            raise ValueError("builder health or identity mismatch")
+        revision = health.get("revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[a-zA-Z0-9-]{1,128}", revision):
+            raise ValueError("invalid builder revision")
+        attestation = self.store.get("attest/" + revision + ".json")
+        if not attestation:
+            raise ValueError("builder revision has no attestation")
+        document = _json(attestation[0])
+        if not isinstance(document, dict) or document.get("pipeline") != self.pipeline:
+            raise ValueError("builder attestation mismatch")
+        self.revision = revision
+        return revision
+
+    def build(self, module, tag, commit):
+        if not self.revision:
+            raise RuntimeError("builder has not been admitted")
+        data = json.dumps({"module": module, "tag": tag, "commit": commit},
+                          separators=(",", ":")).encode()
+        raw, headers = self._request("POST", "/build", data, {
+            "Content-Type": "application/json",
+            "X-Docs-Expect-Revision": self.revision,
+        }, timeout=910, limit=MAX_ARCHIVE)
+        if headers.get("X-Docs-Pipeline") != self.pipeline or headers.get("X-Docs-Compiler") != self.compiler["version"]:
+            raise ValueError("builder response headers disagree")
+        try:
+            seconds = int(headers["X-Docs-Builder-Seconds"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("missing builder duration") from error
+        if not 0 <= seconds <= 900:
+            raise ValueError("invalid builder duration")
+        record, export, log = validate_result(raw, module, tag, commit,
+                                               self.compiler["version"], self.pipeline)
+        return record, export, log, seconds
+
+
+def remote_versions(module):
+    try:
+        with tempfile.TemporaryDirectory(prefix="docs-refs-") as home:
+            return list_remote(module, home)
+    except RuntimeError as error:
+        detail = str(error).lower()
+        if ("repository not found" in detail or "could not read username" in detail
+                or re.search(r"\b404\b", detail)):
+            raise FileNotFoundError("repository missing or private") from error
+        raise
+
+
+class Worker:
+    def __init__(self, db, store, builder, requests=False, budgets=(28800, 14400, 7200)):
+        self.db, self.store, self.builder = db, store, builder
+        self.requests = requests
+        self.budgets = budgets
+        self.compiler = builder.compiler["version"]
+        self.pipeline = builder.pipeline
+        self.last_tick = None
+        self.fuse = {"ok": False, "generation": None, "lag_seconds": None, "error": "not checked"}
+
+    def sync_catalog(self):
+        rows = self.db.rows("""
+            SELECT l.module, l.repo, l.name, l.description, l.kind, p.readme
+            FROM listed l JOIN packages p ON p.slug=l.slug
+        """)
+        for row in rows:
+            try:
+                parse_module(row["module"])
+            except (TypeError, ValueError):
+                logging.warning("skipping catalog row with invalid module")
+                continue
+            self.db.query("""
+                INSERT INTO docs_modules (module,repo,name,description,readme_markdown,source,kind)
+                VALUES (:'module',:'repo',:'name',:'description',:'readme','catalog',:'kind')
+                ON CONFLICT (module) DO UPDATE SET source='catalog',hidden=false,
+                  repo=EXCLUDED.repo,name=EXCLUDED.name,description=EXCLUDED.description,
+                  readme_markdown=EXCLUDED.readme_markdown,kind=EXCLUDED.kind;
+            """, module=row["module"], repo=row["repo"] or "", name=row["name"] or row["module"],
+                          description=row["description"] or "", readme=row["readme"] or "",
+                          kind=row["kind"])
+        self.db.query("""
+            UPDATE docs_modules m SET source='request',
+              hidden=EXISTS(SELECT 1 FROM overrides o WHERE lower(o.repo)=lower(m.repo) AND o.hidden=1)
+            WHERE m.source='catalog' AND NOT EXISTS(SELECT 1 FROM listed l WHERE l.module=m.module);
+            UPDATE docs_settings SET catalog_synced_at=now();
+        """)
+
+    def discover(self, module, versions=None, kind=None):
+        if versions is None:
+            versions = remote_versions(module)
+        selected = versions[:8]
+        if kind is None:
+            if selected:
+                manifest = fetch_manifest(module, selected[0]["tag"])
+                valid, kind, reason = manifest_identity(manifest, module)
+                if not valid:
+                    raise ValueError(reason)
+            else:
+                kind = "package"
+        self.db.query("""
+            UPDATE docs_modules SET kind=:'kind', discovery='complete', discovery_error='',
+              tags_total=:'count'::integer, discovered_at=now() WHERE module=:'module';
+        """, module=module, count=len(versions), kind=kind)
+        if kind == "application":
+            return versions
+        rows = self.db.rows("SELECT source FROM docs_modules WHERE module=:'module'", module=module)
+        source = rows[0]["source"]
+        recorded = self.db.rows("""
+            SELECT id,tag FROM docs_builds WHERE module=:'module' AND compiler=:'compiler'
+              AND pipeline=:'pipeline' AND state='queued'
+        """, module=module, compiler=self.compiler, pipeline=self.pipeline)
+        present = {item["tag"] for item in versions}
+        for row in recorded:
+            if row["tag"] not in present:
+                self.db.query("UPDATE docs_builds SET kind='source_deleted' WHERE id=:'id'::bigint AND state='queued'",
+                              id=row["id"])
+        for i, version in enumerate(selected):
+            priority = 1 if source == "catalog" and i == 0 else (2 if source == "request" and i == 0 else 0)
+            self.db.query("""
+                INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority)
+                VALUES (:'module',:'tag',:'commit',:'compiler',:'pipeline',:'source',:'priority'::smallint)
+                ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO NOTHING;
+            """, module=module, tag=version["tag"], commit=version["object"], compiler=self.compiler,
+                          pipeline=self.pipeline, source=source, priority=priority)
+        return versions
+
+    def refresh_due_modules(self, deadline=None):
+        rows = self.db.rows("""
+            SELECT module FROM docs_modules WHERE NOT hidden AND kind <> 'application'
+              AND (source='catalog' OR last_requested_at > now()-interval '30 days')
+              AND (discovered_at IS NULL OR discovered_at < now()-interval '1 hour')
+            ORDER BY discovered_at NULLS FIRST LIMIT 20
+        """)
+        for row in rows:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            module = row["module"]
+            try:
+                self.discover(module)
+            except (OSError, RuntimeError, ValueError) as error:
+                logging.warning("discovery failed for %s: %s", module, type(error).__name__)
+                self.db.query("""
+                    UPDATE docs_modules SET discovery='deferred',discovery_error=:'reason',
+                      discovered_at=now() WHERE module=:'module'
+                """, module=module, reason=str(error)[:1024])
+
+    def invalidate_request(self, module, tag, kind, reason=""):
+        self.db.query("""
+            UPDATE docs_requests SET state='invalid',reason_kind=:'kind',reason=:'reason',
+              build_id=NULL,updated_at=now(),next_attempt_at=NULL WHERE module=:'module' AND tag=:'tag'
+        """, module=module, tag=tag, kind=kind, reason=reason[:512])
+
+    def defer_request(self, module, tag):
+        self.db.query("""
+            UPDATE docs_requests SET state='queued', reason_kind='upstream_error',
+              attempts=attempts+1, updated_at=now(),
+              next_attempt_at=now()+CASE WHEN attempts=0 THEN interval '10 minutes'
+                WHEN attempts=1 THEN interval '1 hour' ELSE interval '6 hours' END
+            WHERE module=:'module' AND tag=:'tag'
+        """, module=module, tag=tag)
+
+    def resolve_requests(self, deadline=None):
+        if not self.requests:
+            return
+        rows = self.db.rows("""
+            SELECT module,tag FROM docs_requests
+            WHERE ((state IN ('queued','checking') AND (next_attempt_at IS NULL OR next_attempt_at<=now()))
+               OR (state='invalid' AND requested_at>updated_at))
+            ORDER BY requested_at LIMIT 20
+        """)
+        for row in rows:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            module, tag = row["module"], row["tag"]
+            self.db.query("""
+                UPDATE docs_requests SET state='checking',updated_at=now()
+                WHERE module=:'module' AND tag=:'tag'
+            """, module=module, tag=tag)
+            try:
+                entries = self.db.rows("SELECT * FROM docs_modules WHERE module=:'module'", module=module)
+                if entries and entries[0]["hidden"]:
+                    self.invalidate_request(module, tag, "hidden")
+                    continue
+                if entries and entries[0]["kind"] == "application" and entries[0]["source"] == "catalog":
+                    self.invalidate_request(module, tag, "application")
+                    continue
+                versions = remote_versions(module)
+                if not versions:
+                    self.invalidate_request(module, tag, "no_releases")
+                    continue
+                valid, kind, reason = manifest_identity(fetch_manifest(module, versions[0]["tag"]), module)
+                if not valid:
+                    self.invalidate_request(module, tag, "not_module", reason)
+                    continue
+                owner, repo, _ = parse_module(module)
+                if not entries:
+                    self.db.query("""
+                        INSERT INTO docs_modules(module,source,repo,name,kind,last_requested_at)
+                        VALUES (:'module','request',:'repo',:'name',:'kind',now())
+                        ON CONFLICT(module) DO NOTHING
+                    """, module=module, repo="https://github.com/" + owner + "/" + repo,
+                                  name=repo, kind=kind)
+                self.db.query("UPDATE docs_modules SET kind=:'kind', last_requested_at=now() WHERE module=:'module'",
+                              module=module, kind=kind)
+                if kind == "application":
+                    self.invalidate_request(module, tag, "application")
+                    continue
+                chosen = tag or versions[0]["tag"]
+                index = next((i for i, version in enumerate(versions) if version["tag"] == chosen), None)
+                if index is None:
+                    self.invalidate_request(module, tag, "version_not_found")
+                    continue
+                if index >= 8:
+                    self.invalidate_request(module, tag, "outside_window")
+                    continue
+                self.discover(module, versions, kind)
+                selected = versions[index]
+                self.db.query("""
+                    UPDATE docs_builds SET priority=GREATEST(priority,:'priority'::smallint)
+                    WHERE module=:'module' AND tag=:'tag' AND commit_sha=:'commit'
+                      AND compiler=:'compiler' AND pipeline=:'pipeline'
+                """, module=module, tag=chosen, commit=selected["object"], compiler=self.compiler,
+                          pipeline=self.pipeline, priority=3 if tag else 2)
+                builds = self.db.rows("""
+                    SELECT id FROM docs_builds
+                    WHERE module=:'module' AND tag=:'tag' AND commit_sha=:'commit'
+                      AND compiler=:'compiler' AND pipeline=:'pipeline'
+                """, module=module, tag=chosen, commit=selected["object"], compiler=self.compiler,
+                                      pipeline=self.pipeline)
+                if not builds:
+                    raise RuntimeError("selected tag changed during discovery")
+                self.db.query("""
+                    UPDATE docs_requests SET state='linked',reason_kind='',reason='',build_id=:'id'::bigint,
+                      updated_at=now(),next_attempt_at=NULL WHERE module=:'module' AND tag=:'tag'
+                """, module=module, tag=tag, id=builds[0]["id"])
+            except FileNotFoundError:
+                self.invalidate_request(module, tag, "not_found")
+            except (OSError, RuntimeError, ValueError):
+                self.defer_request(module, tag)
+
+    def claim(self, holder):
+        candidates = self.db.rows("""
+            SELECT b.id,b.owner,b.origin FROM docs_builds b JOIN docs_modules m USING(module)
+            WHERE b.state='queued' AND b.next_attempt_at<=now()
+              AND b.compiler=:'compiler' AND b.pipeline=:'pipeline'
+              AND NOT m.hidden AND m.kind='package'
+            ORDER BY b.priority DESC,b.enqueued_at,b.id LIMIT 1
+        """, compiler=self.compiler, pipeline=self.pipeline)
+        if not candidates:
+            return None
+        candidate = candidates[0]
+        for bucket in ("total", "request", "owner:" + candidate["owner"]):
+            self.db.query("""
+                INSERT INTO docs_budget(day,bucket,seconds)
+                VALUES ((now() AT TIME ZONE 'UTC')::date,:'bucket',0)
+                ON CONFLICT (day,bucket) DO NOTHING
+            """, bucket=bucket)
+        sql = """
+            WITH owned AS (
+              SELECT id FROM docs_settings WHERE lease_holder=:'holder' AND lease_until>now() FOR UPDATE
+            ), claim AS (
+              UPDATE docs_builds b SET state='building',started_at=now(),
+                attempts=CASE WHEN b.attempt_day=(now() AT TIME ZONE 'UTC')::date
+                    THEN b.attempts+1 ELSE 1 END,
+                attempt_day=(now() AT TIME ZONE 'UTC')::date
+              WHERE b.id=:'id'::bigint AND b.state='queued' AND EXISTS(SELECT 1 FROM owned)
+                AND (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='total')+900<=:'total'::integer
+                AND (b.origin<>'request' OR (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='request')+900<=:'request'::integer)
+                AND (SELECT seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND bucket='owner:'||b.owner)+900<=:'owner'::integer
+              RETURNING b.*
+            ), reservation AS (
+              UPDATE docs_budget d SET seconds=d.seconds+900 FROM claim c
+              WHERE d.day=(now() AT TIME ZONE 'UTC')::date AND
+                (d.bucket='total' OR d.bucket='owner:'||c.owner OR (d.bucket='request' AND c.origin='request'))
+              RETURNING d.bucket
+            )
+            SELECT row_to_json(claim) FROM claim WHERE (SELECT count(*) FROM reservation)>=2;
+        """
+        raw = self.db.query(sql, holder=holder, id=candidate["id"],
+                            total=self.budgets[0], request=self.budgets[1], owner=self.budgets[2])
+        if not raw:
+            self.db.query("""
+                UPDATE docs_settings SET capacity_until=date_trunc('day',now() AT TIME ZONE 'UTC')
+                    AT TIME ZONE 'UTC'+interval '1 day'
+                WHERE lease_holder=:'holder' AND lease_until>now()
+            """, holder=holder)
+            return None
+        return json.loads(raw)
+
+    def _finish(self, build, seconds, state, kind, reason, record="", digest="", size="", delay=""):
+        # Finish and settle in one statement so a restart cannot settle twice.
+        self.db.query("""
+            WITH finished AS (
+              UPDATE docs_builds SET state=:'state',kind=:'kind',reason=:'reason',
+                record=NULLIF(:'record',''),export_sha256=NULLIF(:'digest',''),
+                export_bytes=NULLIF(:'size','')::bigint,builder_seconds=:'seconds'::integer,
+                finished_at=CASE WHEN :'record'='' THEN NULL ELSE now() END,
+                next_attempt_at=CASE WHEN :'delay'='tomorrow'
+                  THEN date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'+interval '1 day'
+                  WHEN :'delay'='60s' THEN now()+interval '60 seconds'
+                  WHEN :'delay'='10m' THEN now()+interval '10 minutes'
+                  WHEN :'delay'='1h' THEN now()+interval '1 hour' ELSE now() END
+              WHERE id=:'id'::bigint AND state='building'
+              RETURNING owner,origin,started_at
+            ), settled AS (
+              UPDATE docs_budget d SET seconds=GREATEST(0,d.seconds-900+:'seconds'::integer)
+              FROM finished f WHERE d.day=(f.started_at AT TIME ZONE 'UTC')::date
+                AND (d.bucket='total' OR d.bucket='owner:'||f.owner OR (d.bucket='request' AND f.origin='request'))
+              RETURNING d.bucket
+            ) SELECT count(*) FROM settled
+        """, id=build["id"], state=state, kind=kind, reason=reason[:1024], record=record,
+                      digest=digest, size=size, seconds=seconds, delay=delay)
+
+    def complete_build(self, build, result, seconds):
+        record, export, _ = result
+        docs = record["docs"]
+        if export is not None:
+            self.store.create(docs["exports"], export)
+        status, kind = docs["status"], docs.get("kind", "")
+        if status == "failed" and kind == "fetch" and build["kind"] == "source_deleted" and build["attempts"] >= 3:
+            docs["reason"] = "source no longer available"
+            docs["retryable"] = False
+        delay = ""
+        if status == "failed":
+            if kind in ("compile", "rejected") and build["attempts"] < 2:
+                delay = "1h"
+            elif kind in ("fetch", "budget") and not (
+                    kind == "fetch" and build["kind"] == "source_deleted" and build["attempts"] >= 3):
+                delay = "1h" if build["attempts"] < 3 else "tomorrow"
+        state = "queued" if delay else status
+        self._finish(build, seconds, state, kind, docs.get("reason", ""),
+                     json.dumps(record, separators=(",", ":"), ensure_ascii=False),
+                     hashlib.sha256(export).hexdigest() if export is not None else "",
+                     len(export) if export is not None else "", delay)
+
+    def fail_transport(self, build, seconds):
+        delay = "60s" if build["attempts"] <= 1 else ("10m" if build["attempts"] == 2 else "1h")
+        self._finish(build, seconds, "queued", "", "builder transport failed", delay=delay)
+
+    def publication(self, pin=None):
+        from docs_remote_publish import publish
+        std_dir = Path("/opt/docs/std")
+        target = Path("/opt/docs/compiler-target").read_text().strip()
+        modules = self.db.rows("""
+            SELECT * FROM docs_modules WHERE NOT hidden AND kind='package'
+              AND discovery='complete' ORDER BY module
+        """)
+        builds = self.db.rows("""
+            SELECT DISTINCT ON (module,tag) module,tag,commit_sha,record,export_sha256
+            FROM docs_builds WHERE compiler=:'compiler' AND pipeline=:'pipeline' AND record IS NOT NULL
+            ORDER BY module,tag,finished_at DESC NULLS LAST,id DESC
+        """, compiler=self.compiler, pipeline=self.pipeline)
+        by_module = {}
+        for build in builds:
+            by_module.setdefault(build["module"], []).append(build)
+        previous = set()
+        current = self.store.get("current")
+        if current:
+            pointer = current[0].decode("ascii").strip().split(" ")
+            if len(pointer) != 2 or not re.fullmatch(r"index/[A-Za-z0-9._-]+\.json", pointer[0]) or not re.fullmatch(r"[0-9a-f]{64}", pointer[1]):
+                raise ValueError("invalid current pointer")
+            source = self.store.get(pointer[0])
+            if not source or hashlib.sha256(source[0]).hexdigest() != pointer[1]:
+                raise ValueError("current index unavailable or corrupt")
+            index = _json(source[0])
+            for package in index.get("modules", []):
+                for version in package.get("versions", []):
+                    previous.add((package["module"], version["tag"]))
+        eligible = {row["module"] for row in modules}
+        previous = {item for item in previous if item[0] in eligible}
+        available = {(build["module"], build["tag"]) for build in builds}
+        hold = self.db.rows("""
+            SELECT identity_changed_at IS NOT NULL AND
+                   identity_changed_at > now()-interval '24 hours' AS active
+            FROM docs_settings
+        """)[0]["active"]
+        if previous and not pin and (previous - available or hold):
+            return {"published": False, "held": True}
+        with tempfile.TemporaryDirectory(prefix="docs-publication-") as temp:
+            root = Path(temp)
+            result_dir = root / "results"
+            result_dir.mkdir()
+            plan = {"schema": 1, "modules": []}
+            for module in modules:
+                versions = by_module.get(module["module"], [])
+                if not versions and module["tags_total"]:
+                    continue
+                versions.sort(key=lambda item: version_sort_key(item["tag"]), reverse=True)
+                package = {key: module[key] for key in ("module", "repo", "name", "description", "readme_markdown")}
+                package.update(discovery={"status": "complete"}, versions=[],
+                               listed=module["source"] == "catalog")
+                for build in versions[:8]:
+                    item = {"tag": build["tag"], "object": build["commit_sha"]}
+                    package["versions"].append(item)
+                    result = result_dir / result_id(module["module"], build["tag"], build["commit_sha"],
+                                                     self.compiler, self.pipeline)
+                    result.mkdir()
+                    (result / "record.json").write_text(build["record"])
+                    if build["export_sha256"]:
+                        raw = self.store.get("exports/sha256/" + build["export_sha256"] + ".json")
+                        if not raw or hashlib.sha256(raw[0]).hexdigest() != build["export_sha256"]:
+                            raise ValueError("stored export unavailable or corrupt")
+                        (result / "exports.json").write_bytes(raw[0])
+                package["latest"] = package["versions"][0]["tag"] if package["versions"] else None
+                plan["modules"].append(package)
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps(plan))
+            answer = publish(os.environ["DOCS_BUCKET"], std_dir, "https://packs.iyi.dev/packages.json",
+                             target, plan_path, result_dir, self.pipeline,
+                             gcs=self.store, pin_generation=pin or None)
+        if answer.get("published"):
+            self.db.query("""
+                UPDATE docs_settings SET generation=:'generation',published_at=now()
+            """, generation=answer["generation"])
+            began = time.monotonic()
+            while time.monotonic() - began < 120:
+                self.check_fuse()
+                if self.fuse["generation"] == answer["generation"]:
+                    self.fuse["lag_seconds"] = int(time.monotonic() - began)
+                    break
+                time.sleep(5)
+        return answer
+
+    def check_fuse(self):
+        try:
+            env = os.environ.copy()
+            env["DOCS_DIR"] = "/docs-store"
+            result = subprocess.run(["/opt/docs/bin/docs_read_current"], capture_output=True,
+                                    text=True, timeout=20, env=env, check=True)
+            index = _json(result.stdout.splitlines()[0])
+            self.fuse.update(ok=True, generation=index["generation"], error="")
+        except (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError):
+            self.fuse.update(ok=False, error="cannot read current store")
+
+    def status(self):
+        settings = self.db.rows("""
+            SELECT lease_holder,lease_until,generation,published_at,capacity_until FROM docs_settings
+        """)[0]
+        queues = self.db.rows("""
+            SELECT (SELECT count(*) FROM docs_requests WHERE state IN ('queued','checking')) AS requests_pending,
+              (SELECT count(*) FROM docs_builds WHERE state='queued') AS builds_queued,
+              (SELECT count(*) FROM docs_builds WHERE state='building') AS builds_building
+        """)[0]
+        budget = self.db.rows("""
+            SELECT bucket,seconds FROM docs_budget WHERE day=(now() AT TIME ZONE 'UTC')::date
+            ORDER BY seconds DESC
+        """)
+        self.check_fuse()
+        return {"lease": {"holder": settings["lease_holder"], "until": settings["lease_until"]},
+                "last_tick": self.last_tick,
+                "last_publication": {"generation": settings["generation"], "at": settings["published_at"]},
+                "fuse": self.fuse, "queue": queues,
+                "budget": {"day": time.strftime("%Y-%m-%d", time.gmtime()),
+                           "total": next((b["seconds"] for b in budget if b["bucket"] == "total"), 0),
+                           "request": next((b["seconds"] for b in budget if b["bucket"] == "request"), 0),
+                           "top_owners": [b for b in budget if b["bucket"].startswith("owner:")][:10]},
+                "builder": {"revision": self.builder.revision,
+                            "attested": bool(self.builder.revision),
+                            "pipeline_match": bool(self.builder.revision)}}
+
+    def tick(self):
+        holder = str(uuid.uuid4())
+        if not self.db.lease(holder):
+            return None
+        start = time.monotonic()
+        stop = threading.Event()
+        lease_lost = threading.Event()
+
+        def renew():
+            while not stop.wait(60):
+                try:
+                    if not self.db.lease(holder):
+                        lease_lost.set()
+                        return
+                except Exception:
+                    lease_lost.set()
+                    return
+
+        thread = threading.Thread(target=renew, daemon=True)
+        thread.start()
+        try:
+            self.builder.admit()
+            identity = self.db.rows("""
+                SELECT compiler<>:'compiler' OR pipeline<>:'pipeline' AS changed FROM docs_settings
+            """, compiler=self.compiler, pipeline=self.pipeline)[0]["changed"]
+            if identity:
+                self.db.query("""
+                    UPDATE docs_settings SET identity_changed_at=now(),compiler=:'compiler',pipeline=:'pipeline';
+                    UPDATE docs_modules SET discovered_at=NULL WHERE kind='package';
+                    INSERT INTO docs_builds(module,tag,commit_sha,compiler,pipeline,origin,priority)
+                    SELECT previous.module,previous.tag,previous.commit_sha,:'compiler',:'pipeline',
+                      m.source,CASE WHEN m.source='catalog' THEN 1 ELSE 2 END
+                    FROM (
+                      SELECT DISTINCT ON (module,tag) module,tag,commit_sha
+                      FROM docs_builds WHERE record IS NOT NULL AND finished_at IS NOT NULL
+                      ORDER BY module,tag,finished_at DESC,id DESC
+                    ) previous JOIN docs_modules m ON m.module=previous.module
+                    WHERE m.kind='package' AND NOT m.hidden
+                    ON CONFLICT(module,tag,commit_sha,compiler,pipeline) DO NOTHING;
+                """, compiler=self.compiler, pipeline=self.pipeline)
+            pin = os.environ.get("DOCS_PIN_GENERATION", "")
+            if pin:
+                return self.publication(pin=pin)
+            due = self.db.rows("""
+                SELECT catalog_synced_at IS NULL OR catalog_synced_at < now()-interval '1 hour'
+                  OR catalog_synced_at < (SELECT refreshed_at FROM catalog_state WHERE id) AS due
+                FROM docs_settings
+            """)[0]["due"]
+            if due:
+                self.sync_catalog()
+            deadline = start + 690
+            self.db.query("""
+                UPDATE docs_builds SET state='queued',next_attempt_at=now(),
+                  reason='builder did not return before recovery'
+                WHERE state='building' AND started_at < now()-interval '16 minutes'
+            """)
+            self.resolve_requests(deadline)
+            self.refresh_due_modules(deadline)
+            futures = {}
+            completed = 0
+            request_future = None
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool, \
+                    concurrent.futures.ThreadPoolExecutor(max_workers=1) as request_pool:
+                while not lease_lost.is_set() and (time.monotonic() < deadline or futures):
+                    while len(futures) < 2 and time.monotonic() < deadline and not lease_lost.is_set():
+                        build = self.claim(holder)
+                        if not build:
+                            break
+                        began = time.monotonic()
+                        future = pool.submit(self.builder.build, build["module"], build["tag"], build["commit_sha"])
+                        futures[future] = (build, began)
+                    if not futures:
+                        break
+                    done, _ = concurrent.futures.wait(futures, timeout=5,
+                                                      return_when=concurrent.futures.FIRST_COMPLETED)
+                    if self.requests and time.monotonic() < deadline:
+                        if request_future is not None and request_future.done():
+                            request_future.result()
+                            request_future = None
+                        if request_future is None:
+                            request_future = request_pool.submit(
+                                self.resolve_requests, min(deadline, time.monotonic() + 1))
+                    for future in done:
+                        build, began = futures.pop(future)
+                        if lease_lost.is_set():
+                            continue
+                        try:
+                            record, export, log, seconds = future.result()
+                            self.complete_build(build, (record, export, log), seconds)
+                            completed += 1
+                        except Exception:
+                            logging.exception("builder response failed")
+                            self.fail_transport(build, min(900, int(time.monotonic()-began)))
+            if request_future is not None:
+                request_future.result()
+            if lease_lost.is_set():
+                raise RuntimeError("worker lease lost")
+            publication = self.publication()
+            return {"completed": completed, "publication": publication}
+        finally:
+            stop.set()
+            thread.join(timeout=2)
+            self.db.release(holder)
+
+
+def configured_worker():
+    from docs_gcs import GCS
+    values = {name: os.environ.get(name, "") for name in
+              ("DOCS_BUCKET", "DOCS_BUILDER_URL", "DATABASE_URL", "DOCS_REQUESTS",
+               "DOCS_BUILDER_CONCURRENCY", "DOCS_BUDGET_TOTAL_SECONDS",
+               "DOCS_BUDGET_REQUEST_SECONDS", "DOCS_BUDGET_OWNER_SECONDS")}
+    if not all(values.values()) or values["DOCS_REQUESTS"] not in ("0", "1"):
+        raise ValueError("worker configuration incomplete")
+    if values["DOCS_BUILDER_CONCURRENCY"] != "2":
+        raise ValueError("unsupported builder concurrency")
+    budgets = tuple(int(values[key]) for key in ("DOCS_BUDGET_TOTAL_SECONDS",
+                    "DOCS_BUDGET_REQUEST_SECONDS", "DOCS_BUDGET_OWNER_SECONDS"))
+    if any(value <= 0 for value in budgets):
+        raise ValueError("invalid budget")
+    pipeline = Path("/opt/docs/pipeline-id").read_text().strip()
+    compiler_sha = Path("/opt/docs/compiler-sha256").read_text().strip()
+    manifest = _json(Path("/opt/docs/std/std.json").read_bytes())
+    compiler = {"version": manifest["compiler"]["version"], "sha256": compiler_sha}
+    if not re.fullmatch(r"[0-9a-f]{64}", pipeline) or not re.fullmatch(r"[0-9a-f]{64}", compiler_sha):
+        raise ValueError("invalid pipeline identity")
+    store = GCS(values["DOCS_BUCKET"])
+    return Worker(Database(values["DATABASE_URL"]), store,
+                  Builder(values["DOCS_BUILDER_URL"], pipeline, compiler, store),
+                  requests=values["DOCS_REQUESTS"] == "1", budgets=budgets)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "iyi-docs-worker"
+    def log_message(self, format, *args):
+        logging.info("%s %s", self.command, self.path)
+
+    def respond(self, status, payload=None):
+        data = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        if payload is not None:
+            self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def do_GET(self):
+        try:
+            worker = self.server.worker
+            if self.path == "/health":
+                ok = worker is not None and worker.db.healthy()
+                self.respond(200 if ok else 503, {"ok": ok})
+            elif self.path == "/status":
+                self.respond(200, worker.status())
+            else:
+                self.respond(404)
+        except Exception:
+            logging.exception("worker read failed")
+            self.respond(503, {"ok": False})
+
+    def do_POST(self):
+        if self.path != "/tick":
+            self.respond(404)
+            return
+        try:
+            summary = self.server.worker.tick()
+            self.server.worker.last_tick = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            self.respond(200, summary) if summary is not None else self.respond(204)
+        except Exception:
+            logging.exception("worker tick failed")
+            self.respond(503, {"ok": False})
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    try:
+        worker = configured_worker()
+    except (ValueError, KeyError, OSError):
+        logging.error("worker configuration incomplete")
+        worker = None
+    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler)
+    server.worker = worker
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

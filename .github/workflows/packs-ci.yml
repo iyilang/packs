@@ -15,6 +15,14 @@ on:
       - public/**
       - spec/fixtures/**
       - testdata/**
+      - scripts/docs_worker.py
+      - scripts/docs_db.py
+      - scripts/fake_docs_builder.py
+      - scripts/test_docs_worker.py
+      - scripts/docs_discover.py
+      - scripts/docs_catalog_build.py
+      - scripts/docs_remote_publish.py
+      - scripts/docs_gcs.py
   push:
     branches: [master]
     paths:
@@ -30,6 +38,14 @@ on:
       - public/**
       - spec/fixtures/**
       - testdata/**
+      - scripts/docs_worker.py
+      - scripts/docs_db.py
+      - scripts/fake_docs_builder.py
+      - scripts/test_docs_worker.py
+      - scripts/docs_discover.py
+      - scripts/docs_catalog_build.py
+      - scripts/docs_remote_publish.py
+      - scripts/docs_gcs.py
   schedule:
     - cron: '37 4 * * *'
   workflow_dispatch:
@@ -44,6 +60,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs-worker:
+    name: Test docs worker
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: packs
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DOCS_TEST_DATABASE_URL: postgres://postgres:packs@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
+        with:
+          scope: docs-worker
+      - name: Test worker
+        shell: stoop sh {0}
+        run: python3 scripts/test_docs_worker.py
   chrome:
     name: Check chrome kit
     runs-on: ubuntu-latest
