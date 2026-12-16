@@ -60,6 +60,10 @@ DO $$ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM attempt_day FROM docs_builds; RAISE EXCEPTION 'attempt day read was allowed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM selected FROM docs_builds; RAISE EXCEPTION 'selection read was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM day_attempts FROM docs_builds; RAISE EXCEPTION 'daily attempts read was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM attempts, next_attempt_at FROM docs_requests; RAISE EXCEPTION 'retry read was allowed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM * FROM listed; RAISE EXCEPTION 'listed read was allowed';
@@ -67,6 +71,27 @@ DO $$ BEGIN
 END $$;
 RESET ROLE;
 SET LOCAL ROLE docs_worker;
+DO $$ BEGIN
+  IF NOT (SELECT selected FROM docs_builds WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0') THEN
+    RAISE EXCEPTION 'new build was not selected by default';
+  END IF;
+  IF (SELECT day_attempts FROM docs_builds WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0') <> 0 THEN
+    RAISE EXCEPTION 'new build daily attempts were not zero';
+  END IF;
+END $$;
+UPDATE docs_builds SET selected = FALSE, day_attempts = 2 WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0';
+DO $$ BEGIN
+  IF (SELECT selected FROM docs_builds WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0') THEN
+    RAISE EXCEPTION 'worker could not clear build selection';
+  END IF;
+  IF (SELECT day_attempts FROM docs_builds WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0') <> 2 THEN
+    RAISE EXCEPTION 'worker could not update daily attempts';
+  END IF;
+  BEGIN
+    UPDATE docs_builds SET day_attempts = -1 WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0';
+    RAISE EXCEPTION 'negative daily attempts accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
 UPDATE docs_settings SET compiler = '0.22.0', pipeline = repeat('a', 64), identity_changed_at = now()
 WHERE compiler <> '0.22.0' OR pipeline <> repeat('a', 64);
 DO $$ BEGIN
