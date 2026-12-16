@@ -15,6 +15,16 @@ on:
       - public/**
       - spec/fixtures/**
       - testdata/**
+      - scripts/docs_worker.py
+      - scripts/docs_db.py
+      - scripts/fake_docs_builder.py
+      - scripts/test_docs_worker.py
+      - scripts/docs_discover.py
+      - scripts/docs_catalog_build.py
+      - scripts/docs_remote_publish.py
+      - scripts/docs_publication.py
+      - scripts/docs_store_mirror.py
+      - scripts/docs_gcs.py
   push:
     branches: [master]
     paths:
@@ -30,6 +40,16 @@ on:
       - public/**
       - spec/fixtures/**
       - testdata/**
+      - scripts/docs_worker.py
+      - scripts/docs_db.py
+      - scripts/fake_docs_builder.py
+      - scripts/test_docs_worker.py
+      - scripts/docs_discover.py
+      - scripts/docs_catalog_build.py
+      - scripts/docs_remote_publish.py
+      - scripts/docs_publication.py
+      - scripts/docs_store_mirror.py
+      - scripts/docs_gcs.py
   schedule:
     - cron: '37 4 * * *'
   workflow_dispatch:
@@ -44,6 +64,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs-worker:
+    name: Test docs worker
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: packs
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DOCS_TEST_DATABASE_URL: postgres://postgres:packs@127.0.0.1:5432/postgres?sslmode=disable
+      DOCS_TEST_PUBLISH: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install pinned compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docs-worker-compiler"
+          cd "$RUNNER_TEMP/docs-worker-compiler"
+          gh release download v0.22.0 --repo iyilang/iyi --pattern 'iyi-0.22.0-linux-x86_64.tar.gz' --pattern SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar xzf iyi-0.22.0-linux-x86_64.tar.gz
+      - uses: jwaldrip/stoop@a1d92c30808106ded53e4ab19465766fa5f3d659 # v0.18.0
+        with:
+          scope: docs-worker
+      - name: Build store test tools
+        shell: stoop sh {0}
+        run: |
+          mkdir -p bin
+          "$RUNNER_TEMP/docs-worker-compiler/bin/iyi" build scripts/docs_publish.iyi -o bin/docs_publish --no-color
+          "$RUNNER_TEMP/docs-worker-compiler/bin/iyi" build scripts/docs_read_current.iyi -o bin/docs_read_current --no-color
+      - name: Test worker
+        shell: stoop sh {0}
+        run: python3 scripts/test_docs_worker.py
   chrome:
     name: Check chrome kit
     runs-on: ubuntu-latest

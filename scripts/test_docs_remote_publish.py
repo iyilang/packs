@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from docs_gcs import GCS, GcsError
-from docs_remote_publish import publish
+from docs_remote_publish import publish, publish_filtered
 from docs_store_mirror import mirror
 from fake_gcs import FakeGCS
 import docs_publication
@@ -93,6 +93,40 @@ class RemotePublicationTest(unittest.TestCase):
         self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
         self.assertFalse(any(method == "DELETE" for method, _ in self.server.calls))
 
+    def test_removal_and_filtered_pin_are_atomic(self):
+        first = self.run_publish()
+        old_generation = self.client.get("current")[1]
+        self.server.calls.clear()
+        removed = publish_filtered("test", [], gcs=self.client, expected_generation=old_generation,
+                                   reader=self.reader)
+        self.assertTrue(removed["published"])
+        self.assertEqual(self.assert_mirror(removed["generation"])["modules"], [])
+        self.assertEqual([name for method, name in self.server.calls if method == "POST" and name == "current"],
+                         ["current"])
+        current_generation = self.client.get("current")[1]
+        self.server.calls.clear()
+        pinned = publish_filtered("test", [], gcs=self.client, source_generation=first["generation"],
+                                  expected_generation=current_generation, reader=self.reader)
+        self.assertTrue(pinned["published"])
+        self.assertEqual(self.assert_mirror(pinned["generation"])["modules"], [])
+        self.assertEqual([name for method, name in self.server.calls if method == "POST" and name == "current"],
+                         ["current"])
+        safe_generation = self.client.get("current")[1]
+        restored = publish_filtered("test", [self.module], gcs=self.client, source_generation=first["generation"],
+                                    expected_generation=safe_generation, reader=self.reader)
+        self.assertEqual(restored["generation"], first["generation"])
+        self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
+
+    def test_filtered_snapshot_refuses_corrupt_retained_objects(self):
+        first = self.run_publish()
+        generation = self.client.get("current")[1]
+        name = next(name for name in self.server.objects if name.startswith("exports/"))
+        object_generation, data = self.server.objects[name]
+        self.server.history[(name, object_generation)] = (object_generation, data + b"x")
+        with self.assertRaises(ValueError):
+            publish_filtered("test", [], gcs=self.client, expected_generation=generation, reader=self.reader)
+        self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
+
     def test_cas_conflict_and_ambiguous_success(self):
         first = self.run_publish()
         self.add_release()
@@ -123,6 +157,20 @@ class RemotePublicationTest(unittest.TestCase):
             self.run_publish()
         self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
 
+    def test_expected_generation_refuses_stale_plans_and_pins(self):
+        first = b"index/first.json " + b"a" * 64 + b"\n"
+        second = b"index/second.json " + b"b" * 64 + b"\n"
+        self.client.create("current", first)
+        old_generation = self.client.get("current")[1]
+        self.client.cas("current", second, old_generation)
+        self.server.calls.clear()
+        for pin in (None, "first"):
+            with self.subTest(pin=pin), self.assertRaises(GcsError) as failure:
+                self.run_publish(pin_generation=pin, expected_generation=old_generation)
+            self.assertEqual(failure.exception.status, 412)
+            self.assertEqual(self.client.get("current")[0], second)
+        self.assertFalse([call for call in self.server.calls if call[0] == "POST"])
+
     def test_retry_is_bounded_and_does_not_retry_cas(self):
         self.client.create("builds/example", b"data")
         self.server.failures = [429, 503]
@@ -139,6 +187,12 @@ class RemotePublicationTest(unittest.TestCase):
             self.run_publish()
         self.assertIsNone(self.client.get("current"))
 
+    def test_bounded_gcs_read_refuses_oversize(self):
+        self.client.create("builds/large", b"12345")
+        with self.assertRaises(ValueError):
+            self.client.get("builds/large", max_bytes=4)
+        self.assertEqual(self.client.get("builds/large", max_bytes=5)[0], b"12345")
+
     def test_existing_403_and_412_are_verified(self):
         self.client.create("builds/a", b"same")
         for status in (403, 412):
@@ -152,7 +206,7 @@ class RemotePublicationTest(unittest.TestCase):
         name = next(name for name in self.server.objects if name.startswith("builds/"))
         generation, data = self.server.objects[name]
         self.server.history[(name, generation)] = (generation, data + b"x")
-        with self.assertRaisesRegex(ValueError, "object digest mismatch"):
+        with self.assertRaisesRegex(ValueError, "object (digest|size) mismatch"):
             mirror(self.client, self.root / "bad")
         with self.assertRaisesRegex(ValueError, "invalid current pointer"):
             mirror(self.client, self.root / "bad2", b"index/../x.json " + b"a" * 64 + b"\n")

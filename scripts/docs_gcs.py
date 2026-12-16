@@ -47,7 +47,7 @@ class GCS:
         self.timeout = timeout
         self.opener = urllib.request.build_opener(_NoRedirect())
 
-    def _request(self, method, path, *, data=None, content_type=None, retry=True):
+    def _request(self, method, path, *, data=None, content_type=None, retry=True, max_bytes=None):
         url = self.endpoint + path
         for attempt in range(3 if retry else 1):
             headers = {"Authorization": "Bearer " + self.token()}
@@ -56,7 +56,10 @@ class GCS:
             req = urllib.request.Request(url, data=data, headers=headers, method=method)
             try:
                 with self.opener.open(req, timeout=self.timeout) as response:
-                    return response.read()
+                    raw = response.read(max_bytes + 1) if max_bytes is not None else response.read()
+                    if max_bytes is not None and len(raw) > max_bytes:
+                        raise ValueError("GCS object exceeds read limit")
+                    return raw
             except urllib.error.HTTPError as error:
                 status = error.code
                 error.close()
@@ -78,18 +81,23 @@ class GCS:
 
     def metadata(self, name):
         try:
-            return json.loads(self._request("GET", self._object(name)))
+            return json.loads(self._request("GET", self._object(name), max_bytes=1024 * 1024))
         except GcsError as error:
             if error.status == 404:
                 return None
             raise
 
-    def get(self, name):
+    def get(self, name, max_bytes=64 * 1024 * 1024):
         metadata = self.metadata(name)
         if metadata is None:
             return None
+        if max_bytes is not None and (int(metadata["size"]) < 0 or int(metadata["size"]) > max_bytes):
+            raise ValueError("GCS object exceeds read limit")
         generation = int(metadata["generation"])
-        raw = self._request("GET", self._object(name) + "?alt=media&generation=" + str(generation))
+        raw = self._request("GET", self._object(name) + "?alt=media&generation=" + str(generation),
+                            max_bytes=max_bytes)
+        if max_bytes is not None and len(raw) != int(metadata["size"]):
+            raise ValueError("GCS object size mismatch")
         return raw, generation
 
     def _upload(self, name, data, generation, *, retry):
