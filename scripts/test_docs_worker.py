@@ -10,11 +10,13 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
 from docs_db import Database
-from docs_worker import Builder, Worker, manifest_identity, run_publisher, validate_result
+from docs_worker import Builder, Handler, Worker, manifest_identity, run_publisher, validate_result
 from fake_docs_builder import FakeBuilder, start
 
 MODULE = "github.com/example/pkg"
@@ -77,6 +79,36 @@ class Store:
         self.objects[name] = value
         if self.mount is not None:
             (self.mount / name).write_bytes(value)
+
+
+class WorkerHttpTest(unittest.TestCase):
+    def test_health_and_idle_tick(self):
+        class HealthyDB:
+            def healthy(self):
+                return True
+
+        class IdleWorker:
+            db = HealthyDB()
+
+            def tick(self):
+                return None
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.worker = IdleWorker()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = "http://127.0.0.1:" + str(server.server_port)
+            with urllib.request.urlopen(base + "/health", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response), {"ok": True})
+            request = urllib.request.Request(base + "/tick", data=b"", method="POST")
+            with urllib.request.urlopen(request, timeout=5) as response:
+                self.assertEqual(response.status, 204)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
 
 class BuilderIntegration(unittest.TestCase):
@@ -420,6 +452,15 @@ class PostgresIntegration(unittest.TestCase):
              patch("docs_worker.fetch_manifest", return_value="module github.com/example/pkg"):
             self.worker.resolve_requests()
         self.assertEqual(self.db.rows("SELECT reason_kind FROM docs_requests")[0]["reason_kind"], "outside_window")
+
+    def test_known_release_links_without_github(self):
+        self.module()
+        self.worker.discover(MODULE, [{"tag": TAG, "object": COMMIT}], "package")
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+        with patch("docs_worker.remote_versions") as remote:
+            self.worker.resolve_requests()
+        remote.assert_not_called()
+        self.assertEqual(self.db.rows("SELECT state FROM docs_requests")[0]["state"], "linked")
 
     def test_linked_request(self):
         self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)

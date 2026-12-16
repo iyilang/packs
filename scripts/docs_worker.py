@@ -448,6 +448,27 @@ class Worker:
                 if entries and entries[0]["kind"] == "application" and entries[0]["source"] == "catalog":
                     self.invalidate_request(module, tag, "application")
                     continue
+                if entries and entries[0]["discovery"] == "complete" and entries[0]["kind"] == "package":
+                    known = self.db.rows("""
+                        SELECT id,tag FROM docs_builds WHERE module=:'module' AND selected
+                          AND compiler=:'compiler' AND pipeline=:'pipeline'
+                    """, module=module, compiler=self.compiler, pipeline=self.pipeline)
+                    if not known and entries[0]["tags_total"] == 0:
+                        self.invalidate_request(module, tag, "no_releases")
+                        continue
+                    known.sort(key=lambda build: version_sort_key(build["tag"]), reverse=True)
+                    selected = next((build for build in known if not tag or build["tag"] == tag), None)
+                    if selected:
+                        self.db.query("""
+                            UPDATE docs_modules SET last_requested_at=now() WHERE module=:'module';
+                            UPDATE docs_builds SET priority=GREATEST(priority,:'priority'::smallint)
+                              WHERE id=:'id'::bigint;
+                            UPDATE docs_requests SET state='linked',reason_kind='',reason='',
+                              build_id=:'id'::bigint,updated_at=now(),next_attempt_at=NULL
+                              WHERE module=:'module' AND tag=:'tag';
+                        """, module=module, tag=tag, id=selected["id"], priority=3 if tag else 2)
+                        self.activity = True
+                        continue
                 versions = remote_versions(module)
                 self.require_lease()
                 if not versions:
