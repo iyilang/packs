@@ -19,7 +19,8 @@ class DocsDatabaseTest(unittest.TestCase):
         url = os.environ.get('PACKS_TEST_DATABASE_URL')
         if not url:
             self.skipTest('PACKS_TEST_DATABASE_URL is not set')
-        statements = ['BEGIN;']
+        statements = ['BEGIN;',
+                      "INSERT INTO docs_modules (module, source, repo, name, kind) VALUES ('github.com/fixture/module', 'catalog', 'fixture/module', 'fixture', 'application');"]
         for key, function, expected in (
             ('valid_modules', 'docs_valid_module', 'true'),
             ('invalid_modules', 'docs_valid_module', 'false'),
@@ -31,9 +32,18 @@ class DocsDatabaseTest(unittest.TestCase):
                     "DO $$ BEGIN IF %s(%s) IS DISTINCT FROM %s THEN RAISE EXCEPTION 'fixture mismatch'; END IF; END $$;"
                     % (function, literal(value), expected)
                 )
+                if function == 'docs_valid_module':
+                    insert = ("INSERT INTO docs_modules (module, source, repo, name) VALUES (%s, 'request', 'fixture', 'fixture') ON CONFLICT DO NOTHING" % literal(value))
+                    request = ("INSERT INTO docs_requests (module) VALUES (%s) ON CONFLICT DO NOTHING" % literal(value))
+                else:
+                    insert = ("INSERT INTO docs_builds (module, tag, commit_sha, compiler, pipeline, origin, priority) VALUES ('github.com/fixture/module', %s, repeat('a',40), '0.22.0', repeat('b',64), 'catalog', 1) ON CONFLICT DO NOTHING" % literal(value))
+                    request = ("INSERT INTO docs_requests (module, tag) VALUES ('github.com/fixture/module', %s) ON CONFLICT DO NOTHING" % literal(value))
+                for sql in (insert, request):
+                    if expected == 'true':
+                        statements.append(sql + ';')
+                    else:
+                        statements.append("DO $$ BEGIN BEGIN " + sql + "; RAISE EXCEPTION 'invalid fixture accepted'; EXCEPTION WHEN check_violation THEN NULL; END; END $$;")
         statements.append("""
-INSERT INTO docs_modules (module, source, repo, name, kind)
-VALUES ('github.com/fixture/module', 'catalog', 'fixture/module', 'fixture', 'application');
 INSERT INTO docs_builds (module, tag, commit_sha, compiler, pipeline, origin, priority)
 VALUES ('github.com/fixture/module', 'v1.0.0', repeat('a',40), '0.22.0', repeat('b',64), 'catalog', 1);
 SET LOCAL ROLE docs_web;
@@ -68,7 +78,7 @@ UPDATE docs_builds SET attempts = 4, attempt_day = (now() AT TIME ZONE 'UTC')::d
 UPDATE docs_builds SET attempts = CASE WHEN attempt_day IS DISTINCT FROM (now() AT TIME ZONE 'UTC')::date THEN 0 ELSE attempts END + 1,
   attempt_day = (now() AT TIME ZONE 'UTC')::date;
 DO $$ BEGIN
-  IF (SELECT attempts FROM docs_builds WHERE module = 'github.com/fixture/module') <> 1 THEN
+  IF (SELECT attempts FROM docs_builds WHERE module = 'github.com/fixture/module' AND tag = 'v1.0.0') <> 1 THEN
     RAISE EXCEPTION 'attempt count did not reset on new UTC day';
   END IF;
 END $$;
