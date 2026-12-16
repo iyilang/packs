@@ -54,9 +54,10 @@ config.compress = true
 # (`?v=`), so a versioned address never changes and is kept for a year.
 static_headers do |env, path, info|
   versioned = env.request.query_string.starts_with?("v=")
-  env.response.headers["Cache-Control"] = if path.starts_with?("/chrome/") && (path.ends_with?(".css") || path.ends_with?(".js"))
+  request_path = env.request.path
+  env.response.headers["Cache-Control"] = if request_path.starts_with?("/chrome/") && (request_path.ends_with?(".css") || request_path.ends_with?(".js"))
                                             "public, max-age=300"
-                                          elsif versioned && !path.starts_with?("/chrome/")
+                                          elsif versioned && !request_path.starts_with?("/chrome/")
                                             "public, max-age=31536000, immutable"
                                           else
                                             "public, max-age=86400"

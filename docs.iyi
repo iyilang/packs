@@ -35,8 +35,9 @@ end
 
 static_headers do |env, path, info|
   env.response.headers["X-Robots-Tag"] = ROBOTS_TAG
-  if path.starts_with?("/chrome/")
-    env.response.headers["Cache-Control"] = path.ends_with?(".css") || path.ends_with?(".js") ? "public, max-age=300" : "public, max-age=86400"
+  request_path = env.request.path
+  if request_path.starts_with?("/chrome/")
+    env.response.headers["Cache-Control"] = request_path.ends_with?(".css") || request_path.ends_with?(".js") ? "public, max-age=300" : "public, max-age=86400"
   end
 end
 
