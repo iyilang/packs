@@ -23,9 +23,49 @@ def image_file(path, *args, **kwargs):
 
 with mock.patch.dict(os.environ), mock.patch.object(Path, 'read_text', image_file):
     builder = importlib.import_module('docs_builder')
+integration = importlib.import_module('proof_docs_builder')
 
 
 class BuilderContractTest(unittest.TestCase):
+    def test_integration_accepts_real_built_archive_shape(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            record = {'docs': {'status': 'built'}, 'build': {'image': 'a' * 64}}
+            export = {'package': integration.MODULE, 'compiler': '0.22.0',
+                      'modules': [{'module': 'iyi_docs_probe',
+                                   'api': {'types': [{'name': 'DocsProbe'}]}}]}
+            (directory / 'record.json').write_text(json.dumps(record))
+            (directory / 'exports.json').write_text(json.dumps(export))
+            result = integration.read_built_archive(builder._tar(directory, b'phase doc\n'),
+                                                     expected_module=integration.MODULE,
+                                                     expected_pipeline='a' * 64)
+            self.assertEqual(result, (record, export, 'phase doc\n'))
+
+    def test_integration_reports_actual_failed_build_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            (directory / 'record.json').write_text(json.dumps({
+                'docs': {'status': 'failed', 'kind': 'fetch', 'reason': 'git failed'},
+                'install': {'get': {'ok': False}},
+            }))
+            blob = builder._tar(directory, b'build log')
+            with self.assertRaisesRegex(RuntimeError, "record.json.*build.log.*git failed"):
+                integration.read_built_archive(blob, expected_module='github.com/example/probe',
+                                               expected_pipeline='a' * 64)
+
+    def test_integration_reports_wrong_member_type(self):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode='w:gz') as archive:
+            for name in ('record.json', 'exports.json', 'build.log'):
+                entry = tarfile.TarInfo(name)
+                if name == 'exports.json':
+                    entry.type = tarfile.SYMTYPE
+                    entry.linkname = 'record.json'
+                archive.addfile(entry, io.BytesIO(b''))
+        with self.assertRaisesRegex(RuntimeError, "exports.json.*'2'"):
+            integration.read_built_archive(output.getvalue(), expected_module='github.com/example/probe',
+                                           expected_pipeline='a' * 64)
+
     def test_duration_header_matches_worker_integer_parser(self):
         server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
         server.exit_after_response = False

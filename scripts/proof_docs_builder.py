@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'spec/fixtures/docs-builder'
 IMAGE = 'iyi-docs-builder-test:' + os.environ.get('GITHUB_RUN_ID', str(os.getpid())) + '-' + os.environ.get('GITHUB_RUN_ATTEMPT', '1')
 NAMES = [IMAGE.replace(':', '-') + '-safe', IMAGE.replace(':', '-') + '-unsafe']
+MODULE = 'github.com/jwaldrip/iyi-docs-probe'
+TAG = 'v0.1.0'
 
 
 def command(*args, capture=False):
@@ -63,6 +65,39 @@ def inspect_probe(port, fixture):
     print(body.decode(), end='')
 
 
+def read_built_archive(raw, *, expected_module, expected_pipeline):
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as archive:
+        members = archive.getmembers()
+        details = [(entry.name[:120], entry.type.decode('ascii', 'replace'), entry.size)
+                   for entry in members[:8]]
+        names = [entry.name for entry in members]
+        expected = {'record.json', 'exports.json', 'build.log'}
+        if (len(members) != len(expected) or set(names) != expected or
+                any(not entry.isfile() for entry in members)):
+            record = None
+            records = [entry for entry in members if entry.name == 'record.json' and entry.isfile()
+                       and entry.size <= 1024 * 1024]
+            if len(records) == 1:
+                try:
+                    record = json.load(archive.extractfile(records[0]))
+                except (ValueError, OSError, UnicodeError):
+                    record = '<invalid JSON>'
+            if isinstance(record, dict):
+                record = {'docs': record.get('docs'), 'install': record.get('install')}
+            description = json.dumps(record, ensure_ascii=True, default=str)[:2048]
+            raise RuntimeError(f'build archive members invalid: members={details!r}; record={description}')
+        record = json.load(archive.extractfile('record.json'))
+        export = json.load(archive.extractfile('exports.json'))
+        log = archive.extractfile('build.log').read().decode()
+    if (record['docs']['status'] != 'built' or record['build']['image'] != expected_pipeline or
+            export['package'] != expected_module or export['compiler'] != '0.22.0'):
+        summary = json.dumps({'docs': record.get('docs'), 'build': record.get('build'),
+                              'package': export.get('package'), 'compiler': export.get('compiler')},
+                             ensure_ascii=True, default=str)[:2048]
+        raise RuntimeError(f'build result invalid: {summary}')
+    return record, export, log
+
+
 def memory_metrics(name):
     output = command('docker', 'exec', name, 'sh', '-c',
                      'cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events',
@@ -84,27 +119,24 @@ def main():
         if not unsafe_health.get('ok') or not unsafe_health.get('unsafe') or unsafe_health.get('confined'):
             raise RuntimeError(f'unsafe health is invalid: {unsafe_health}')
         inspect_probe(unsafe_port, 'expect-unconfined.txt')
-        refs = command('git', 'ls-remote', 'https://github.com/iyilang/jwt.git',
-                       'refs/tags/v0.1.0', 'refs/tags/v0.1.0^{}', capture=True).splitlines()
+        refs = command('git', 'ls-remote', f'https://{MODULE}.git',
+                       f'refs/tags/{TAG}', f'refs/tags/{TAG}^{{}}', capture=True).splitlines()
         parsed = [line.split() for line in refs]
         if not parsed:
-            raise RuntimeError('jwt release tag not found')
+            raise RuntimeError('probe release tag not found')
         commit = next((sha for sha, ref in parsed if ref.endswith('^{}')), parsed[0][0])
-        body = json.dumps({'module': 'github.com/iyilang/jwt', 'tag': 'v0.1.0', 'commit': commit}).encode()
+        body = json.dumps({'module': MODULE, 'tag': TAG, 'commit': commit}).encode()
         status, headers, result = request(port, '/build', 'POST', body,
                                           {'Content-Type': 'application/json', 'X-Docs-Expect-Revision': 'test-revision'})
         if status != 200 or headers.get('X-Docs-Pipeline') != health['pipeline'] or headers.get('X-Docs-Compiler') != '0.22.0':
             raise RuntimeError('build response headers invalid')
-        with tarfile.open(fileobj=io.BytesIO(result), mode='r:gz') as archive:
-            if set(archive.getnames()) != {'record.json', 'exports.json', 'build.log'}:
-                raise RuntimeError('build archive members invalid')
-            record = json.load(archive.extractfile('record.json'))
-            export = json.load(archive.extractfile('exports.json'))
-            log = archive.extractfile('build.log').read().decode()
-        if (record['docs']['status'] != 'built' or record['build']['image'] != health['pipeline'] or
-                export['package'] != 'github.com/iyilang/jwt' or export['compiler'] != '0.22.0'):
-            raise RuntimeError('jwt build result invalid')
-        print(f"jwt: {record['docs']['status']} package={export['package']} compiler={export['compiler']} pipeline={record['build']['image']}")
+        record, export, log = read_built_archive(result, expected_module=MODULE,
+                                                expected_pipeline=health['pipeline'])
+        types = {entry.get('name') for module in export['modules']
+                 for entry in module.get('api', {}).get('types', [])}
+        if 'DocsProbe' not in types:
+            raise RuntimeError('probe export is missing DocsProbe')
+        print(f"probe: {record['docs']['status']} package={export['package']} compiler={export['compiler']} pipeline={record['build']['image']}")
         print(log, end='')
         _, _, oom_before = memory_metrics(NAMES[0])
         command('docker', 'exec', '-e', 'PYTHONPATH=/opt/docs/scripts', NAMES[0],
@@ -122,11 +154,12 @@ def main():
             raise RuntimeError('builder did not survive the flood')
         status, headers, result = request(port, '/build', 'POST', body,
                                           {'Content-Type': 'application/json', 'X-Docs-Expect-Revision': 'test-revision'})
-        with tarfile.open(fileobj=io.BytesIO(result), mode='r:gz') as archive:
-            again = json.load(archive.extractfile('record.json'))
-        if status != 200 or headers.get('X-Docs-Pipeline') != health['pipeline'] or again['docs']['status'] != 'built':
-            raise RuntimeError('build after flood failed')
-        print('post-flood: scratch empty, supervisor healthy, next jwt build succeeded')
+        if (status != 200 or headers.get('X-Docs-Pipeline') != health['pipeline'] or
+                headers.get('X-Docs-Compiler') != '0.22.0'):
+            raise RuntimeError('build after flood response headers invalid')
+        read_built_archive(result, expected_module=MODULE,
+                           expected_pipeline=health['pipeline'])
+        print('post-flood: scratch empty, supervisor healthy, next probe build succeeded')
     finally:
         for name in NAMES:
             subprocess.run(['docker', 'rm', '-f', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
