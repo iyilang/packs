@@ -7,7 +7,7 @@ import web/iyi_web/dsl::*
 import web/iyi_web/router::{Router}
 import src/chrome::{Chrome}
 import src/docs_renderer::{DocsRenderer}
-import src/docs_store::{DocsStore, DocsStoreError}
+import src/docs_store::{DocsStore, DocsStoreError, DocsMetadataCache}
 
 SEARCH_MAX_QUERY_BYTES = 256
 SEARCH_MAX_OBJECTS = 256_i64
@@ -17,6 +17,7 @@ ROBOTS_TAG = "noindex, nofollow"
 chrome = Chrome.load("public/chrome", "/chrome")
 root = ENV["DOCS_DIR"]? || raise "DOCS_DIR is required"
 store = DocsStore.new(root)
+metadata_cache = DocsMetadataCache.new(store)
 canonical_origin = ENV["DOCS_CANONICAL_ORIGIN"]? || ""
 canonical_host = ""
 unless canonical_origin.empty?
@@ -51,7 +52,7 @@ router.before do |env|
 end
 
 router.get "/health" do |env|
-  snapshot = store.read_current_metadata
+  snapshot = metadata_cache.read
   if snapshot.is_a?(DocsStoreError)
     env.response.status_code = 503
     env.text("documentation store unavailable")
@@ -70,7 +71,7 @@ router.get "/sitemap.xml" do |env|
     env.response.status_code = 404
     env.text("Sitemap unavailable.")
   else
-    metadata = store.read_current_metadata
+    metadata = metadata_cache.read
     if metadata.is_a?(DocsStoreError)
       env.response.status_code = 503
       env.text("Documentation is unavailable.")
@@ -82,7 +83,7 @@ router.get "/sitemap.xml" do |env|
 end
 
 router.get "/*path" do |env|
-  metadata = store.read_current_metadata
+  metadata = metadata_cache.read
   if metadata.is_a?(DocsStoreError)
     env.response.status_code = 503
     env.text("Documentation is unavailable.")
