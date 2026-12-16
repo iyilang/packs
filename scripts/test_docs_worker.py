@@ -1,4 +1,5 @@
 import base64
+from email.message import Message
 import hashlib
 import io
 import json
@@ -144,6 +145,44 @@ class BuilderIntegration(unittest.TestCase):
                                   ({key: b'{"pipeline":"wrong"}'}, "d" * 64)):
             with self.subTest(objects=objects, pipeline=pipeline), self.assertRaises(ValueError):
                 self.builder(objects, pipeline).admit()
+
+    def test_invalid_builder_output_is_never_uploaded(self):
+        class DB:
+            def query(self, *args, **kwargs):
+                return "3"
+
+        store = Store({})
+        builder = Builder(self.url, PIPELINE, FakeBuilder.compiler, store, token_provider=lambda _: "fixture")
+        builder.revision = FakeBuilder.revision
+        worker = Worker(DB(), store, builder)
+        headers = Message()
+        headers["Content-Type"] = "application/gzip"
+        headers["X-Docs-Pipeline"] = PIPELINE
+        headers["X-Docs-Compiler"] = COMPILER
+        headers["X-Docs-Builder-Seconds"] = "1"
+        raw = json.dumps({"package": MODULE, "compiler": COMPILER, "modules": [{}]}).encode()
+        base = {"tag": TAG, "commit": COMMIT, "mod": {"module": MODULE},
+                "build": {"compiler": COMPILER, "image": PIPELINE},
+                "docs": {"status": "built", "exports": "exports/sha256/" + hashlib.sha256(raw).hexdigest() + ".json",
+                         "bytes": len(raw)}}
+        bad = [b"x" * (24 * 1024 * 1024 + 1), response(extra="other")]
+        for section, key, value in ((None, "tag", "v1.1.0"), (None, "commit", "d" * 40),
+                                    ("build", "compiler", "other"), ("docs", "exports", "wrong"),
+                                    ("docs", "bytes", 1), ("docs", "status", "unknown")):
+            record = json.loads(json.dumps(base))
+            (record if section is None else record[section])[key] = value
+            bad.append(response(record, raw))
+        bad.append(response(export=json.dumps({"package": "wrong", "compiler": COMPILER,
+                                               "modules": [{}]}).encode()))
+        bad.append(response(export=json.dumps({"package": MODULE, "compiler": "wrong",
+                                               "modules": [{}]}).encode()))
+        build = {"id": 1, "origin": "request", "attempts": 1, "day_attempts": 1, "kind": ""}
+        for body in bad:
+            with self.subTest(size=len(body)), patch.object(builder, "_request", return_value=(body, headers)):
+                with self.assertRaises(ValueError):
+                    record, export, log, seconds = builder.build(MODULE, TAG, COMMIT)
+                    worker.complete_build(build, (record, export, log), seconds)
+                self.assertEqual(store.objects, {})
 
     def test_unsafe_rejected(self):
         key = "attest/" + FakeBuilder.revision + ".json"
