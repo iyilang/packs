@@ -269,6 +269,7 @@ class Worker:
         self.fuse = {"ok": False, "generation": None, "lag_seconds": None, "error": "not checked"}
         self.publication_counts = {"modules": None, "versions": None}
         self.holder = None
+        self.activity = False
 
     def require_lease(self):
         if self.holder is None:
@@ -299,9 +300,11 @@ class Worker:
             """, module=row["module"], repo=row["repo"] or "", name=row["name"] or row["module"],
                           description=row["description"] or "", readme=row["readme"] or "",
                           kind=row["kind"])
+        self.activity = True
         self.db.query("""
-            UPDATE docs_modules m SET source='request',
-              hidden=EXISTS(SELECT 1 FROM overrides o WHERE lower(o.repo)=lower(m.repo) AND o.hidden=1)
+            UPDATE docs_modules m SET hidden=EXISTS(
+              SELECT 1 FROM overrides o WHERE lower(o.repo)=lower(m.repo) AND o.hidden=1);
+            UPDATE docs_modules m SET source='request'
             WHERE m.source='catalog' AND NOT EXISTS(SELECT 1 FROM listed l WHERE l.module=m.module);
             UPDATE docs_settings SET catalog_synced_at=now();
         """)
@@ -320,6 +323,7 @@ class Worker:
             else:
                 kind = "package"
         self.require_lease()
+        self.activity = True
         self.db.query("""
             BEGIN;
             UPDATE docs_modules SET kind=:'kind', discovery='complete', discovery_error='',
@@ -363,12 +367,14 @@ class Worker:
                 """, module=module, reason=str(error)[:1024])
 
     def invalidate_request(self, module, tag, kind, reason=""):
+        self.activity = True
         self.db.query("""
             UPDATE docs_requests SET state='invalid',reason_kind=:'kind',reason=:'reason',
               build_id=NULL,updated_at=now(),next_attempt_at=NULL WHERE module=:'module' AND tag=:'tag'
         """, module=module, tag=tag, kind=kind, reason=reason[:512])
 
     def defer_request(self, module, tag):
+        self.activity = True
         self.db.query("""
             UPDATE docs_requests SET state='queued', reason_kind='upstream_error',
               attempts=attempts+1, updated_at=now(),
@@ -450,6 +456,7 @@ class Worker:
                                       pipeline=self.pipeline)
                 if not builds:
                     raise RuntimeError("selected tag changed during discovery")
+                self.activity = True
                 self.db.query("""
                     UPDATE docs_requests SET state='linked',reason_kind='',reason='',build_id=:'id'::bigint,
                       updated_at=now(),next_attempt_at=NULL WHERE module=:'module' AND tag=:'tag'
@@ -476,6 +483,7 @@ class Worker:
         if not candidates:
             return None
         candidate = candidates[0]
+        self.activity = True
         for bucket in ("total", "request", "owner:" + candidate["owner"]):
             self.db.query("""
                 INSERT INTO docs_budget(day,bucket,seconds)
@@ -715,6 +723,7 @@ class Worker:
         if not self.db.lease(holder):
             return None
         self.holder = holder
+        self.activity = False
         start = time.monotonic()
         stop = threading.Event()
         lease_lost = threading.Event()
@@ -806,6 +815,8 @@ class Worker:
                 raise LeaseLost("worker lease lost")
             self.require_lease()
             publication = self.publication()
+            if not self.activity and not publication.get("published"):
+                return None
             return {"completed": completed, "publication": publication}
         finally:
             stop.set()

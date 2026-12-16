@@ -147,6 +147,30 @@ class ResultValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(response(extra="other"))
 
+    def test_unexpected_regular_member(self):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w:gz") as archive:
+            for name in ("record.json", "build.log", "extra"):
+                item = tarfile.TarInfo(name)
+                item.size = 2
+                archive.addfile(item, io.BytesIO(b"{}"))
+        with self.assertRaises(ValueError):
+            self.check(output.getvalue())
+
+    def test_oversized_record(self):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w:gz") as archive:
+            data = b" " * (1024 * 1024 + 1)
+            item = tarfile.TarInfo("record.json")
+            item.size = len(data)
+            archive.addfile(item, io.BytesIO(data))
+        with self.assertRaises(ValueError):
+            self.check(output.getvalue())
+
+    def test_wrong_record_compiler(self):
+        with self.assertRaises(ValueError):
+            validate_result(response(), MODULE, TAG, COMMIT, "9.9.9", PIPELINE)
+
     def test_wrong_tag_or_commit(self):
         for tag, commit in (("v1.2.0", COMMIT), (TAG, "c" * 40)):
             with self.subTest(tag=tag, commit=commit), self.assertRaises(ValueError):
@@ -208,6 +232,39 @@ class PostgresIntegration(unittest.TestCase):
         self.db.release("one")
         self.assertTrue(self.db.lease("two"))
 
+    def test_concurrent_ticks_reject_second(self):
+        entered, finish = threading.Event(), threading.Event()
+
+        class BlockingBuilder:
+            compiler = FakeBuilder.compiler
+            pipeline = PIPELINE
+
+            def admit(self):
+                entered.set()
+                if not finish.wait(10):
+                    raise RuntimeError("fixture timeout")
+
+        first = Worker(self.db, self.store, BlockingBuilder())
+        second = Worker(self.db, self.store, BlockingBuilder())
+        errors = []
+
+        def run():
+            try:
+                first.tick()
+            except Exception as error:
+                errors.append(error)
+
+        with patch.object(first, "publication", return_value={"published": False}):
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertIsNone(second.tick())
+            finally:
+                finish.set()
+                thread.join()
+        self.assertEqual(errors, [])
+
     def test_budget_reservation_settlement_and_capacity(self):
         self.module()
         self.db.query("""
@@ -262,6 +319,44 @@ class PostgresIntegration(unittest.TestCase):
         self.assertIsNone(self.worker.claim("one"))
         result = self.db.rows("SELECT next_attempt_at>now()+interval '1 minute' AS deferred FROM docs_builds")
         self.assertTrue(result[0]["deferred"])
+
+    def test_disabled_requests_remain_queued(self):
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+        self.worker.requests = False
+        with patch("docs_worker.remote_versions") as remote:
+            self.worker.resolve_requests()
+        remote.assert_not_called()
+        self.assertEqual(self.db.rows("SELECT state FROM docs_requests")[0]["state"], "queued")
+
+    def test_hidden_request_never_discovers(self):
+        self.module()
+        self.db.query("UPDATE docs_modules SET hidden=true")
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+        with patch("docs_worker.remote_versions") as remote:
+            self.worker.resolve_requests()
+        remote.assert_not_called()
+        self.assertEqual(self.db.rows("SELECT reason_kind FROM docs_requests")[0]["reason_kind"], "hidden")
+
+    def test_upstream_error_and_not_found(self):
+        for error, expected in ((FileNotFoundError(), "not_found"), (RuntimeError(), "upstream_error")):
+            self.db.query("DELETE FROM docs_requests")
+            self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
+            with patch("docs_worker.remote_versions", side_effect=error):
+                self.worker.resolve_requests()
+            row = self.db.rows("SELECT state,reason_kind,attempts,next_attempt_at IS NOT NULL AS deferred FROM docs_requests")[0]
+            self.assertEqual(row["reason_kind"], expected)
+            if expected == "upstream_error":
+                self.assertEqual((row["state"], row["attempts"], row["deferred"]), ("queued", 1, True))
+            else:
+                self.assertEqual(row["state"], "invalid")
+
+    def test_outside_newest_eight(self):
+        versions = [{"tag": f"v1.0.{i}", "object": COMMIT} for i in range(9, 0, -1)]
+        self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','v1.0.1')", module=MODULE)
+        with patch("docs_worker.remote_versions", return_value=versions), \
+             patch("docs_worker.fetch_manifest", return_value="module github.com/example/pkg"):
+            self.worker.resolve_requests()
+        self.assertEqual(self.db.rows("SELECT reason_kind FROM docs_requests")[0]["reason_kind"], "outside_window")
 
     def test_linked_request(self):
         self.db.query("INSERT INTO docs_requests(module,tag) VALUES (:'module','')", module=MODULE)
