@@ -1,6 +1,8 @@
 module src/chrome
 
-import std/file::{File}
+{% if !flag?(:wasm32) %}
+  import std/file::{File}
+{% end %}
 
 pub struct Chrome
   getter head : String
@@ -8,12 +10,15 @@ pub struct Chrome
   def initialize(@head : String, @masthead : String, @footer : String)
   end
 
-  def self.load(dir : String, prefix : String) : Chrome
-    head = File.read("#{dir}/head.html").gsub("{{chrome}}", prefix)
-    masthead = File.read("#{dir}/masthead.html").gsub("{{chrome}}", prefix)
-    footer = File.read("#{dir}/footer.html").gsub("{{chrome}}", prefix)
-    Chrome.new(head, masthead, footer)
-  end
+  {% if !flag?(:wasm32) %}
+    def self.load(dir : String, prefix : String) : Chrome
+      placeholder = "{" + "{chrome}" + "}"
+      head = File.read("#{dir}/head.html").gsub(placeholder, prefix)
+      masthead = File.read("#{dir}/masthead.html").gsub(placeholder, prefix)
+      footer = File.read("#{dir}/footer.html").gsub(placeholder, prefix)
+      Chrome.new(head, masthead, footer)
+    end
+  {% end %}
 
   def self.empty : Chrome
     Chrome.new("", "", "")
