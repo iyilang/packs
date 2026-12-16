@@ -204,6 +204,16 @@ def run_helper(command, env, output_limit):
                     raise
 
 
+def probe_finish_script(action, case):
+    diagnostic = ''
+    if action == 'doc' and case == 'inspect':
+        # `iyi doc` truncates the compiler's nested error to its first line.
+        diagnostic = ('if [ "$status" -ne 0 ]; then '
+                      'echo "IYI_DOCS_PROBE_CHECK_DIAGNOSTIC" >&2; '
+                      'iyi check -f json probe.iyi >&2 || :; fi; ')
+    return diagnostic + 'cat "$HOME/probe-output"; exit "$status"'
+
+
 def write_probe_source(target, action):
     macro = '{{ run("./docs-builder-helper") }}\n'
     if action == 'doc':
@@ -276,7 +286,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     if action == 'doc' and _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
                         script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
                     if _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
-                        script = script.replace('exit "$status"', 'cat "$HOME/probe-output"; exit "$status"')
+                        script = script.replace('exit "$status"', probe_finish_script(action, _probe))
                 script = script.replace('/work', str(work))
                 env = {key: value.replace('/work', str(work)) for key, value in env.items()}
                 (work / 'tmp').mkdir(mode=0o700)

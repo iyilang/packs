@@ -1,5 +1,6 @@
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import types
@@ -12,6 +13,26 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_failed_doc_probe_rechecks_compiler_and_preserves_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'probe-output').write_text('verdict\n')
+            compiler = root / 'iyi'
+            compiler.write_text('#!/bin/sh\nprintf "nested compiler diagnostic\\n" >&2\nexit 1\n')
+            compiler.chmod(0o755)
+            script = docs_confine.probe_finish_script('doc', 'inspect')
+            env = {'HOME': str(root), 'PATH': str(root) + ':/bin:/usr/bin'}
+            failed = subprocess.run(['/bin/sh', '-c', 'status=7; ' + script],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 7)
+            self.assertIn('IYI_DOCS_PROBE_CHECK_DIAGNOSTIC', failed.stderr)
+            self.assertIn('nested compiler diagnostic', failed.stderr)
+            passed = subprocess.run(['/bin/sh', '-c', 'status=0; ' + script],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(passed.returncode, 0)
+            self.assertEqual(passed.stdout, 'verdict\n')
+            self.assertEqual(passed.stderr, '')
+
     def test_inaccessible_descriptors_still_use_allocated_tmpfs_bytes(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
             scratch = Path(root)
