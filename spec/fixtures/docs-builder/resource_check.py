@@ -51,7 +51,8 @@ with tempfile.TemporaryDirectory(prefix='resource-check-', dir=docs_confine.SCRA
     (workspace / 'source/iyi.mod').write_text('module github.com/example/probe\n')
     (workspace / 'consumer/iyi.mod').write_text('module example.test/docs-consumer\n')
     (workspace / 'consumer/docs-check.iyi').touch()
-    for case, expected in [('memory-aggregate', b'sandbox aggregate memory exceeded its limit'),
+    for case, expected in [('process-pressure', b'sandbox process budget exceeded'),
+                           ('memory-aggregate', b'sandbox aggregate memory exceeded its limit'),
                            ('scratch-unlinked', b'sandbox scratch exceeded its limit')]:
         status, _, stderr = docs_confine.run('0' * 64, workspace, 'doc', _probe=case)
         if status != 124 or expected not in stderr or b'IYI_DOCS_BUDGET_PROBE_STARTED\n' not in stderr:

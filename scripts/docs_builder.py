@@ -34,8 +34,10 @@ if not re.fullmatch(r'[0-9a-f]{64}', PIPELINE) or not re.fullmatch(r'[0-9a-f]{64
 REVISION = os.environ.get('K_REVISION', '')
 UNSAFE = os.environ.get('DOCS_BUILDER_UNSAFE') == '1'
 BOOT_ERROR = None
+BOOT_LOG_ERROR = None
 CLEANUP_ERROR = None
 MAX_REASON = 1024
+MAX_BOOT_LOG = 65536
 REASON_CHARS = frozenset(string.ascii_letters + string.digits + " .,:;_/-=+()[]'@")
 
 
@@ -47,11 +49,11 @@ def _deadline(_signum, _frame):
     raise Deadline()
 
 
-def safe_reason(text):
+def safe_reason(text, limit=MAX_REASON):
     """Return a bounded, single-line ASCII diagnostic suitable for an HTTP response."""
     text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', str(text))
     text = re.sub(r'(?i)\b(token|password|secret|authorization)(\s*[:=]\s*)\S+', r'\1\2[redacted]', text)
-    return ''.join(char if char in REASON_CHARS else ' ' for char in text)[:MAX_REASON]
+    return ''.join(char if char in REASON_CHARS else ' ' for char in text)[:limit]
 
 
 def probe_failure(action, case, status, stderr):
@@ -62,7 +64,7 @@ def probe_failure(action, case, status, stderr):
 
 
 def log_failure(reason):
-    print('docs-builder-boot-failure: ' + safe_reason(reason), file=sys.stderr, flush=True)
+    print('docs-builder-boot-failure: ' + safe_reason(reason, MAX_BOOT_LOG), file=sys.stderr, flush=True)
 
 
 def log_probe(action, case, started, enabled):
@@ -85,26 +87,54 @@ def first_probe_mismatch(expected, actual):
 
 
 def probe(*, log_timings=False):
-    expected_lines = None
-    position = 0
-    if log_timings:
-        expected_lines = (FIXTURES / ('expect-unconfined.txt' if UNSAFE else 'expect-confined.txt')).read_bytes().splitlines()
+    expected_lines = (FIXTURES / ('expect-unconfined.txt' if UNSAFE else 'expect-confined.txt')).read_bytes().splitlines()
+    inet = [i for i, line in enumerate(expected_lines) if line.startswith(b'PROBE inet:')]
+    plant = next((i for i, line in enumerate(expected_lines) if line.startswith(b'PROBE plant:')), -1)
+    if len(inet) != 2 or inet[0] != 1 or not inet[1] < plant or plant < 0:
+        raise RuntimeError('invalid expected probe manifest')
+    segments = {
+        ('doc', 'cache-exec'): expected_lines[:1],
+        ('doc', 'inspect'): expected_lines[inet[0]:inet[1]],
+        ('check', 'inspect'): expected_lines[inet[1]:plant],
+        ('doc', 'plant'): expected_lines[plant:plant + 1],
+        ('check', 'check'): expected_lines[plant + 1:plant + 2],
+        ('doc', 'spin'): expected_lines[plant + 2:plant + 3],
+        ('doc', 'scratch'): expected_lines[plant + 3:plant + 4],
+    }
+    if expected_lines[plant + 4:] != [b'DOCS_PROBE_OK']:
+        raise RuntimeError('invalid expected probe manifest tail')
 
-    def verified(action, case, output, started):
-        nonlocal position
-        if expected_lines is not None:
-            actual = output.splitlines()
-            if case == 'inspect':
-                next_prefix = b'PROBE inet:' if action == 'doc' else b'PROBE plant:'
-                end = next((i for i in range(position + 1, len(expected_lines))
-                            if expected_lines[i].startswith(next_prefix)), len(expected_lines))
-            else:
-                end = position + 1
-            expected = expected_lines[position:end]
-            if not actual or actual != expected:
-                raise RuntimeError(first_probe_mismatch(b'\n'.join(expected), b'\n'.join(actual)))
-            position = end
-        log_probe(action, case, started, log_timings)
+    mismatches = []
+    pieces = []
+
+    def mismatch(action, case, wanted, actual):
+        item = safe_reason(f'{action}/{case} expected={wanted[:120]} actual={actual[:120]}', 256)
+        mismatches.append(item)
+        if log_timings:
+            print('boot-probe-mismatch ' + item, file=sys.stderr, flush=True)
+
+    def check_case(action, case, status, output, stderr, started, passed):
+        expected = segments[(action, case)]
+        actual = output.split(b'\n', 128) if passed else []
+        if actual and actual[-1] == b'':
+            actual.pop()
+        elif len(actual) > 128:
+            actual[-1] = b'<additional lines omitted>'
+        if not passed:
+            mismatch(action, case, 'successful probe',
+                     probe_failure(action, case, status, stderr))
+        else:
+            for i in range(max(len(expected), len(actual))):
+                want = expected[i] if i < len(expected) else b'<end>'
+                got = actual[i] if i < len(actual) else b'<end>'
+                if want != got:
+                    mismatch(action, case, want.decode('utf-8', 'replace'),
+                             got.decode('utf-8', 'replace'))
+        if log_timings:
+            verdict = 'ok' if passed and actual == expected else 'mismatch'
+            print(f'boot-probe {action}/{case} {verdict} lines={len(actual)} '
+                  f'seconds={time.monotonic() - started:.3f}', file=sys.stderr, flush=True)
+        pieces.append(output)
 
     with tempfile.TemporaryDirectory(prefix='probe-', dir=docs_confine.SCRATCH) as tmp:
         work = Path(tmp)
@@ -114,32 +144,62 @@ def probe(*, log_timings=False):
         (work / 'source/iyi.mod').write_text('module github.com/example/probe\n')
         (work / 'consumer/iyi.mod').write_text('module example.test/docs-consumer\n')
         (work / 'consumer/docs-check.iyi').touch()
+
         started = time.monotonic()
-        status, stdout, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='cache-exec')
-        if status != 0 or stdout != b'PROBE cache-exec: OPEN\n':
-            raise RuntimeError(probe_failure('doc', 'cache-exec', status, stderr))
-        verified('doc', 'cache-exec', stdout, started)
-        pieces = [stdout]
+        status, output, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='cache-exec')
+        check_case('doc', 'cache-exec', status, output, stderr, started, status == 0)
+        if docs_confine.cleanup_failed:
+            raise RuntimeError('probe cleanup failed; remaining cases not run')
+        if mismatches:
+            raise RuntimeError(safe_reason('cache exec failed; remaining cases unavailable: ' + mismatches[0]))
+
+        started = time.monotonic()
+        status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='process-pressure')
+        pressure_ok = (status == 124 and b'IYI_DOCS_BUDGET_PROBE_STARTED\n' in stderr and
+                       b'sandbox process budget exceeded' in stderr)
+        if not pressure_ok:
+            mismatch('doc', 'process-pressure', 'parent process budget refusal',
+                     probe_failure('doc', 'process-pressure', status, stderr))
+        if log_timings:
+            verdict = 'ok' if pressure_ok else 'mismatch'
+            print(f'boot-probe doc/process-pressure {verdict} lines=0 '
+                  f'seconds={time.monotonic() - started:.3f}', file=sys.stderr, flush=True)
+        if docs_confine.cleanup_failed:
+            raise RuntimeError('probe cleanup failed; remaining cases not run')
+
         for action, case in [('doc', 'inspect'), ('check', 'inspect'), ('doc', 'plant'), ('check', 'check')]:
             started = time.monotonic()
-            status, stdout, stderr = docs_confine.run(PIPELINE, work, action, _probe=case)
-            if status != 0:
-                raise RuntimeError(probe_failure(action, case, status, stderr))
-            verified(action, case, stdout, started)
-            pieces.append(stdout)
+            status, output, stderr = docs_confine.run(PIPELINE, work, action, _probe=case)
+            if case == 'inspect':
+                marker = b'PROBE process-enforcement: PARENT'
+                replacement = b'PROBE process-enforcement: REFUSED' if pressure_ok else b'PROBE process-enforcement: LEAK'
+                output = output.replace(marker, replacement)
+            check_case(action, case, status, output, stderr, started, status == 0)
+            if docs_confine.cleanup_failed:
+                raise RuntimeError('probe cleanup failed; remaining cases not run')
+
         started = time.monotonic()
         status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='spin')
-        if (status in (0, 124, 125) or b'IYI_DOCS_COMPILER_STARTED\n' not in stderr or
-                b'IYI_DOCS_CPU_LIMIT_KILLED\n' not in stderr):
-            raise RuntimeError(probe_failure('doc', 'spin', status, stderr))
-        verified('doc', 'spin', b'PROBE cpu-enforcement: REFUSED\n', started)
-        pieces.append(b'PROBE cpu-enforcement: REFUSED\n')
+        kernel_cpu = status not in (0, 124, 125) and b'IYI_DOCS_CPU_LIMIT_KILLED\n' in stderr
+        watcher_cpu = (status == 124 and b'IYI_DOCS_CPU_TEST_STARTED\n' in stderr and
+                       b'sandbox CPU budget exceeded' in stderr)
+        cpu_ok = b'IYI_DOCS_COMPILER_STARTED\n' in stderr and (kernel_cpu or watcher_cpu)
+        check_case('doc', 'spin', status, b'PROBE cpu-enforcement: REFUSED\n' if cpu_ok else b'',
+                   stderr, started, cpu_ok)
+        if docs_confine.cleanup_failed:
+            raise RuntimeError('probe cleanup failed; remaining cases not run')
+
         started = time.monotonic()
         status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='scratch')
-        if status != 124 or b'sandbox scratch exceeded its limit' not in stderr:
-            raise RuntimeError(probe_failure('doc', 'scratch', status, stderr))
-        verified('doc', 'scratch', b'PROBE scratch-enforcement: REFUSED\n', started)
-        pieces.append(b'PROBE scratch-enforcement: REFUSED\n')
+        scratch_ok = status == 124 and b'sandbox scratch exceeded its limit' in stderr
+        check_case('doc', 'scratch', status, b'PROBE scratch-enforcement: REFUSED\n' if scratch_ok else b'',
+                   stderr, started, scratch_ok)
+        if docs_confine.cleanup_failed:
+            raise RuntimeError('probe cleanup failed')
+
+        if mismatches:
+            summary = '; '.join(mismatches)
+            raise RuntimeError(safe_reason(f'boot confinement mismatches={len(mismatches)} {summary}', MAX_BOOT_LOG))
         return b''.join(pieces) + b'DOCS_PROBE_OK\n'
 
 
@@ -265,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
                 log_failure(CLEANUP_ERROR)
         if BOOT_ERROR or docs_confine.cleanup_failed:
             reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
-            log_failure(reason)
+            log_failure(BOOT_LOG_ERROR if BOOT_ERROR and BOOT_LOG_ERROR else reason)
             if not BOOT_ERROR:
                 self.server.exit_after_response = True
             return self.json_reply(503, {'ok': False, 'reason': reason})
@@ -277,7 +337,7 @@ class Handler(BaseHTTPRequestHandler):
         global CLEANUP_ERROR
         if BOOT_ERROR or docs_confine.cleanup_failed:
             reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
-            log_failure(reason)
+            log_failure(BOOT_LOG_ERROR if BOOT_ERROR and BOOT_LOG_ERROR else reason)
             if not BOOT_ERROR:
                 self.server.exit_after_response = True
             return self.json_reply(503, {'ok': False, 'reason': reason})
@@ -323,13 +383,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global BOOT_ERROR
+    global BOOT_ERROR, BOOT_LOG_ERROR
     started = time.monotonic()
     try:
         startup()
     except Exception as error:
-        BOOT_ERROR = safe_reason(error)
-        log_failure(BOOT_ERROR)
+        BOOT_LOG_ERROR = safe_reason(error, MAX_BOOT_LOG)
+        BOOT_ERROR = safe_reason(BOOT_LOG_ERROR)
+        log_failure(BOOT_LOG_ERROR)
     else:
         print(f'docs-builder-boot-ok revision={safe_reason(REVISION)} '
               f'pipeline={PIPELINE} seconds={time.monotonic() - started:.3f}',
@@ -339,7 +400,7 @@ def main():
     while not server.exit_after_response:
         server.handle_request()
     server.server_close()
-    log_failure(BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed')
+    log_failure(BOOT_LOG_ERROR or BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed')
     return 1
 
 

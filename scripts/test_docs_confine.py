@@ -14,6 +14,45 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_task_budget_counts_threads_and_refuses_bad_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            for pid, threads in ((10, 4), (11, 61)):
+                (proc / str(pid)).mkdir()
+                (proc / str(pid) / 'status').write_bytes(f'Threads:\t{threads}\n'.encode())
+            with mock.patch.object(docs_confine, 'PROC', proc):
+                self.assertEqual(docs_confine._phase_tasks([10, 11]), 65)
+                self.assertGreater(docs_confine._phase_tasks([10, 11]), docs_confine.MAX_PHASE_TASKS)
+                (proc / '11/status').write_bytes(b'Threads:\t0\n')
+                with self.assertRaisesRegex(RuntimeError, 'ambiguous process thread count'):
+                    docs_confine._phase_tasks([10, 11])
+
+    def test_cpu_samples_charge_deltas_and_distinguish_reused_pids(self):
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            (proc / '10').mkdir()
+            status = proc / '10/stat'
+            def sample(user, system, start):
+                fields = [b'0'] * 20
+                fields[0] = b'S'
+                fields[11] = str(user).encode()
+                fields[12] = str(system).encode()
+                fields[19] = str(start).encode()
+                status.write_bytes(b'10 (name with ) parentheses) ' + b' '.join(fields))
+            with mock.patch.object(docs_confine, 'PROC', proc):
+                previous = {}
+                sample(10, 3, 50)
+                total = docs_confine._phase_cpu([10], previous, 0)
+                self.assertEqual(total, 13)
+                sample(15, 5, 50)
+                total = docs_confine._phase_cpu([10], previous, total)
+                self.assertEqual(total, 20)
+                sample(2, 1, 60)
+                self.assertEqual(docs_confine._phase_cpu([10], previous, total), 23)
+                status.write_bytes(b'corrupt')
+                with self.assertRaisesRegex(RuntimeError, 'ambiguous process CPU'):
+                    docs_confine._phase_cpu([10], previous, 0)
+
     def test_subreaper_setup_fails_closed(self):
         libc = mock.Mock()
         libc.prctl.return_value = 0

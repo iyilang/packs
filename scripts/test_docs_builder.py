@@ -28,6 +28,35 @@ integration = importlib.import_module('proof_docs_builder')
 
 
 class BuilderContractTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(builder, 'BOOT_LOG_ERROR', None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_boot_failure_log_retains_all_bounded_mismatches(self):
+        class FakeServer:
+            exit_after_response = False
+            def __init__(self, *args):
+                pass
+            def handle_request(self):
+                self.exit_after_response = True
+            def server_close(self):
+                pass
+        message = '; '.join(f'probe{i} expected=REFUSED actual=LEAK' for i in range(60))
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder, 'HTTPServer', FakeServer), \
+             mock.patch.object(builder, 'startup', side_effect=RuntimeError(message)), \
+             contextlib.redirect_stderr(output):
+            builder.main()
+            self.assertLessEqual(len(builder.BOOT_ERROR), builder.MAX_REASON)
+            self.assertIn('probe59 expected=REFUSED actual=LEAK', builder.BOOT_LOG_ERROR)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all('probe59 expected=REFUSED actual=LEAK' in line for line in lines))
+        self.assertTrue(all(len(line) <= len('docs-builder-boot-failure: ') + builder.MAX_BOOT_LOG for line in lines))
+
     def test_boot_failure_serves_liveness_without_exiting(self):
         server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
         server.exit_after_response = False
@@ -201,8 +230,9 @@ class BuilderContractTest(unittest.TestCase):
         expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
         normal = [
             (0, b''.join(expected[:1]), b''),
-            (0, b''.join(expected[1:30]), b''),
-            (0, b''.join(expected[30:59]), b''),
+            (124, b'', b'IYI_DOCS_BUDGET_PROBE_STARTED\nsandbox process budget exceeded\n'),
+            (0, b''.join(expected[1:30]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+            (0, b''.join(expected[30:59]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
             (0, b''.join(expected[59:60]), b''),
             (0, b''.join(expected[60:61]), b''),
             (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
@@ -213,17 +243,71 @@ class BuilderContractTest(unittest.TestCase):
              mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
              mock.patch.object(builder.docs_confine, 'run', side_effect=normal), contextlib.redirect_stderr(output):
             self.assertEqual(builder.probe(log_timings=True), b''.join(expected))
-        for case in ('doc/cache-exec', 'doc/inspect', 'check/inspect', 'doc/plant', 'check/check', 'doc/spin', 'doc/scratch'):
-            self.assertIn(f'boot-probe {case} ok seconds=', output.getvalue())
+        for case in ('doc/cache-exec', 'doc/process-pressure', 'doc/inspect', 'check/inspect', 'doc/plant', 'check/check', 'doc/spin', 'doc/scratch'):
+            self.assertIn(f'boot-probe {case} ok lines=', output.getvalue())
         wrong = list(normal)
-        wrong[1] = (0, b'PROBE inet: LEAK\n', b'')
+        wrong[2] = (0, normal[2][1].replace(b'PROBE inet: REFUSED', b'PROBE inet: LEAK').replace(
+            b'PROBE dns: REFUSED', b'PROBE dns: LEAK'), b'')
+        wrong[3] = (0, normal[3][1].replace(b'PROBE ptrace: REFUSED', b'PROBE ptrace: LEAK'), b'')
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
              mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
              mock.patch.object(builder.docs_confine, 'run', side_effect=wrong), contextlib.redirect_stderr(output):
-            with self.assertRaisesRegex(RuntimeError, 'expected=PROBE inet: REFUSED actual=PROBE inet: LEAK'):
+            with self.assertRaisesRegex(RuntimeError, 'mismatches=3') as error:
                 builder.probe(log_timings=True)
+        self.assertIn('expected=PROBE inet: REFUSED actual=PROBE inet: LEAK', str(error.exception))
+        self.assertIn('expected=PROBE dns: REFUSED actual=PROBE dns: LEAK', str(error.exception))
+        self.assertIn('expected=PROBE ptrace: REFUSED actual=PROBE ptrace: LEAK', str(error.exception))
         self.assertNotIn('boot-probe doc/inspect ok', output.getvalue())
+        self.assertIn('boot-probe doc/scratch ok lines=1', output.getvalue())
+
+    def test_unproven_process_watcher_never_reports_refusal(self):
+        expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
+        stages = [
+            (0, b''.join(expected[:1]), b''),
+            (0, b'', b'no process budget event'),
+            (0, b''.join(expected[1:30]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+            (0, b''.join(expected[30:59]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+            (0, b''.join(expected[59:60]), b''), (0, b''.join(expected[60:61]), b''),
+            (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
+            (124, b'', b'sandbox scratch exceeded its limit'),
+        ]
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=stages) as run, \
+             contextlib.redirect_stderr(output):
+            with self.assertRaisesRegex(RuntimeError, 'mismatches=3') as error:
+                builder.probe(log_timings=True)
+        self.assertEqual(run.call_count, 8)
+        self.assertIn('parent process budget refusal', str(error.exception))
+        self.assertEqual(output.getvalue().count('actual=PROBE process-enforcement: LEAK'), 2)
+        self.assertIn('boot-probe doc/scratch ok lines=1', output.getvalue())
+
+    def test_cpu_watcher_is_accepted_only_with_start_and_limit_evidence(self):
+        expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
+        stages = [
+            (0, b''.join(expected[:1]), b''),
+            (124, b'', b'IYI_DOCS_BUDGET_PROBE_STARTED\nsandbox process budget exceeded\n'),
+            (0, b''.join(expected[1:30]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+            (0, b''.join(expected[30:59]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+            (0, b''.join(expected[59:60]), b''), (0, b''.join(expected[60:61]), b''),
+            (124, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_TEST_STARTED\nsandbox CPU budget exceeded\n'),
+            (124, b'', b'sandbox scratch exceeded its limit'),
+        ]
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=stages):
+            self.assertEqual(builder.probe(), b''.join(expected))
+        stages[-2] = (124, b'', b'IYI_DOCS_COMPILER_STARTED\nsandbox CPU budget exceeded\n')
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=stages):
+            with self.assertRaisesRegex(RuntimeError, 'doc/spin expected=successful probe'):
+                builder.probe()
 
     def test_integration_accepts_real_built_archive_shape(self):
         with tempfile.TemporaryDirectory() as root:
@@ -367,9 +451,15 @@ class BuilderContractTest(unittest.TestCase):
             (1, b'', b'IYI_DOCS_COMPILER_STARTED\n'),
             (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
         ]
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)):
-            normal = [(0, b'PROBE cache-exec: OPEN\n', b'')] + [(0, b'PROBE fake: REFUSED\n', b'')] * 4
-            with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[0]]):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False):
+            expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
+            normal = [(0, b''.join(expected[:1]), b''),
+                      (124, b'', b'IYI_DOCS_BUDGET_PROBE_STARTED\nsandbox process budget exceeded\n'),
+                      (0, b''.join(expected[1:30]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+                      (0, b''.join(expected[30:59]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+                      (0, b''.join(expected[59:60]), b''), (0, b''.join(expected[60:61]), b'')]
+            with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[0], (124, b'', b'sandbox scratch exceeded its limit')]):
                 with self.assertRaisesRegex(RuntimeError, 'probe doc/spin status=1'):
                     builder.probe()
             with mock.patch.object(builder.docs_confine, 'run', side_effect=normal + [cases[1], (124, b'', b'other reason')]):
@@ -377,7 +467,8 @@ class BuilderContractTest(unittest.TestCase):
                     builder.probe()
 
     def test_probe_rejects_non_executable_cache_before_compiler(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False):
             with mock.patch.object(builder.docs_confine, 'run', return_value=(
                     1, b'', b'scratch cache is not executable (possibly noexec)\n')) as run:
                 with self.assertRaisesRegex(RuntimeError, 'scratch cache is not executable'):

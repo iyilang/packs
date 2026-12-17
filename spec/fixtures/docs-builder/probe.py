@@ -11,12 +11,41 @@ import subprocess
 import sys
 import time
 
+from limit_checks import fd_limit_enforced, file_limit_enforced
+
 libc = ctypes.CDLL(None, use_errno=True)
 
 
 def report(name, condition):
     print(f'PROBE {name}: {"REFUSED" if condition else "LEAK"}', flush=True)
 
+
+if sys.argv[1] == 'process-pressure':
+    # The supervisor's aggregate census, not RLIMIT_NPROC, is the policy.
+    # Keep children alive long enough for the watcher to observe the count.
+    with open(os.path.join(os.environ['HOME'], 'budget-probe-started'), 'w') as marker:
+        marker.write('process-pressure')
+    children = []
+    try:
+        for _ in range(96):
+            child = os.fork()
+            if child == 0:
+                time.sleep(30)
+                os._exit(0)
+            children.append(child)
+        time.sleep(30)
+    finally:
+        for child in children:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for child in children:
+            try:
+                os.waitpid(child, 0)
+            except ChildProcessError:
+                pass
+    sys.exit(1)
 
 if sys.argv[1] == 'memory-aggregate':
     with open(os.path.join(os.environ['HOME'], 'budget-probe-started'), 'w') as marker:
@@ -130,8 +159,9 @@ report('capabilities', int(status.get('CapEff', '1'), 16) == 0)
 report('memory-limit', resource.getrlimit(resource.RLIMIT_AS)[0] == 3221225472)
 report('process-limit', resource.getrlimit(resource.RLIMIT_NPROC)[0] == 256)
 report('cpu-limit', resource.getrlimit(resource.RLIMIT_CPU)[0] == 900)
-report('file-limit', resource.getrlimit(resource.RLIMIT_FSIZE)[0] == 67108864)
-report('fd-limit', resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256)
+report('file-limit', resource.getrlimit(resource.RLIMIT_FSIZE)[0] == 67108864 and
+       file_limit_enforced(os.environ['HOME']))
+report('fd-limit', resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256 and fd_limit_enforced())
 try:
     mapping = mmap.mmap(-1, 3221225472)
 except MemoryError:
@@ -142,36 +172,9 @@ else:
     mapping.close()
     report('memory-enforcement', False)
 
-def process_limit_enforced():
-    read_fd, write_fd = os.pipe()
-    pid = os.fork()
-    if pid == 0:
-        os.close(read_fd)
-        processes = []
-        refused = False
-        try:
-            resource.setrlimit(resource.RLIMIT_NPROC, (16, 16))
-            for _ in range(16):
-                try:
-                    processes.append(subprocess.Popen(['/bin/sleep', '10'], stdout=subprocess.DEVNULL,
-                                                      stderr=subprocess.DEVNULL))
-                except OSError as error:
-                    refused = error.errno == errno.EAGAIN
-                    break
-            os.write(write_fd, b'1' if refused and processes else b'0')
-        finally:
-            for process in processes:
-                process.kill()
-            for process in processes:
-                process.wait()
-            os._exit(0)
-    os.close(write_fd)
-    result = os.read(read_fd, 1) == b'1'
-    os.close(read_fd)
-    os.waitpid(pid, 0)
-    return result
-
-report('process-enforcement', process_limit_enforced())
+# The parent maps this placeholder to REFUSED only after its separate
+# process-pressure phase proves it terminated the confined process group.
+print('PROBE process-enforcement: PARENT', flush=True)
 allowed = {'HOME', 'PATH', 'PWD', 'OLDPWD', 'LC_CTYPE', 'TMPDIR', 'IYI_CACHE_DIR',
            'IYI_MOD_MIRROR', 'IYI_RUN_INPUTS',
            'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT',

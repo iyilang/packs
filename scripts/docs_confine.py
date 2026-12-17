@@ -23,6 +23,8 @@ MAX_ENTRIES = 100000
 # RSS counts shared pages once per process, deliberately conservative. This
 # leaves room below the 4 GiB instance for scratch, the supervisor and bursts.
 MAX_PHASE_RSS = 1024 * 1024 * 1024
+MAX_PHASE_TASKS = 64
+MAX_PHASE_CPU_SECONDS = 300
 WATCH_INTERVAL = 0.05
 SCRATCH = Path('/scratch')
 PROC = Path('/proc')
@@ -121,6 +123,45 @@ def reap():
         if time.monotonic() >= deadline:
             raise RuntimeError('confined processes survived cleanup: ' + _survivor_details(pids))
         time.sleep(.02)
+
+
+def _phase_tasks(pids):
+    total = 0
+    for pid in pids:
+        try:
+            raw = (PROC / str(pid) / 'status').read_bytes()
+        except FileNotFoundError:
+            continue
+        matches = re.findall(rb'(?m)^Threads:[ \t]*([0-9]+)[ \t]*$', raw)
+        if len(matches) != 1 or int(matches[0]) < 1:
+            raise RuntimeError('ambiguous process thread count')
+        total += int(matches[0])
+    return total
+
+
+def _phase_cpu(pids, previous, ticks):
+    # PID start time prevents a recycled PID from inheriting its predecessor's
+    # sample. Only positive deltas are charged; short-lived unsampled tasks
+    # remain bounded by the independent wall deadline.
+    elapsed = 0
+    for pid in pids:
+        try:
+            raw = (PROC / str(pid) / 'stat').read_bytes()
+        except FileNotFoundError:
+            continue
+        tail = raw.rpartition(b')')[2].split()
+        try:
+            if len(tail) < 20:
+                raise ValueError('short stat')
+            used = int(tail[11]) + int(tail[12])
+            key = (pid, int(tail[19]))
+            if used < 0 or key[1] < 0:
+                raise ValueError('negative stat')
+        except ValueError as error:
+            raise RuntimeError('ambiguous process CPU record') from error
+        elapsed += max(0, used - previous.get(key, 0))
+        previous[key] = used
+    return ticks + elapsed
 
 
 def _phase_rss(pids):
@@ -329,10 +370,10 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     shutil.copytree(workspace, work, dirs_exist_ok=True, symlinks=True)
                     script = script.replace('cp -RP /input/. /work/ && ', '', 1)
                 if _probe is not None:
-                    if action not in ('doc', 'check') or _probe not in ('cache-exec', 'inspect', 'plant', 'check', 'flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
+                    if action not in ('doc', 'check') or _probe not in ('cache-exec', 'inspect', 'plant', 'check', 'flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked', 'process-pressure'):
                         raise ValueError('invalid internal probe')
                     target = work / ('source' if action == 'doc' else 'consumer')
-                    redirect = '' if _probe in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked') else '> \\"$HOME/probe-output\\"'
+                    redirect = '' if _probe in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked', 'process-pressure') else '> \\"$HOME/probe-output\\"'
                     helper = (Path('/opt/docs/fixtures/docs-builder/macro_probe.cr').read_text()
                               .replace('@PROBE_PATH@', '/opt/docs/fixtures/docs-builder/probe.py')
                               .replace('@CASE@', _probe).replace('@REDIRECT@', redirect)
@@ -347,9 +388,9 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                                                 'if [ "$status" -ne 0 ]; then ' +
                                                 cache_mount_diagnostic() + 'fi; exit "$status"')
                     else:
-                        if action == 'doc' and _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
+                        if action == 'doc' and _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked', 'process-pressure'):
                             script = script.replace('iyi doc --json .', 'iyi doc --json . >/dev/null')
-                        if _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked'):
+                        if _probe not in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked', 'process-pressure'):
                             script = script.replace('exit "$status"', probe_finish_script(action, _probe))
                 script = script.replace('/work', str(work))
                 env = {key: value.replace('/work', str(work)) for key, value in env.items()}
@@ -376,6 +417,9 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                start_new_session=True)
                     deadline = time.monotonic() + TIMEOUTS[action]
+                    cpu_samples = {}
+                    cpu_ticks = 0
+                    spin_cpu_baseline = None
                     for stream in ('stdout', 'stderr'):
                         selector.register(getattr(process, stream), selectors.EVENT_READ, stream)
                     while selector.get_map() or process.poll() is None:
@@ -384,6 +428,20 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                             failure = 'sandbox timed out'
                             break
                         pids = _uid_processes()
+                        if _phase_tasks(pids) > MAX_PHASE_TASKS:
+                            failure = 'sandbox process budget exceeded'
+                            break
+                        cpu_ticks = _phase_cpu(pids, cpu_samples, cpu_ticks)
+                        clock_ticks = os.sysconf('SC_CLK_TCK')
+                        if _probe == 'spin' and (work / 'home/cpu-started').is_file():
+                            if spin_cpu_baseline is None:
+                                spin_cpu_baseline = cpu_ticks
+                            elif cpu_ticks - spin_cpu_baseline > 2 * clock_ticks:
+                                failure = 'sandbox CPU budget exceeded'
+                                break
+                        if cpu_ticks > MAX_PHASE_CPU_SECONDS * clock_ticks:
+                            failure = 'sandbox CPU budget exceeded'
+                            break
                         if _phase_rss(pids) > MAX_PHASE_RSS:
                             failure = 'sandbox aggregate memory exceeded its limit'
                             break
@@ -414,7 +472,7 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
                     status = process.returncode
-                    if _probe in ('memory-aggregate', 'scratch-unlinked'):
+                    if _probe in ('memory-aggregate', 'scratch-unlinked', 'process-pressure'):
                         try:
                             if (work / 'home/budget-probe-started').read_text() == _probe:
                                 captured['stderr'].extend(b'IYI_DOCS_BUDGET_PROBE_STARTED\n')
@@ -423,6 +481,8 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     if _probe == 'spin':
                         try:
                             started = (work / 'home/cpu-started').read_text() == 'started'
+                            if started:
+                                captured['stderr'].extend(b'IYI_DOCS_CPU_TEST_STARTED\n')
                             system_status = int((work / 'home/probe-system-status').read_text())
                             if started and (system_status == 9 or system_status >> 8 == 137):
                                 captured['stderr'].extend(b'IYI_DOCS_CPU_LIMIT_KILLED\n')

@@ -65,7 +65,7 @@ class RealCompilerProbeTest(unittest.TestCase):
             stub = root / 'probe-stub.py'
             stub.write_text('import sys\nprint("pub struct StubMarker\\nend")\n')
             cases = ('inspect', 'plant', 'check', 'flood', 'spin', 'scratch',
-                     'memory-aggregate', 'scratch-unlinked')
+                     'memory-aggregate', 'scratch-unlinked', 'process-pressure')
             for action, case in ((action, case) for action in ('doc', 'check') for case in cases):
                 with self.subTest(action=action, case=case):
                     target = root / (action + '-' + case)
@@ -77,7 +77,7 @@ class RealCompilerProbeTest(unittest.TestCase):
                     for path in (output, status):
                         path.unlink(missing_ok=True)
                     helper = (FIXTURES / 'macro_probe.cr').read_text()
-                    redirect = '' if case in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked') else '> \\"$HOME/probe-output\\"'
+                    redirect = '' if case in ('flood', 'spin', 'scratch', 'memory-aggregate', 'scratch-unlinked', 'process-pressure') else '> \\"$HOME/probe-output\\"'
                     helper = (helper.replace('@PROBE_PATH@', str(stub))
                               .replace('@CASE@', case)
                               .replace('@REDIRECT@', redirect)
