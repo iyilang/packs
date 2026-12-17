@@ -1,3 +1,4 @@
+import contextlib
 import http.client
 import importlib
 import io
@@ -27,6 +28,176 @@ integration = importlib.import_module('proof_docs_builder')
 
 
 class BuilderContractTest(unittest.TestCase):
+    def test_boot_logs_sanitized_failure_at_startup_and_exit(self):
+        class FakeServer:
+            exit_after_response = False
+            def __init__(self, *args):
+                pass
+            def handle_request(self):
+                self.exit_after_response = True
+            def server_close(self):
+                pass
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder, 'HTTPServer', FakeServer), \
+             mock.patch.object(builder, 'startup', side_effect=RuntimeError('token=secret\nfailure')), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(builder.main(), 1)
+        log = output.getvalue()
+        self.assertEqual(log.count('docs-builder-boot-failure:'), 2)
+        self.assertNotIn('token=secret', log)
+        self.assertIn('token=[redacted] failure', log)
+
+    def test_optional_missing_dev_shm_and_required_paths(self):
+        expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes()
+        with tempfile.TemporaryDirectory() as root, \
+             mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), \
+             mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.os, 'geteuid', return_value=0), \
+             mock.patch.object(builder.docs_confine, 'set_subreaper'), \
+             mock.patch.object(builder.docs_confine, 'reap'), \
+             mock.patch.object(builder, 'probe', return_value=expected):
+            def chmod(path, mode):
+                if path == '/dev/shm':
+                    raise FileNotFoundError(path)
+            with mock.patch.object(builder.os, 'chmod', side_effect=chmod):
+                builder.startup()
+            with mock.patch.object(builder.os, 'chmod', side_effect=PermissionError('denied')):
+                with self.assertRaises(PermissionError):
+                    builder.startup()
+            with mock.patch.object(builder.os, 'chmod', side_effect=FileNotFoundError('/tmp')):
+                with self.assertRaises(FileNotFoundError):
+                    builder.startup()
+
+    def test_each_failed_health_logs_bounded_sanitized_reason(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        output = io.StringIO()
+        reason = builder.safe_reason('password=secret\n' + 'x' * 2000)
+        with mock.patch.object(builder, 'BOOT_ERROR', reason), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             contextlib.redirect_stderr(output):
+            thread.start()
+            try:
+                for _ in range(2):
+                    client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                    client.request('GET', '/health')
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 503)
+                    self.assertEqual(json.loads(response.read())['reason'], reason)
+                    client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertTrue(line.startswith('docs-builder-boot-failure: '))
+            self.assertIn('password=[redacted]', line)
+            self.assertNotIn('password=secret', line)
+            self.assertLessEqual(len(line), len('docs-builder-boot-failure: ') + builder.MAX_REASON)
+
+    def test_cleanup_failure_after_post_is_logged_and_stops_server(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap', side_effect=RuntimeError('uid survivor')), \
+             mock.patch.object(builder, 'probe', return_value=b'DOCS_PROBE_OK\n'), \
+             contextlib.redirect_stderr(output):
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('POST', '/probe', body=b'')
+                response = client.getresponse()
+                self.assertEqual(response.status, 503)
+                self.assertIn('uid survivor', json.loads(response.read())['reason'])
+                self.assertTrue(server.exit_after_response)
+                client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+        self.assertIn('docs-builder-boot-failure: cleanup failed: uid survivor', output.getvalue())
+
+    def test_cleanup_failure_logs_original_reason_and_returns_503(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap', side_effect=RuntimeError('pid=102 state=D')), \
+             contextlib.redirect_stderr(output):
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('GET', '/health')
+                response = client.getresponse()
+                self.assertEqual(response.status, 503)
+                self.assertIn('pid=102 state=D', json.loads(response.read())['reason'])
+                client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+        self.assertGreaterEqual(output.getvalue().count('docs-builder-boot-failure:'), 2)
+
+    def test_boot_logs_success_revision_pipeline_and_time(self):
+        class FakeServer:
+            exit_after_response = False
+            def __init__(self, *args):
+                pass
+            def handle_request(self):
+                self.exit_after_response = True
+            def server_close(self):
+                pass
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder, 'HTTPServer', FakeServer), \
+             mock.patch.object(builder, 'startup'), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(builder.main(), 1)
+        self.assertIn(f'docs-builder-boot-ok revision={builder.REVISION} pipeline={builder.PIPELINE} seconds=', output.getvalue())
+
+    def test_startup_probes_log_only_verified_cases_and_name_mismatch(self):
+        expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
+        normal = [
+            (0, b''.join(expected[:1]), b''),
+            (0, b''.join(expected[1:30]), b''),
+            (0, b''.join(expected[30:59]), b''),
+            (0, b''.join(expected[59:60]), b''),
+            (0, b''.join(expected[60:61]), b''),
+            (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
+            (124, b'', b'sandbox scratch exceeded its limit'),
+        ]
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=normal), contextlib.redirect_stderr(output):
+            self.assertEqual(builder.probe(log_timings=True), b''.join(expected))
+        for case in ('doc/cache-exec', 'doc/inspect', 'check/inspect', 'doc/plant', 'check/check', 'doc/spin', 'doc/scratch'):
+            self.assertIn(f'boot-probe {case} ok seconds=', output.getvalue())
+        wrong = list(normal)
+        wrong[1] = (0, b'PROBE inet: LEAK\n', b'')
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=wrong), contextlib.redirect_stderr(output):
+            with self.assertRaisesRegex(RuntimeError, 'expected=PROBE inet: REFUSED actual=PROBE inet: LEAK'):
+                builder.probe(log_timings=True)
+        self.assertNotIn('boot-probe doc/inspect ok', output.getvalue())
+
     def test_integration_accepts_real_built_archive_shape(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)

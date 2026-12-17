@@ -34,6 +34,7 @@ if not re.fullmatch(r'[0-9a-f]{64}', PIPELINE) or not re.fullmatch(r'[0-9a-f]{64
 REVISION = os.environ.get('K_REVISION', '')
 UNSAFE = os.environ.get('DOCS_BUILDER_UNSAFE') == '1'
 BOOT_ERROR = None
+CLEANUP_ERROR = None
 MAX_REASON = 1024
 REASON_CHARS = frozenset(string.ascii_letters + string.digits + " .,:;_/-=+()[]'@")
 
@@ -60,7 +61,51 @@ def probe_failure(action, case, status, stderr):
     return prefix + tail[-(MAX_REASON - len(prefix)):]
 
 
-def probe():
+def log_failure(reason):
+    print('docs-builder-boot-failure: ' + safe_reason(reason), file=sys.stderr, flush=True)
+
+
+def log_probe(action, case, started, enabled):
+    if enabled:
+        print(f'boot-probe {action}/{case} ok seconds={time.monotonic() - started:.3f}',
+              file=sys.stderr, flush=True)
+
+
+def first_probe_mismatch(expected, actual):
+    expected_lines, actual_lines = expected.splitlines(), actual.splitlines()
+    count = max(len(expected_lines), len(actual_lines))
+    for index in range(count):
+        want = expected_lines[index] if index < len(expected_lines) else b'<end>'
+        got = actual_lines[index] if index < len(actual_lines) else b'<end>'
+        if want != got:
+            return safe_reason(f'boot confinement probe mismatch line={index + 1} '
+                               f'expected={want.decode("utf-8", "replace")} '
+                               f'actual={got.decode("utf-8", "replace")}')
+    return 'boot confinement probe mismatch'
+
+
+def probe(*, log_timings=False):
+    expected_lines = None
+    position = 0
+    if log_timings:
+        expected_lines = (FIXTURES / ('expect-unconfined.txt' if UNSAFE else 'expect-confined.txt')).read_bytes().splitlines()
+
+    def verified(action, case, output, started):
+        nonlocal position
+        if expected_lines is not None:
+            actual = output.splitlines()
+            if case == 'inspect':
+                next_prefix = b'PROBE inet:' if action == 'doc' else b'PROBE plant:'
+                end = next((i for i in range(position + 1, len(expected_lines))
+                            if expected_lines[i].startswith(next_prefix)), len(expected_lines))
+            else:
+                end = position + 1
+            expected = expected_lines[position:end]
+            if not actual or actual != expected:
+                raise RuntimeError(first_probe_mismatch(b'\n'.join(expected), b'\n'.join(actual)))
+            position = end
+        log_probe(action, case, started, log_timings)
+
     with tempfile.TemporaryDirectory(prefix='probe-', dir=docs_confine.SCRATCH) as tmp:
         work = Path(tmp)
         (work / '.docs-build-workspace').touch()
@@ -69,23 +114,31 @@ def probe():
         (work / 'source/iyi.mod').write_text('module github.com/example/probe\n')
         (work / 'consumer/iyi.mod').write_text('module example.test/docs-consumer\n')
         (work / 'consumer/docs-check.iyi').touch()
+        started = time.monotonic()
         status, stdout, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='cache-exec')
         if status != 0 or stdout != b'PROBE cache-exec: OPEN\n':
             raise RuntimeError(probe_failure('doc', 'cache-exec', status, stderr))
+        verified('doc', 'cache-exec', stdout, started)
         pieces = [stdout]
         for action, case in [('doc', 'inspect'), ('check', 'inspect'), ('doc', 'plant'), ('check', 'check')]:
+            started = time.monotonic()
             status, stdout, stderr = docs_confine.run(PIPELINE, work, action, _probe=case)
             if status != 0:
                 raise RuntimeError(probe_failure(action, case, status, stderr))
+            verified(action, case, stdout, started)
             pieces.append(stdout)
+        started = time.monotonic()
         status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='spin')
         if (status in (0, 124, 125) or b'IYI_DOCS_COMPILER_STARTED\n' not in stderr or
                 b'IYI_DOCS_CPU_LIMIT_KILLED\n' not in stderr):
             raise RuntimeError(probe_failure('doc', 'spin', status, stderr))
+        verified('doc', 'spin', b'PROBE cpu-enforcement: REFUSED\n', started)
         pieces.append(b'PROBE cpu-enforcement: REFUSED\n')
+        started = time.monotonic()
         status, _, stderr = docs_confine.run(PIPELINE, work, 'doc', _probe='scratch')
         if status != 124 or b'sandbox scratch exceeded its limit' not in stderr:
             raise RuntimeError(probe_failure('doc', 'scratch', status, stderr))
+        verified('doc', 'scratch', b'PROBE scratch-enforcement: REFUSED\n', started)
         pieces.append(b'PROBE scratch-enforcement: REFUSED\n')
         return b''.join(pieces) + b'DOCS_PROBE_OK\n'
 
@@ -96,12 +149,17 @@ def startup():
     docs_confine.set_subreaper()
     docs_confine.SCRATCH.mkdir(mode=0o711, exist_ok=True)
     for path, mode in [('/scratch', 0o711), ('/tmp', 0o755), ('/var/tmp', 0o755), ('/dev/shm', 0o755)]:
-        os.chmod(path, mode)
+        try:
+            os.chmod(path, mode)
+        except FileNotFoundError:
+            # The runtime may omit /dev/shm; an absent path cannot be written.
+            if path != '/dev/shm':
+                raise
     docs_confine.reap()
-    actual = probe()
+    actual = probe(log_timings=True)
     expected = (FIXTURES / ('expect-unconfined.txt' if UNSAFE else 'expect-confined.txt')).read_bytes()
     if actual != expected:
-        raise RuntimeError('boot confinement probe did not match expected verdicts')
+        raise RuntimeError(first_probe_mismatch(expected, actual))
 
 
 def _read_bounded(path, limit):
@@ -193,24 +251,32 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, json.dumps(value, separators=(',', ':')).encode())
 
     def do_GET(self):
+        global CLEANUP_ERROR
         if self.path != '/health':
             return self.json_reply(404, {'error': 'not found'})
         if not BOOT_ERROR and not docs_confine.cleanup_failed:
             try:
                 docs_confine.reap()
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError) as error:
                 docs_confine.cleanup_failed = True
+                CLEANUP_ERROR = safe_reason(f'cleanup failed: {error}')
+                log_failure(CLEANUP_ERROR)
         if BOOT_ERROR or docs_confine.cleanup_failed:
+            reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
+            log_failure(reason)
             self.server.exit_after_response = True
-            return self.json_reply(503, {'ok': False, 'reason': BOOT_ERROR or 'cleanup failed'})
+            return self.json_reply(503, {'ok': False, 'reason': reason})
         self.json_reply(200, {'ok': True, 'confined': not UNSAFE, 'unsafe': UNSAFE,
                               'revision': REVISION, 'pipeline': PIPELINE,
                               'compiler': {'version': COMPILER, 'sha256': COMPILER_SHA}})
 
     def do_POST(self):
+        global CLEANUP_ERROR
         if BOOT_ERROR or docs_confine.cleanup_failed:
+            reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
+            log_failure(reason)
             self.server.exit_after_response = True
-            return self.json_reply(503, {'ok': False, 'reason': BOOT_ERROR or 'cleanup failed'})
+            return self.json_reply(503, {'ok': False, 'reason': reason})
         status, body, kind, headers = 500, b'', 'application/json', {}
         try:
             if self.path == '/probe':
@@ -244,23 +310,32 @@ class Handler(BaseHTTPRequestHandler):
                 docs_confine.reap()
                 if docs_confine.cleanup_failed:
                     raise RuntimeError('phase cleanup failed')
-            except Exception:
-                status, body, kind, headers = 503, b'{"ok":false,"reason":"cleanup failed"}', 'application/json', {}
+            except Exception as error:
+                CLEANUP_ERROR = safe_reason(f'cleanup failed: {error}')
+                log_failure(CLEANUP_ERROR)
+                status, body, kind, headers = 503, json.dumps({'ok': False, 'reason': CLEANUP_ERROR}).encode(), 'application/json', {}
                 self.server.exit_after_response = True
         self.reply(status, body, kind, headers)
 
 
 def main():
     global BOOT_ERROR
+    started = time.monotonic()
     try:
         startup()
     except Exception as error:
         BOOT_ERROR = safe_reason(error)
+        log_failure(BOOT_ERROR)
+    else:
+        print(f'docs-builder-boot-ok revision={safe_reason(REVISION)} '
+              f'pipeline={PIPELINE} seconds={time.monotonic() - started:.3f}',
+              file=sys.stderr, flush=True)
     server = HTTPServer(('0.0.0.0', int(os.environ.get('PORT', '8080'))), Handler)
     server.exit_after_response = False
     while not server.exit_after_response:
         server.handle_request()
     server.server_close()
+    log_failure(BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed')
     return 1
 
 
