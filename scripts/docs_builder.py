@@ -149,7 +149,12 @@ def startup():
     docs_confine.set_subreaper()
     docs_confine.SCRATCH.mkdir(mode=0o711, exist_ok=True)
     for path, mode in [('/scratch', 0o711), ('/tmp', 0o755), ('/var/tmp', 0o755), ('/dev/shm', 0o755)]:
-        os.chmod(path, mode)
+        try:
+            os.chmod(path, mode)
+        except FileNotFoundError:
+            # The runtime may omit /dev/shm; an absent path cannot be written.
+            if path != '/dev/shm':
+                raise
     docs_confine.reap()
     actual = probe(log_timings=True)
     expected = (FIXTURES / ('expect-unconfined.txt' if UNSAFE else 'expect-confined.txt')).read_bytes()
