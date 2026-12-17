@@ -125,6 +125,8 @@ def probe(*, log_timings=False):
         if not passed:
             mismatch(action, case, 'successful probe',
                      probe_failure(action, case, status, stderr))
+            for want in expected:
+                mismatch(action, case, want.decode('utf-8', 'replace'), '<unavailable>')
         else:
             for i in range(max(len(expected), len(actual))):
                 want = expected[i] if i < len(expected) else b'<end>'

@@ -349,6 +349,29 @@ class BuilderContractTest(unittest.TestCase):
         self.assertEqual(output.getvalue().count('actual=PROBE process-enforcement: LEAK'), 2)
         self.assertIn('boot-probe doc/scratch ok lines=1', output.getvalue())
 
+    def test_failed_case_marks_all_its_verdicts_unavailable_and_continues(self):
+        expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
+        stages = [
+            (0, b''.join(expected[:1]), b''),
+            (124, b'', b'IYI_DOCS_BUDGET_PROBE_STARTED\nsandbox process budget exceeded\n'),
+            (1, b'', b'probe helper failed'),
+            (0, b''.join(expected[30:59]).replace(b'process-enforcement: REFUSED', b'process-enforcement: PARENT'), b''),
+            (0, b''.join(expected[59:60]), b''), (0, b''.join(expected[60:61]), b''),
+            (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
+            (124, b'', b'sandbox scratch exceeded its limit'),
+        ]
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=stages) as run, \
+             contextlib.redirect_stderr(output):
+            with self.assertRaisesRegex(RuntimeError, 'mismatches=30'):
+                builder.probe(log_timings=True)
+        self.assertEqual(run.call_count, 8)
+        self.assertEqual(output.getvalue().count('actual= unavailable'), 29)
+        self.assertIn('boot-probe doc/scratch ok lines=1', output.getvalue())
+
     def test_cpu_watcher_is_accepted_only_with_start_and_limit_evidence(self):
         expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
         stages = [
