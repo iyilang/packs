@@ -23,10 +23,78 @@ def command(*args, capture=False):
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
 
 
-def request(port, path, method='GET', data=None, headers=None):
+def request(port, path, method='GET', data=None, headers=None, *, timeout=950, limit=None):
     req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data, method=method, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=950) as response:
-        return response.status, dict(response.headers), response.read()
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return response.status, dict(response.headers), response.read() if limit is None else response.read(limit + 1)
+
+
+def _docker_logs(name):
+    try:
+        result = subprocess.run(['docker', 'logs', name], capture_output=True, text=True,
+                                timeout=10, check=False)
+        return (result.stdout + result.stderr)[-8192:]
+    except (OSError, subprocess.SubprocessError) as error:
+        return f'container logs unavailable: {error}'
+
+
+def wait_ready(name, port, *, timeout=900, interval=2):
+    deadline = time.monotonic() + timeout
+    live_seen = False
+    last = 'no response'
+
+    def failed(reason):
+        return RuntimeError(f'{name}: {reason}; container logs: {_docker_logs(name)}')
+
+    def get(path, remaining):
+        try:
+            status, _, body = request(port, path, timeout=min(5, remaining), limit=4096)
+        except urllib.error.HTTPError as error:
+            try:
+                status, body = error.code, error.read(4097)
+            finally:
+                error.close()
+        if len(body) > 4096:
+            raise failed(f'{path} response exceeds 4096 bytes')
+        try:
+            value = json.loads(body)
+        except (ValueError, UnicodeError) as error:
+            raise failed(f'{path} returned invalid JSON HTTP {status}: {body[:1024]!r}') from error
+        if not isinstance(value, dict):
+            raise failed(f'{path} returned invalid JSON object HTTP {status}: {body[:1024]!r}')
+        return status, value
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise failed(f'readiness deadline exceeded; last={last}')
+        try:
+            if not live_seen:
+                status, value = get('/live', remaining)
+                if status != 200 or value.get('ok') is not True:
+                    raise failed(f'/live HTTP {status}: {value!r}')
+                live_seen = True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise failed(f'readiness deadline exceeded; last={last}')
+            status, health = get('/health', remaining)
+            if status == 200 and health.get('ok') is True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise failed(f'readiness deadline exceeded; last={last}')
+                live_status, live = get('/live', remaining)
+                if live_status != 200 or live.get('ok') is not True:
+                    raise failed(f'/live HTTP {live_status}: {live!r}')
+                return health
+            if status != 503 or health.get('reason') != 'startup in progress':
+                raise failed(f'boot self-test failed: /health HTTP {status}: {health!r}')
+            last = 'startup in progress'
+        except (OSError, urllib.error.URLError) as error:
+            last = f'transport error: {error}'
+            live_seen = False
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(interval, remaining))
 
 
 def start(name, unsafe=False):
@@ -38,21 +106,7 @@ def start(name, unsafe=False):
     command(*args, IMAGE, 'builder', capture=True)
     mapped = command('docker', 'port', name, '8080/tcp', capture=True).strip()
     port = int(mapped.rsplit(':', 1)[1])
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        try:
-            status, _, body = request(port, '/health')
-            health = json.loads(body)
-            if status == 200:
-                return port, health
-        except urllib.error.HTTPError as error:
-            if error.code == 503:
-                logs = command('docker', 'logs', name, capture=True)
-                raise RuntimeError(f'{name}: boot self-test failed: {error.read().decode()} {logs}') from error
-            raise
-        except (OSError, urllib.error.URLError):
-            time.sleep(.25)
-    raise RuntimeError(f'{name}: health did not become ready')
+    return port, wait_ready(name, port)
 
 
 def inspect_probe(port, fixture):
@@ -149,7 +203,10 @@ def main():
         print(f'flood: memory_peak_bytes={peak} memory_limit_bytes={maximum} oom_kill_delta={oom_after - oom_before}')
         command('docker', 'exec', NAMES[0], 'python3', '-c',
                 'import os; assert not os.listdir("/scratch"), "scratch not wiped after flood"')
-        status, _, health_after = request(port, '/health')
+        status, _, live_after = request(port, '/live', timeout=5, limit=4096)
+        if status != 200 or not json.loads(live_after).get('ok'):
+            raise RuntimeError('builder liveness did not survive the flood')
+        status, _, health_after = request(port, '/health', timeout=5, limit=4096)
         if status != 200 or not json.loads(health_after).get('confined'):
             raise RuntimeError('builder did not survive the flood')
         status, headers, result = request(port, '/build', 'POST', body,
