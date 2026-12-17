@@ -241,7 +241,7 @@ jobs:
           scope: docs-builder
       - name: Check builder validation and cleanup
         shell: stoop sh {0}
-        run: python3 -m unittest scripts/test_docs_confine.py scripts/test_docs_builder.py scripts/test_docs_build.py scripts/test_docs_kind.py scripts/test_docs_builder_compiler.py scripts/test_docs_apt_retry.py scripts/test_docs_builder_limits.py
+        run: python3 -m unittest scripts/test_docs_confine.py scripts/test_docs_builder.py scripts/test_docs_build.py scripts/test_docs_kind.py scripts/test_docs_builder_compiler.py scripts/test_docs_apt_retry.py scripts/test_docs_builder_limits.py scripts/test_docs_builder_ready.py
       - name: Exercise builder image and GitHub fetch
         shell: bash
         run: stoop run --allow-network -- python3 scripts/proof_docs_builder.py
