@@ -29,9 +29,70 @@ integration = importlib.import_module('proof_docs_builder')
 
 class BuilderContractTest(unittest.TestCase):
     def setUp(self):
-        patcher = mock.patch.object(builder, 'BOOT_LOG_ERROR', None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, value in (('BOOT_LOG_ERROR', None), ('BOOTING', False)):
+            patcher = mock.patch.object(builder, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_liveness_is_available_while_selftest_is_running(self):
+        ready = threading.Event()
+        release = threading.Event()
+        created = []
+        real_server = builder.HTTPServer
+
+        def factory(_address, handler):
+            server = real_server(('127.0.0.1', 0), handler)
+            created.append(server)
+            ready.set()
+            return server
+
+        def blocked_startup():
+            if not release.wait(5):
+                raise RuntimeError('test selftest timed out')
+            raise RuntimeError('sandbox mismatch')
+
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap') as reap, \
+             mock.patch.object(builder, 'HTTPServer', side_effect=factory), \
+             mock.patch.object(builder, 'startup', side_effect=blocked_startup), \
+             contextlib.redirect_stderr(output):
+            thread = threading.Thread(target=builder.main, daemon=True)
+            thread.start()
+            self.assertTrue(ready.wait(5))
+            server = created[0]
+
+            def request(method, path):
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request(method, path, body=b'' if method == 'POST' else None)
+                response = client.getresponse()
+                status = response.status
+                body = json.loads(response.read())
+                client.close()
+                return status, body
+
+            try:
+                self.assertEqual(request('GET', '/live'), (200, {'ok': True}))
+                self.assertEqual(request('GET', '/health'), (503, {'ok': False, 'reason': 'startup in progress'}))
+                self.assertEqual(request('POST', '/probe'), (503, {'ok': False, 'reason': 'startup in progress'}))
+                reap.assert_not_called()
+                release.set()
+                server.boot_thread.join(timeout=5)
+                self.assertFalse(server.boot_thread.is_alive())
+                self.assertEqual(request('GET', '/health'), (503, {'ok': False, 'reason': 'sandbox mismatch'}))
+                self.assertEqual(request('GET', '/live'), (200, {'ok': True}))
+                self.assertFalse(server.exit_after_response)
+            finally:
+                release.set()
+                server.exit_after_response = True
+                try:
+                    request('GET', '/live')
+                except (OSError, http.client.HTTPException):
+                    pass
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
 
     def test_boot_failure_log_retains_all_bounded_mismatches(self):
         class FakeServer:
@@ -39,6 +100,7 @@ class BuilderContractTest(unittest.TestCase):
             def __init__(self, *args):
                 pass
             def handle_request(self):
+                self.boot_thread.join(timeout=5)
                 self.exit_after_response = True
             def server_close(self):
                 pass
@@ -90,6 +152,7 @@ class BuilderContractTest(unittest.TestCase):
             def __init__(self, *args):
                 pass
             def handle_request(self):
+                self.boot_thread.join(timeout=5)
                 self.exit_after_response = True
             def server_close(self):
                 pass
@@ -214,6 +277,7 @@ class BuilderContractTest(unittest.TestCase):
             def __init__(self, *args):
                 pass
             def handle_request(self):
+                self.boot_thread.join(timeout=5)
                 self.exit_after_response = True
             def server_close(self):
                 pass

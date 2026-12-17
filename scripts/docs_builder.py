@@ -11,6 +11,7 @@ import string
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -33,6 +34,7 @@ if not re.fullmatch(r'[0-9a-f]{64}', PIPELINE) or not re.fullmatch(r'[0-9a-f]{64
     raise RuntimeError('invalid pipeline or compiler id')
 REVISION = os.environ.get('K_REVISION', '')
 UNSAFE = os.environ.get('DOCS_BUILDER_UNSAFE') == '1'
+BOOTING = True
 BOOT_ERROR = None
 BOOT_LOG_ERROR = None
 CLEANUP_ERROR = None
@@ -316,6 +318,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json_reply(200, {'ok': True})
         if self.path != '/health':
             return self.json_reply(404, {'error': 'not found'})
+        if BOOTING:
+            return self.json_reply(503, {'ok': False, 'reason': 'startup in progress'})
         if not BOOT_ERROR and not docs_confine.cleanup_failed:
             try:
                 docs_confine.reap()
@@ -335,6 +339,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global CLEANUP_ERROR
+        if BOOTING:
+            return self.json_reply(503, {'ok': False, 'reason': 'startup in progress'})
         if BOOT_ERROR or docs_confine.cleanup_failed:
             reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
             log_failure(BOOT_LOG_ERROR if BOOT_ERROR and BOOT_LOG_ERROR else reason)
@@ -382,8 +388,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, body, kind, headers)
 
 
-def main():
-    global BOOT_ERROR, BOOT_LOG_ERROR
+def initialize_boot():
+    global BOOTING, BOOT_ERROR, BOOT_LOG_ERROR
     started = time.monotonic()
     try:
         startup()
@@ -395,8 +401,17 @@ def main():
         print(f'docs-builder-boot-ok revision={safe_reason(REVISION)} '
               f'pipeline={PIPELINE} seconds={time.monotonic() - started:.3f}',
               file=sys.stderr, flush=True)
+    finally:
+        BOOTING = False
+
+
+def main():
+    global BOOTING
+    BOOTING = True
     server = HTTPServer(('0.0.0.0', int(os.environ.get('PORT', '8080'))), Handler)
     server.exit_after_response = False
+    server.boot_thread = threading.Thread(target=initialize_boot, name='builder-selftest', daemon=True)
+    server.boot_thread.start()
     while not server.exit_after_response:
         server.handle_request()
     server.server_close()
