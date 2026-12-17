@@ -102,6 +102,32 @@ class BuilderContractTest(unittest.TestCase):
             self.assertNotIn('password=secret', line)
             self.assertLessEqual(len(line), len('docs-builder-boot-failure: ') + builder.MAX_REASON)
 
+    def test_cleanup_failure_after_post_is_logged_and_stops_server(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             mock.patch.object(builder.docs_confine, 'reap', side_effect=RuntimeError('uid survivor')), \
+             mock.patch.object(builder, 'probe', return_value=b'DOCS_PROBE_OK\n'), \
+             contextlib.redirect_stderr(output):
+            thread.start()
+            try:
+                client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                client.request('POST', '/probe', body=b'')
+                response = client.getresponse()
+                self.assertEqual(response.status, 503)
+                self.assertIn('uid survivor', json.loads(response.read())['reason'])
+                self.assertTrue(server.exit_after_response)
+                client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+        self.assertIn('docs-builder-boot-failure: cleanup failed: uid survivor', output.getvalue())
+
     def test_cleanup_failure_logs_original_reason_and_returns_503(self):
         server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
         server.exit_after_response = False
