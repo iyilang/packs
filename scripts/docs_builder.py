@@ -39,7 +39,9 @@ BOOT_ERROR = None
 BOOT_LOG_ERROR = None
 CLEANUP_ERROR = None
 MAX_REASON = 1024
-MAX_BOOT_LOG = 65536
+# At most four 128-line fixture segments plus budget-stage failures, with
+# each mismatch capped at 256 bytes. Keep the whole report in one log entry.
+MAX_BOOT_LOG = 196608
 REASON_CHARS = frozenset(string.ascii_letters + string.digits + " .,:;_/-=+()[]'@")
 
 
