@@ -28,6 +28,33 @@ integration = importlib.import_module('proof_docs_builder')
 
 
 class BuilderContractTest(unittest.TestCase):
+    def test_boot_failure_serves_liveness_without_exiting(self):
+        server = builder.HTTPServer(('127.0.0.1', 0), builder.Handler)
+        server.exit_after_response = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', 'boot probe mismatch'), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
+             contextlib.redirect_stderr(output):
+            thread.start()
+            try:
+                for method, path, expected in [('GET', '/live', 200), ('GET', '/health', 503),
+                                                ('POST', '/probe', 503), ('GET', '/live', 200)]:
+                    client = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
+                    client.request(method, path, body=b'' if method == 'POST' else None)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, expected)
+                    body = json.loads(response.read())
+                    self.assertEqual(body['ok'], expected == 200)
+                    self.assertFalse(server.exit_after_response)
+                    client.close()
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+        self.assertEqual(output.getvalue().count('docs-builder-boot-failure:'), 2)
+
     def test_boot_logs_sanitized_failure_at_startup_and_exit(self):
         class FakeServer:
             exit_after_response = False

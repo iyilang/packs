@@ -252,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         global CLEANUP_ERROR
+        if self.path == '/live':
+            return self.json_reply(200, {'ok': True})
         if self.path != '/health':
             return self.json_reply(404, {'error': 'not found'})
         if not BOOT_ERROR and not docs_confine.cleanup_failed:
@@ -264,7 +266,8 @@ class Handler(BaseHTTPRequestHandler):
         if BOOT_ERROR or docs_confine.cleanup_failed:
             reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
             log_failure(reason)
-            self.server.exit_after_response = True
+            if not BOOT_ERROR:
+                self.server.exit_after_response = True
             return self.json_reply(503, {'ok': False, 'reason': reason})
         self.json_reply(200, {'ok': True, 'confined': not UNSAFE, 'unsafe': UNSAFE,
                               'revision': REVISION, 'pipeline': PIPELINE,
@@ -275,7 +278,8 @@ class Handler(BaseHTTPRequestHandler):
         if BOOT_ERROR or docs_confine.cleanup_failed:
             reason = BOOT_ERROR or CLEANUP_ERROR or 'cleanup failed'
             log_failure(reason)
-            self.server.exit_after_response = True
+            if not BOOT_ERROR:
+                self.server.exit_after_response = True
             return self.json_reply(503, {'ok': False, 'reason': reason})
         status, body, kind, headers = 500, b'', 'application/json', {}
         try:
