@@ -1,3 +1,4 @@
+import contextlib
 import http.client
 import importlib
 import io
@@ -27,6 +28,73 @@ integration = importlib.import_module('proof_docs_builder')
 
 
 class BuilderContractTest(unittest.TestCase):
+    def test_boot_logs_sanitized_failure_at_startup_and_exit(self):
+        class FakeServer:
+            exit_after_response = False
+            def __init__(self, *args):
+                pass
+            def handle_request(self):
+                self.exit_after_response = True
+            def server_close(self):
+                pass
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder, 'HTTPServer', FakeServer), \
+             mock.patch.object(builder, 'startup', side_effect=RuntimeError('token=secret\nfailure')), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(builder.main(), 1)
+        log = output.getvalue()
+        self.assertEqual(log.count('docs-builder-boot-failure:'), 2)
+        self.assertNotIn('token=secret', log)
+        self.assertIn('token=[redacted] failure', log)
+
+    def test_boot_logs_success_revision_pipeline_and_time(self):
+        class FakeServer:
+            exit_after_response = False
+            def __init__(self, *args):
+                pass
+            def handle_request(self):
+                self.exit_after_response = True
+            def server_close(self):
+                pass
+        output = io.StringIO()
+        with mock.patch.object(builder, 'BOOT_ERROR', None), \
+             mock.patch.object(builder, 'CLEANUP_ERROR', None), \
+             mock.patch.object(builder, 'HTTPServer', FakeServer), \
+             mock.patch.object(builder, 'startup'), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(builder.main(), 1)
+        self.assertIn(f'docs-builder-boot-ok revision={builder.REVISION} pipeline={builder.PIPELINE} seconds=', output.getvalue())
+
+    def test_startup_probes_log_only_verified_cases_and_name_mismatch(self):
+        expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
+        normal = [
+            (0, b''.join(expected[:1]), b''),
+            (0, b''.join(expected[1:30]), b''),
+            (0, b''.join(expected[30:59]), b''),
+            (0, b''.join(expected[59:60]), b''),
+            (0, b''.join(expected[60:61]), b''),
+            (1, b'', b'IYI_DOCS_COMPILER_STARTED\nIYI_DOCS_CPU_LIMIT_KILLED\n'),
+            (124, b'', b'sandbox scratch exceeded its limit'),
+        ]
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=normal), contextlib.redirect_stderr(output):
+            self.assertEqual(builder.probe(log_timings=True), b''.join(expected))
+        for case in ('doc/cache-exec', 'doc/inspect', 'check/inspect', 'doc/plant', 'check/check', 'doc/spin', 'doc/scratch'):
+            self.assertIn(f'boot-probe {case} ok seconds=', output.getvalue())
+        wrong = list(normal)
+        wrong[1] = (0, b'PROBE inet: LEAK\n', b'')
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(builder.docs_confine, 'SCRATCH', Path(root)), \
+             mock.patch.object(builder, 'FIXTURES', integration.FIXTURES), mock.patch.object(builder, 'UNSAFE', False), \
+             mock.patch.object(builder.docs_confine, 'run', side_effect=wrong), contextlib.redirect_stderr(output):
+            with self.assertRaisesRegex(RuntimeError, 'expected=PROBE inet: REFUSED actual=PROBE inet: LEAK'):
+                builder.probe(log_timings=True)
+        self.assertNotIn('boot-probe doc/inspect ok', output.getvalue())
+
     def test_integration_accepts_real_built_archive_shape(self):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)
