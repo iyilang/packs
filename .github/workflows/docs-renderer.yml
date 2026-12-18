@@ -29,6 +29,7 @@ on:
       - scripts/docs_*
       - scripts/test_docs_*
       - scripts/fake_gcs.py
+      - scripts/fake_std.py
       - docker/docs-sandbox.Dockerfile
       - docker/docs-pipeline.Dockerfile
       - scripts/docs-pipeline
@@ -81,6 +82,7 @@ on:
       - scripts/docs_*
       - scripts/test_docs_*
       - scripts/fake_gcs.py
+      - scripts/fake_std.py
       - docker/docs-sandbox.Dockerfile
       - docker/docs-pipeline.Dockerfile
       - scripts/docs-pipeline

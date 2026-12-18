@@ -1,4 +1,5 @@
 import base64
+import contextlib
 from email.message import Message
 import hashlib
 import io
@@ -11,15 +12,21 @@ import tarfile
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.parse import urlsplit, urlunsplit
 
+import docs_remote_publish
 from docs_db import Database
-from docs_worker import Builder, CorpusBudget, Handler, Worker, manifest_identity, run_publisher, validate_result
+from docs_gcs import GCS
+from docs_worker import (STD_CATEGORIES, Builder, CorpusBudget, Handler, Worker, manifest_identity,
+                         publish_child, run_publisher, validate_result)
 from fake_docs_builder import FakeBuilder, start
+from fake_gcs import FakeGCS
+from fake_std import write_std
 
 MODULE = "github.com/example/pkg"
 TAG = "v1.0.0"
@@ -279,6 +286,180 @@ class StagingDeadlineTest(unittest.TestCase):
             self.assertEqual(worker.bounded_publication(time.monotonic() + 5)["generation"], "next")
         self.assertFalse(temporary_paths[1].exists())
         self.assertEqual(calls, ["--stage-and-publish", "--stage-and-publish"])
+
+
+class PublisherFailureTest(unittest.TestCase):
+    def test_the_childs_last_error_lines_reach_the_failure(self):
+        command = [sys.executable, "-c",
+                   "import sys; sys.stderr.write('x' * 10000 + '\\nValueError: std categories: std/new is in no category\\n'); sys.exit(1)"]
+        with self.assertRaises(RuntimeError) as failure:
+            run_publisher({}, command=command)
+        message = str(failure.exception)
+        self.assertTrue(message.startswith("publication subprocess failed: "))
+        self.assertTrue(message.endswith("ValueError: std categories: std/new is in no category"))
+        self.assertLess(len(message), 4096)
+
+    def test_a_silent_failure_still_names_itself(self):
+        with self.assertRaisesRegex(RuntimeError, "^publication subprocess failed$"):
+            run_publisher({}, command=[sys.executable, "-c", "raise SystemExit(1)"])
+
+
+class StdCategoriesPassedTest(unittest.TestCase):
+    """Both publication paths hand the packaged standard library groups to the publisher."""
+
+    def test_the_packaged_file_is_found_beside_the_scripts(self):
+        self.assertTrue(STD_CATEGORIES.is_absolute())
+        self.assertEqual(STD_CATEGORIES, Path(__file__).resolve().parent / "docs_std_categories.json")
+        self.assertEqual(json.loads(STD_CATEGORIES.read_text())["schema"], 1)
+
+    def test_in_process_publication_passes_the_packaged_categories(self):
+        seen = []
+
+        def publisher(bucket, std, source, target, plan_path, results, image, **kwargs):
+            seen.append(kwargs)
+            return {"published": False, "generation": "", "pointer": ""}
+
+        with tempfile.TemporaryDirectory(prefix="std-groups-") as temp:
+            root = Path(temp)
+            (root / "compiler-target").write_text("test-target")
+            worker = Worker(None, Store({}), FakeBuilder, root=root, publisher=publisher)
+            with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                worker.publish(expected_generation=0)
+        self.assertEqual([item["categories"] for item in seen], [STD_CATEGORIES])
+
+    def test_publication_child_passes_the_packaged_categories(self):
+        calls = []
+
+        def publish(*args, **kwargs):
+            calls.append(kwargs)
+            return {"published": False, "generation": "", "pointer": ""}
+
+        payload = {"bucket": "fixture", "std_dir": "/opt/docs/std", "catalog_source": "catalog",
+                   "target": "test-target", "plan_path": None, "results_dir": None, "image": PIPELINE,
+                   "pin_generation": None, "expected_generation": 0, "allowed_modules": None}
+        stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode()))
+        with patch("docs_remote_publish.publish", publish), patch("sys.stdin", stdin), \
+             contextlib.redirect_stdout(io.StringIO()):
+            publish_child()
+        self.assertEqual([item["categories"] for item in calls], [STD_CATEGORIES])
+
+
+@unittest.skipUnless(os.environ.get("DOCS_TEST_PUBLISH") == "1", "requires built store tools")
+class StdGroupsPublicationTest(unittest.TestCase):
+    """Each publication path writes a generation whose standard library carries the packaged groups."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="std-groups-")))
+        (self.root / "std").mkdir()
+        (self.root / "bin").mkdir()
+        (self.root / "bin" / "docs_publish").symlink_to(Path(__file__).resolve().parent.parent / "bin" / "docs_publish")
+        (self.root / "compiler-target").write_text("darwin-arm64")
+        self.categories = write_std(self.root / "std", COMPILER)
+        self.plan = self.root / "plan.json"
+        self.plan.write_text(json.dumps({"schema": 1, "modules": []}))
+        self.results = self.root / "results"
+        self.results.mkdir()
+        self.server = self.enterContext(FakeGCS())
+        self.client = GCS("fixture", endpoint=self.server.endpoint, token=lambda: "test")
+        self.enterContext(patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}))
+        # The packaged file is found beside the scripts, wherever the worker runs.
+        self.enterContext(contextlib.chdir(self.root))
+
+    def worker(self):
+        return Worker(self.stub_database(), self.client, FakeBuilder, root=self.root,
+                      publisher=docs_remote_publish.publish)
+
+    def stub_database(self):
+        class Fence:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def set_generation(self, value):
+                pass
+
+        class EmptyCatalog:
+            def query(self, sql, **variables):
+                return "1"
+
+            def publication_fence(self, holder):
+                return Fence()
+
+            def rows(self, sql, **variables):
+                if "identity_changed_at" in sql:
+                    return [{"active": False}]
+                if any(text in sql for text in ("WITH ranked", "SELECT b.module,b.tag", "SELECT wanted.module",
+                                                "SELECT m.module FROM docs_modules m")):
+                    return []
+                raise AssertionError(sql)
+
+        return EmptyCatalog()
+
+    def index(self, generation):
+        return json.loads(self.client.get("index/" + generation + ".json")[0])
+
+    def assert_groups(self, generation):
+        standard = self.index(generation)["std"]
+        groups = self.categories["categories"]
+        self.assertGreater(len(groups), 1)
+        self.assertEqual(len(standard["categories"]), len(groups))
+        self.assertEqual(standard["categories"], groups)
+        self.assertEqual(standard["summaries"], self.categories["summaries"])
+
+    def test_in_process_publication_carries_the_groups(self):
+        worker = Worker(None, self.client, FakeBuilder, root=self.root, publisher=docs_remote_publish.publish)
+        result = worker.publish(self.plan, self.results, expected_generation=0)
+        self.assertTrue(result["published"])
+        self.assert_groups(result["generation"])
+
+    def test_publication_child_carries_the_groups(self):
+        real = docs_remote_publish.publish
+
+        def publish_to_fixture(*args, **kwargs):
+            return real(*args, gcs=self.client, publisher=self.root / "bin" / "docs_publish", **kwargs)
+
+        payload = {"bucket": "fixture", "std_dir": str(self.root / "std"), "catalog_source": "catalog",
+                   "target": "darwin-arm64", "plan_path": str(self.plan), "results_dir": str(self.results),
+                   "image": PIPELINE, "pin_generation": None, "expected_generation": 0, "allowed_modules": None}
+        stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode()))
+        output = io.StringIO()
+        with patch("docs_remote_publish.publish", publish_to_fixture), patch("sys.stdin", stdin), \
+             contextlib.redirect_stdout(output):
+            publish_child()
+        result = json.loads(output.getvalue())
+        self.assertTrue(result["published"])
+        self.assert_groups(result["generation"])
+
+    def test_unreadable_groups_fail_the_publication_and_write_nothing(self):
+        worker = Worker(None, self.client, FakeBuilder, root=self.root, publisher=docs_remote_publish.publish)
+        with patch("docs_worker.STD_CATEGORIES", self.root / "missing.json"):
+            with self.assertRaises(FileNotFoundError):
+                worker.publish(self.plan, self.results, expected_generation=0)
+        self.assertIsNone(self.client.get("current"))
+        self.assertFalse([call for call in self.server.calls if call[0] == "POST"])
+
+    def test_next_publication_replaces_a_generation_published_without_groups(self):
+        worker = self.worker()
+        worker.holder = "one"
+        with patch.object(worker, "check_fuse", lambda: worker.fuse.update(
+                ok=True, generation=docs_remote_publish.parse_pointer(self.client.get("current")[0])[1], error="")):
+            first = worker.publication()
+            self.assertTrue(first["published"])
+            self.assert_groups(first["generation"])
+            pointer, current = self.client.get("current")
+            legacy = self.index(first["generation"])
+            del legacy["std"]["categories"], legacy["std"]["summaries"]
+            legacy["generation"] = "legacy"
+            data = json.dumps(legacy, separators=(",", ":")).encode()
+            self.client.create("index/legacy.json", data)
+            self.client.cas("current", b"index/legacy.json " + hashlib.sha256(data).hexdigest().encode() + b"\n", current)
+            repaired = worker.publication()
+            self.assertTrue(repaired["published"])
+            self.assertNotIn(repaired["generation"], (first["generation"], "legacy"))
+            self.assert_groups(repaired["generation"])
+            self.assertFalse(worker.publication()["published"])
 
 
 class WorkerHttpTest(unittest.TestCase):
@@ -1070,12 +1251,7 @@ class PostgresIntegration(unittest.TestCase):
             for name in ("docs_publish", "docs_read_current"):
                 (root / "bin" / name).symlink_to(Path(__file__).resolve().parent.parent / "bin" / name)
             (root / "compiler-target").write_text("darwin-arm64")
-            raw = b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":{}}]}'
-            (root / "std" / "exports.json").write_bytes(raw)
-            manifest = {"compiler": {"version": COMPILER, "sha256": "a" * 64},
-                        "export": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)},
-                        "modules": [{"module": "std/json", "status": "built", "summary": "JSON.", "imports": []}]}
-            (root / "std" / "std.json").write_text(json.dumps(manifest))
+            categories = write_std(root / "std", COMPILER)
             store = Store({}, mount)
             server = start()
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1109,6 +1285,8 @@ class PostgresIntegration(unittest.TestCase):
                 self.assertEqual(package["module"], MODULE)
                 self.assertEqual(package["repo"], "github.com/example/pkg")
                 self.assertTrue(package.get("listed", True))
+                self.assertEqual(index["std"]["categories"], categories["categories"])
+                self.assertEqual(index["std"]["summaries"], categories["summaries"])
                 other = "github.com/example/other"
                 self.db.query("""
                     INSERT INTO docs_modules(module,source,repo,name,kind)

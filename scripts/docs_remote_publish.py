@@ -179,8 +179,12 @@ def publish_filtered(bucket, allowed_modules, *, gcs=None, source_generation=Non
 
 
 def publish(bucket, std_dir, catalog_source, target, plan_path, results_dir, image, *, gcs=None,
-            publisher="/opt/docs/bin/docs_publish", pin_generation=None, categories=None,
-            expected_generation=None):
+            publisher="/opt/docs/bin/docs_publish", pin_generation=None,
+            categories=docs_publication.STD_CATEGORIES, expected_generation=None):
+    # A standard library published without its groups lists every module in one
+    # block, so the groups are required and an unreadable file fails the publication.
+    if pin_generation is None and categories is None:
+        raise ValueError("a standard library publication needs its categories file")
     client = gcs or GCS(bucket)
     previous, previous_generation = _pointer(client)
     if expected_generation is not None:
@@ -210,7 +214,7 @@ def publish(bucket, std_dir, catalog_source, target, plan_path, results_dir, ima
         docs_publication.make_std_publication(Path(std_dir), catalog_source, target, publication,
                                               Path(plan_path) if plan_path is not None else None,
                                               Path(results_dir) if results_dir is not None else None,
-                                              image, categories=Path(categories) if categories is not None else None)
+                                              image, categories=Path(categories))
         store.mkdir()
         env = os.environ.copy()
         env.update(DOCS_DIR=str(store), DOCS_PUBLICATION=str(publication))

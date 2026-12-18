@@ -18,6 +18,9 @@ from docs_catalog_build import result_id
 
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 SLUG = re.compile(r"[a-z][a-z0-9-]{0,47}\Z")
+# The standard library's groups and curated summaries. The file ships beside
+# this module, so the path holds wherever the scripts are installed.
+STD_CATEGORIES = Path(__file__).resolve().parent / "docs_std_categories.json"
 
 
 def std_categories(path, modules):

@@ -78,7 +78,10 @@ module whose doc comment has none. The bake refuses a store in which a module
 of that compiler's standard library is in no group or in two, a group names a
 module the compiler does not ship, a module has no summary, or a curated
 summary would hide a doc comment's, and it names every such module at once. A
-new standard module therefore ships only once it has a group.
+new standard module therefore ships only once it has a group. The hosted
+worker publishes the same groups from the copy of the file in its image, and a
+publication it cannot check against them fails instead of listing every module
+in one block.
 
 The Docs server defaults to `noindex, nofollow`. Set
 `DOCS_CANONICAL_ORIGIN=https://docs.iyi.dev` in production to allow indexing
