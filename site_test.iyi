@@ -54,6 +54,16 @@ def occurrences(text : String, part : String) : Int32
   text.split(part).size - 1
 end
 
+# The module paths an applications page links, in page order.
+def application_modules(page : String) : Array(String)
+  modules = [] of String
+  page.split("<h3><a href=\"/").each_with_index do |chunk, n|
+    next if n == 0
+    modules << chunk.split("\"", 2)[0]
+  end
+  modules
+end
+
 home = dispatch(app, "GET", "/").response
 assert home.status_code == 200
 nav = home.body.split("<nav id=\"iyi-site-nav\"", 2)[1].split("</nav>", 2)[0]
@@ -232,16 +242,53 @@ assert !llms.body.includes?("/packages/http") && !llms.body.includes?("/packages
 assert occurrences(llms.body, "](#{SITE}/github.com/") == TOTAL
 
 # Applications remain addressable but never appear in the package catalog.
-db.exec("UPDATE packages SET kind = 'application', manifest_module = 'github.com/owner/beta' WHERE slug = 'beta'").or_panic
+# With none, the page says so, and every entry of the JSON catalog is a package.
+assert get(app, "/applications")[1].includes?("No applications have been listed yet.")
+assert application_modules(get(app, "/applications")[1]).empty?
+assert JSON.parse(get(app, "/packages.json")[1])["packages"].as_a.all? { |entry| entry["kind"].as_s == "package" }
+assert JSON.parse(get(app, "/packages.json")[1])["categories"].as_a.any? { |entry| entry["slug"].as_s == "~uncategorized" }
+db.exec("UPDATE packages SET kind = 'application', manifest_module = 'github.com/owner/beta', homepage = 'https://beta.example.com/' WHERE slug = 'beta'").or_panic
+db.exec(insert, "delta", "Delta", "github.com/owner/delta", "owner/delta", "other", "a <b>tool</b>", "https://github.com/owner/delta",
+  "iyi get github.com/owner/delta", 0_i64, 0_i64, "2026-09-01T00:00:00Z", "", "", "").or_panic
+db.exec("UPDATE packages SET kind = 'application', manifest_module = 'github.com/owner/delta', homepage = 'javascript:alert(1)' WHERE slug = 'delta'").or_panic
 applications = get(app, "/applications")[1]
 assert applications.includes?("Beta") && applications.includes?("https://github.com/owner/beta")
 assert !applications.includes?("iyi get") && !applications.includes?("used by")
+# Each application is a card of its own: what it is, its site when it has a
+# web address for one, and its source. There is nothing to install.
+assert application_modules(applications) == ["github.com/owner/beta", "github.com/owner/delta"]
+assert applications.includes?("2 applications</span>")
+assert occurrences(applications, "<span class=\"badge module\">Application</span>") == 2
+assert applications.includes?("<a href=\"https://beta.example.com/\" aria-label=\"Visit site of Beta\">Visit site ↗</a>")
+assert applications.includes?("<a href=\"https://github.com/owner/beta\" aria-label=\"Source of Beta on GitHub\">Source ↗</a>")
+assert applications.includes?("<a href=\"https://github.com/owner/delta\" aria-label=\"Source of Delta on GitHub\">Source ↗</a>")
+assert occurrences(applications, ">Visit site ↗</a>") == 1 && !applications.includes?("javascript:")
+assert applications.includes?("<p>second</p>") && applications.includes?("<p>a &lt;b&gt;tool&lt;/b&gt;</p>")
+assert !applications.includes?("<pre>") && !applications.includes?("data-copy-text") && !applications.includes?("★")
 assert !get(app, "/")[1].includes?("github.com/owner/beta")
 assert !get(app, "/search", "q=Beta")[1].includes?("github.com/owner/beta")
 assert !get(app, "/packages.json")[1].includes?("github.com/owner/beta")
+# No package listing, count, category, search, sitemap or llms.txt entry has one.
+assert cards(get(app, "/")[1]) == ["alpha"] && get(app, "/")[1].includes?("<b>1</b> packages")
+assert cards(get(app, "/search", "q=tool")[1]).empty? && cards(get(app, "/search", "q=delta")[1]).empty?
+assert get(app, "/categories/~uncategorized")[0] == 404
+catalog = JSON.parse(get(app, "/packages.json")[1])
+assert catalog["packages"].as_a.size == TOTAL - 1
+assert catalog["packages"].as_a.all? { |entry| entry["kind"].as_s == "package" }
+assert !catalog["categories"].as_a.any? { |entry| entry["slug"].as_s == "~uncategorized" }
+assert !get(app, "/sitemap.xml")[1].includes?("owner/beta") && !get(app, "/sitemap.xml")[1].includes?("owner/delta")
+assert !get(app, "/llms.txt")[1].includes?("owner/beta") && !get(app, "/llms.txt")[1].includes?("owner/delta")
+# A package its only requirer left is no longer used by anything listed.
+assert get(app, "/github.com/Owner/Alpha")[1].includes?("No indexed module depends on this one yet.")
 application = dispatch(app, "GET", "/github.com/owner/beta").response
 assert application.status_code == 200
 assert application.body.includes?("This is an application, not a package.")
+# Its trail leads back to the applications, never to the packages or a category.
+assert application.body.includes?("<a class=\"text-link\" href=\"/applications\">Applications</a> / <span aria-current=\"page\">Beta</span>")
+assert !application.body.includes?("<a class=\"text-link\" href=\"/#catalog\">Packages</a>") && !application.body.includes?("/categories/~uncategorized\">")
+application_head = head_of(application.body)
+assert application_head.includes?("\"name\":\"Applications\"") && application_head.includes?("\"item\":\"#{SITE}/applications\"")
+assert !application_head.includes?("\"name\":\"Packages\"")
 assert !application.body.includes?("iyi get") && !application.body.includes?("Read the API docs")
 application_json = JSON.parse(get(app, "/github.com/owner/beta/-/module.json")[1])
 assert application_json["kind"].as_s == "application"

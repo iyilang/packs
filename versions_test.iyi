@@ -11,6 +11,7 @@ import std/text
 import db/db/errors::{DBError}
 import db/db/core::{Database}
 import miyrate
+import src/application_list::{ApplicationList}
 import src/catalog::{Package}
 import src/catalog_import::{Importer, ImportError, RefreshPolicy, VersionRecord, write_modules, replace_modules, env_url, manifest_kind}
 import src/refresh::{refresh_policy, run_refresh}
@@ -150,6 +151,15 @@ def snapshot(db : Database) : Array(String)
   end
 end
 
+# The kind and the "used by" count of the listed module at *path*.
+def kind_of(db : Database, path : String) : String
+  (find_by_module(db, path).or_panic || raise "#{path} is not listed").kind
+end
+
+def dependents_of(db : Database, path : String) : Int64
+  (find_by_module(db, path).or_panic || raise "#{path} is not listed").dependents || 0_i64
+end
+
 def json_resp(status : Int32, body : String) : Response
   Response.new(status, body, {"Content-Type" => "application/json"})
 end
@@ -193,6 +203,8 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
     list = case mode
            when "token_graphql", "keep_alpha", "rest_fallback", "floor_change", "unsafe_readme"
              ["owner/alpha", "owner/ccharts", "owner/itui", "owner/notag"]
+           when "applications"
+             ["owner/alpha", "owner/ccharts", "owner/itui", "owner/notag", "owner/explicit", "iyilang/guides"]
            when "no_token"
              ["owner/alpha"]
            when "org_refused"
@@ -245,6 +257,12 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
     return text_resp(200, "module github.com/owner/old-tui\n")
   when "/raw/owner/notag/trunk/iyi.mod"
     return text_resp(200, "module github.com/owner/notag\n")
+  when "/raw/iyilang/guides/main/iyi.mod"
+    return text_resp(200, "module github.com/iyilang/guides\n")
+  when "/raw/owner/explicit/main/iyi.mod"
+    return text_resp(200, "module github.com/owner/explicit\nrequire github.com/owner/itui v0.1.0 as tui\n")
+  when "/raw/owner/explicit/v1.0.0/iyi.mod"
+    return text_resp(200, "module github.com/owner/explicit\nkind package\nrequire github.com/owner/itui v0.1.0 as tui\n")
   when "/raw/orgbad/lib/main/iyi.mod", "/raw/orgbad/lib/v0.2.0/iyi.mod", "/raw/orgbad/lib/v0.1.0/iyi.mod"
     return text_resp(200, "module github.com/orgbad/lib\n")
   when "/raw/owner/many/main/iyi.mod"
@@ -269,6 +287,14 @@ def handle_stub(req : Request, state : Mutex(StubState)) : Response
     return json_resp(200, repo_json("owner/itui", "main"))
   when "/api/repos/owner/notag"
     return json_resp(200, repo_json("owner/notag", "trunk"))
+  when "/api/repos/iyilang/guides"
+    return json_resp(200, repo_json("iyilang/guides", "main"))
+  when "/api/repos/iyilang/guides/tags"
+    return json_resp(200, %([]))
+  when "/api/repos/owner/explicit"
+    return json_resp(200, repo_json("owner/explicit", "main"))
+  when "/api/repos/owner/explicit/tags"
+    return json_resp(200, %([{"name":"v1.0.0","commit":{"sha":"e100"}}]))
   when "/api/repos/orgbad/lib"
     return json_resp(200, repo_json("orgbad/lib", "main"))
   when "/api/repos/owner/many"
@@ -337,6 +363,7 @@ NOTOKEN_DB = ".cache/versions_notoken_test.db"
 ORGBAD_DB = ".cache/versions_orgbad_test.db"
 REST_DB = ".cache/versions_rest_test.db"
 PAGING_DB = ".cache/versions_paging_test.db"
+APPS_DB = ".cache/versions_apps_test.db"
 
 db_a = test_database("versions_stub")
 db_c = test_database("versions_notoken")
@@ -344,6 +371,7 @@ db_c.exec("INSERT INTO overrides (repo) VALUES ('owner/alpha')").or_panic
 db_d = test_database("versions_orgbad")
 db_e = test_database("versions_rest")
 db_p = test_database("versions_paging")
+db_g = test_database("versions_apps")
 done = Channel(Nil).new
 ports = Channel(Int32).new
 group do |g|
@@ -492,6 +520,85 @@ group do |g|
     many_vers = versions_of(db_p, "many").or_panic
     assert many_vers.size == 50 && many_vers[0].tag == "v0.120.0" && many_vers[49].tag == "v0.71.0"
     assert (find_by_module(db_p, "github.com/owner/many").or_panic || raise "many").version == "v0.120.0"
+
+    # Scenario G: the applications list decides the kind of the modules it
+    # names, over their tags and their iyi.mod, and nothing else changes.
+    # With no list, a module is an application only by its own iyi.mod.
+    state.lock { |s| s.reset("applications") }.or_panic
+    no_applications = ApplicationList.parse("").or_panic
+    imp_g = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false, applications: no_applications)
+    assert imp_g.run(db_g, APPS_DB) == 6
+    ["alpha", "notag", "explicit", "itui"].each { |name| assert kind_of(db_g, "github.com/owner/#{name}") == "package" }
+    assert kind_of(db_g, "github.com/iyilang/guides") == "package"
+    assert kind_of(db_g, "github.com/owner/ccharts/v3") == "application"
+    assert dependents_of(db_g, "github.com/owner/itui") == 1
+
+    # GitHub does not answer for alpha this time, so its row is kept as it
+    # was; the list still decides its kind.
+    state.lock { |s| s.reset("keep_alpha") }.or_panic
+    only_alpha = ApplicationList.parse("github.com/owner/alpha\n").or_panic
+    imp_g2 = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false, applications: only_alpha)
+    assert imp_g2.run(db_g, APPS_DB) == 6
+    assert imp_g2.failed.includes?("repos/owner/alpha")
+    assert kind_of(db_g, "github.com/owner/alpha") == "application"
+    assert (find_by_module(db_g, "github.com/owner/alpha").or_panic || raise "alpha").description == "desc"
+    assert kind_of(db_g, "github.com/owner/notag") == "package"
+
+    # The guarded refresh the job runs takes the same list. alpha is tagged and
+    # its iyi.mod says nothing, notag has no release at all, and explicit's
+    # iyi.mod says `kind package`: the list wins in all three. A path may spell
+    # its repository in any case.
+    state.lock { |s| s.reset("applications") }.or_panic
+    listed_apps = ApplicationList.parse("# first-party\ngithub.com/owner/notag\ngithub.com/Owner/Explicit\ngithub.com/owner/alpha\ngithub.com/owner/nowhere\n").or_panic
+    apps_policy = RefreshPolicy.new(6_i64, ["github.com/owner/alpha"], ["github.com/owner/alpha"])
+    assert run_refresh(test_url("versions_apps"), "test-token", apps_policy, api_base, raw_base, false, listed_apps) == 6
+    ["alpha", "notag", "explicit"].each { |name| assert kind_of(db_g, "github.com/owner/#{name}") == "application" }
+    assert kind_of(db_g, "github.com/owner/ccharts/v3") == "application"
+    assert kind_of(db_g, "github.com/owner/itui") == "package" && kind_of(db_g, "github.com/iyilang/guides") == "package"
+    # The only module that requires itui is an application now, so nothing
+    # listed with the packages uses it.
+    assert dependents_of(db_g, "github.com/owner/itui") == 0
+    assert db_g.query_one("SELECT count(*) FROM packages WHERE kind = 'application' AND distribution = 'GitHub'", as: Int64).or_panic == 4
+    assert db_g.query_one("SELECT count(*) FROM packages WHERE kind = 'package' AND distribution = 'GitHub'", as: Int64).or_panic == 2
+
+    apps_site = RouteHandler.new(site_routes(db_g))
+    applications_page = dispatch(apps_site, "GET", "/applications").response
+    assert applications_page.status_code == 200
+    ["alpha", "ccharts/v3", "explicit", "notag"].each { |name| assert applications_page.body.includes?("<h3><a href=\"/github.com/owner/#{name}\">") }
+    assert !applications_page.body.includes?("github.com/owner/itui") && !applications_page.body.includes?("github.com/iyilang/guides")
+    assert !applications_page.body.includes?("iyi get")
+    package_listing = JSON.parse(dispatch(apps_site, "GET", "/packages.json").response.body)["packages"].as_a
+    assert package_listing.map { |entry| entry["module"].as_s } == ["github.com/iyilang/guides", "github.com/owner/itui"]
+    assert package_listing.all? { |entry| entry["kind"].as_s == "package" && entry["dependents"].as_i64 == 0 }
+    home_listing = dispatch(apps_site, "GET", "/").response.body
+    assert home_listing.includes?("<b>2</b> packages") && home_listing.includes?("<h3><a href=\"/github.com/owner/itui\">")
+    assert !home_listing.includes?("github.com/owner/notag")
+    assert !dispatch(apps_site, http_request("GET", "/search", "q=notag")).response.body.includes?("github.com/owner/notag")
+    notag_page = dispatch(apps_site, "GET", "/github.com/owner/notag").response
+    assert notag_page.status_code == 200 && notag_page.body.includes?("This is an application, not a package.")
+    # Its trail leads to the applications, though its topic is a category of packages.
+    assert notag_page.body.includes?("<a class=\"text-link\" href=\"/applications\">Applications</a> / <span aria-current=\"page\">notag</span>")
+    assert !notag_page.body.includes?("<a class=\"text-link\" href=\"/#catalog\">Packages</a>")
+
+    # A module the list stops naming is a package again, and the manifest's own
+    # directive keeps ccharts an application.
+    imp_g4 = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false, applications: no_applications)
+    assert imp_g4.run(db_g, APPS_DB) == 6
+    ["alpha", "notag", "explicit"].each { |name| assert kind_of(db_g, "github.com/owner/#{name}") == "package" }
+    assert kind_of(db_g, "github.com/owner/ccharts/v3") == "application"
+    assert dependents_of(db_g, "github.com/owner/itui") == 1
+
+    # Without a list of its own the import reads data/applications.txt, which
+    # names the first-party applications: guides has no release and an iyi.mod
+    # that says nothing, and is an application all the same.
+    imp_g5 = Importer.new(api_base, raw_base, "test-token", sleep_on_search: false)
+    assert imp_g5.run(db_g, APPS_DB) == 6
+    assert kind_of(db_g, "github.com/iyilang/guides") == "application"
+    ["alpha", "notag", "explicit", "itui"].each { |name| assert kind_of(db_g, "github.com/owner/#{name}") == "package" }
+    assert dependents_of(db_g, "github.com/owner/itui") == 1
+    db_g.exec("UPDATE packages SET kind = 'package' WHERE slug = 'guides'").or_panic
+    assert run_refresh(test_url("versions_apps"), "test-token", apps_policy, api_base, raw_base, false) == 6
+    assert kind_of(db_g, "github.com/iyilang/guides") == "application"
   done.send(nil)
 end
 
@@ -505,7 +612,7 @@ db_a.exec("UPDATE catalog_state SET refreshed_at = now() - interval '2 days'").o
 stale = dispatch(app, "GET", "/health/catalog").response
 assert stale.status_code == 503 && stale.body.includes?("\"stale\":true")
 
-[db_a, db_c, db_d, db_e, db_p].each(&.close)
+[db_a, db_c, db_d, db_e, db_p, db_g].each(&.close)
 
 
 assert env_url("IYI_PACKS_UNSET_URL_TEST", "https://api.github.com") == "https://api.github.com"

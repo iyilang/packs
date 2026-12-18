@@ -16,6 +16,8 @@ The live site is available at <https://packs.iyi.dev>.
   `make migration NAME=...`.
 - `make update` imports the iyi modules on GitHub into the catalog;
   corrections go in the `overrides` table, through a migration.
+- `data/applications.txt` names the modules that are applications, not
+  packages. `make update` applies it, and a change to it is a pull request.
 - Deploy catalog migrations before deploying a server that requires them.
   Keep migrations compatible with the server revision currently serving.
 - `make serve` runs the site at <http://localhost:3000>.

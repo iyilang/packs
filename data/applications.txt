@@ -1,0 +1,18 @@
+# The modules listed as applications.
+#
+# One module path per line, as its iyi.mod spells it: github.com/OWNER/REPO.
+# Blank lines are ignored, and so is anything after a #. Keep the lines sorted.
+#
+# A line decides the kind. A listed module is an application even when it has
+# no release, and even when its iyi.mod says `kind package`. Every other module
+# takes its kind from the iyi.mod of its newest release, and is a package when
+# that says nothing.
+#
+# The next catalog import (make update) applies a change to this file. The
+# README has the rest, under "Applications".
+
+github.com/iyilang/guides
+github.com/iyilang/modproxy
+github.com/iyilang/newsletter
+github.com/iyilang/packs
+github.com/iyilang/try

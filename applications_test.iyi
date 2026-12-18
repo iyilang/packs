@@ -1,0 +1,77 @@
+# The applications list: how data/applications.txt is read, and what the
+# committed file holds. The import and the pages it feeds are in
+# versions_test.iyi and site_test.iyi.
+module applications_test
+
+import src/application_list::{ApplicationList, ApplicationListError, repository_of}
+
+# A module path names its repository, the way `iyi get` reads it.
+assert repository_of("github.com/iyilang/guides") == "iyilang/guides"
+assert repository_of("github.com/Owner/Repo.cr") == "owner/repo.cr"
+assert repository_of("github.com/owner/repo/v2") == "owner/repo"
+assert repository_of("github.com/owner/repo/v12") == "owner/repo"
+assert repository_of("github.com/owner/v2") == "owner/v2"
+# Versions 0 and 1 live at the plain path, so /v0 and /v1 name nothing.
+assert repository_of("github.com/owner/repo/v1").nil?
+assert repository_of("github.com/owner/repo/v0").nil?
+assert repository_of("github.com/owner/repo/sub").nil?
+assert repository_of("github.com/owner/repo/v2/sub").nil?
+assert repository_of("github.com/owner").nil?
+assert repository_of("github.com/owner/").nil?
+assert repository_of("github.com//repo").nil?
+assert repository_of("github.com/owner/..").nil?
+assert repository_of("github.com/owner/re po").nil?
+assert repository_of("gitlab.com/owner/repo").nil?
+assert repository_of("owner/repo").nil?
+assert repository_of("https://github.com/owner/repo").nil?
+assert repository_of("").nil?
+
+def parsed(text : String) : ApplicationList
+  ApplicationList.parse(text).or_panic
+end
+
+# The message of the error *text* gives.
+def refused(text : String) : String
+  case result = ApplicationList.parse(text)
+  in ApplicationListError then result.message
+  in ApplicationList      then raise "expected an error for #{text.inspect}"
+  end
+end
+
+# Comments, blank lines and the space around a path are ignored; a path may
+# carry the case of its repository and a major version suffix.
+list = parsed("# applications\n\n  github.com/Owner/Alpha  # trailing comment\n\t\ngithub.com/owner/beta/v2\n")
+assert list.modules == ["github.com/Owner/Alpha", "github.com/owner/beta/v2"]
+assert list.size == 2
+assert list.application?("owner/alpha") && list.application?("OWNER/ALPHA") && list.application?("Owner/Alpha")
+assert list.application?("owner/beta")
+assert !list.application?("owner/gamma") && !list.application?("owner/alph") && !list.application?("")
+assert parsed("").size == 0 && parsed("# only a comment\n\n").size == 0
+assert !parsed("").application?("owner/alpha")
+
+# A line that names nothing in the catalog, as a typo does, is reported.
+assert list.unmatched(["owner/alpha", "owner/beta", "x/y"]).empty?
+assert list.unmatched(["OWNER/ALPHA"]) == ["github.com/owner/beta/v2"]
+assert list.unmatched([] of String) == ["github.com/Owner/Alpha", "github.com/owner/beta/v2"]
+
+# A malformed file is refused with the line to fix.
+assert refused("github.com/o/a\nnot-a-module\n") == "line 2: \"not-a-module\" is not a module path of the form github.com/OWNER/REPO"
+assert refused("# one\n\n\niyilang/guides\n") == "line 4: \"iyilang/guides\" is not a module path of the form github.com/OWNER/REPO"
+assert refused("github.com/o/a extra\n") == "line 1: expected one module path, got \"github.com/o/a extra\""
+assert refused("github.com/o/a/v1\n") == "line 1: \"github.com/o/a/v1\" is not a module path of the form github.com/OWNER/REPO"
+assert refused("github.com/o/a\ngithub.com/o/a\n") == "line 2: github.com/o/a is listed twice"
+assert refused("github.com/o/a\ngithub.com/O/A/v2\n") == "line 2: github.com/O/A/v2 is listed twice"
+
+# The committed file parses, is sorted for review, and names the first-party
+# applications. Every other line of it is a decision of its own.
+committed = ApplicationList.committed
+assert committed.modules == committed.modules.sorted_by(&.downcase)
+["github.com/iyilang/guides", "github.com/iyilang/modproxy", "github.com/iyilang/newsletter",
+ "github.com/iyilang/packs", "github.com/iyilang/try"].each do |path|
+  assert committed.modules.includes?(path)
+  assert committed.application?(repository_of(path) || "")
+end
+# A library of the same organization is not among them.
+assert !committed.application?("iyilang/db") && !committed.application?("iyilang/pg")
+
+puts "applications: the list, its parser and the committed file passed"

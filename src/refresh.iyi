@@ -4,6 +4,7 @@ import std/env::{ENV}
 import db
 import db/db/errors::{DBError}
 import miyrate/miyrate/errors::{MiyrateError}
+import src/application_list::{ApplicationList}
 import src/storage::{migrate_catalog_locked, redacted_url, redacted_message}
 import src/catalog_import::{Importer, ImportError, RefreshPolicy}
 
@@ -21,7 +22,7 @@ pub def refresh_policy(token : String) : RefreshPolicy | ImportError
   RefreshPolicy.new(min, modules, readmes)
 end
 
-pub def run_refresh(url : String, token : String, policy : RefreshPolicy, api_url : String, raw_url : String, sleep_on_search : Bool = true) : Int32 | ImportError
+pub def run_refresh(url : String, token : String, policy : RefreshPolicy, api_url : String, raw_url : String, sleep_on_search : Bool = true, applications : ApplicationList = ApplicationList.committed) : Int32 | ImportError
   if ENV["PACKS_REQUIRE_TOKEN"]? == "1" && token.empty?
     return ImportError.new("GITHUB_TOKEN is required")
   end
@@ -39,7 +40,7 @@ pub def run_refresh(url : String, token : String, policy : RefreshPolicy, api_ur
   end
   db = opened
   defer db.close
-  importer = Importer.new(api_url, raw_url, token, sleep_on_search: sleep_on_search)
+  importer = Importer.new(api_url, raw_url, token, sleep_on_search: sleep_on_search, applications: applications)
   written = importer.run(db, redacted_url(url), policy)
   return ImportError.new(redacted_message(written.message, url)) if written.is_a?(ImportError)
   audit = db.query_one("SELECT COALESCE((SELECT rolsuper::text FROM pg_roles WHERE rolname = 'packs_reader'), 'missing'), COALESCE((SELECT rolcreaterole::text FROM pg_roles WHERE rolname = 'packs_reader'), 'missing'), CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'packs_reader') AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cloudsqlsuperuser') THEN pg_has_role('packs_reader', 'cloudsqlsuperuser', 'MEMBER')::text ELSE 'missing' END", as: Tuple(String, String, String))

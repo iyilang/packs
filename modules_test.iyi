@@ -49,6 +49,18 @@ assert uses["github.com/a/b"] == 2
 assert uses["github.com/c/d"] == 1
 assert uses.size == 2
 
+# An application is not a dependent: it is not listed with the packages, and a
+# package's page lists only the packages that require it.
+used_by_packages = dependents([
+  {"requires" => "github.com/a/b", "kind" => "application"},
+  {"requires" => "github.com/a/b github.com/c/d", "kind" => "package"},
+  {"requires" => "github.com/a/b"},
+  {"requires" => "github.com/e/f", "kind" => "application"},
+])
+assert used_by_packages["github.com/a/b"] == 2
+assert used_by_packages["github.com/c/d"] == 1
+assert used_by_packages.size == 2
+
 # The repository's name, unless a standard module or another module has it.
 records = [{"name" => "Lib.cr", "repo" => "Owner/Lib.cr"}, {"name" => "json", "repo" => "a/json"}, {"name" => "x", "repo" => "a/x"}, {"name" => "X", "repo" => "b/X"}]
 names = records.map { |record| record["name"].downcase }

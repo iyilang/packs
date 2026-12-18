@@ -109,8 +109,9 @@ end
 
 pub def package_data(pack : Package, category : Category?) : String
   path = "/" + pack.module
-  trail = [{"Packages", "/"}]
-  trail << {category.name, "/categories/" + category.slug} if category
+  application = pack.kind == "application"
+  trail = application ? [{"Applications", "/applications"}] : [{"Packages", "/"}]
+  trail << {category.name, "/categories/" + category.slug} if category && !application
   trail << {pack.name, path}
   script_safe(JSON.build do |json|
     json.object do
