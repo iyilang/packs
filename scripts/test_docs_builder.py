@@ -114,7 +114,7 @@ class BuilderContractTest(unittest.TestCase):
             builder.main()
             self.assertLessEqual(len(builder.BOOT_ERROR), builder.MAX_REASON)
             self.assertIn('probe59 expected=REFUSED actual=LEAK', builder.BOOT_LOG_ERROR)
-        lines = output.getvalue().splitlines()
+        lines = [line for line in output.getvalue().splitlines() if line.startswith('docs-builder-boot-failure: ')]
         self.assertEqual(len(lines), 2)
         self.assertTrue(all('probe59 expected=REFUSED actual=LEAK' in line for line in lines))
         self.assertTrue(all(len(line) <= len('docs-builder-boot-failure: ') + builder.MAX_BOOT_LOG for line in lines))
@@ -349,7 +349,7 @@ class BuilderContractTest(unittest.TestCase):
         self.assertEqual(output.getvalue().count('actual=PROBE process-enforcement: LEAK'), 2)
         self.assertIn('boot-probe doc/scratch ok lines=1', output.getvalue())
 
-    def test_failed_case_marks_all_its_verdicts_unavailable_and_continues(self):
+    def test_failed_case_reports_one_summary_and_continues(self):
         expected = (integration.FIXTURES / 'expect-confined.txt').read_bytes().splitlines(keepends=True)
         stages = [
             (0, b''.join(expected[:1]), b''),
@@ -366,10 +366,11 @@ class BuilderContractTest(unittest.TestCase):
              mock.patch.object(builder.docs_confine, 'cleanup_failed', False), \
              mock.patch.object(builder.docs_confine, 'run', side_effect=stages) as run, \
              contextlib.redirect_stderr(output):
-            with self.assertRaisesRegex(RuntimeError, 'mismatches=30'):
+            with self.assertRaisesRegex(RuntimeError, 'mismatches=1'):
                 builder.probe(log_timings=True)
         self.assertEqual(run.call_count, 8)
-        self.assertEqual(output.getvalue().count('actual= unavailable'), 29)
+        self.assertIn('29 verdicts unavailable', output.getvalue())
+        self.assertEqual(output.getvalue().count('docs-builder-boot-failure: probe-mismatch'), 1)
         self.assertIn('boot-probe doc/scratch ok lines=1', output.getvalue())
 
     def test_cpu_watcher_is_accepted_only_with_start_and_limit_evidence(self):
@@ -567,7 +568,8 @@ class BuilderContractTest(unittest.TestCase):
         diagnostic = b'x' * 1500 + b'\n\x1b[31mError: helper failed\x1b[0m\n'
         reason = builder.probe_failure('doc', 'inspect', 125, diagnostic)
         self.assertLessEqual(len(reason.encode('ascii')), 1024)
-        self.assertTrue(reason.startswith('probe doc/inspect status=125 stderr_tail='))
+        self.assertTrue(reason.startswith('probe doc/inspect status=125 stderr_head='))
+        self.assertIn('stderr_tail=', reason)
         self.assertIn('Error: helper failed', reason)
         self.assertTrue(all(char in builder.REASON_CHARS for char in reason))
         redacted = builder.safe_reason('authorization=example-secret\nnext')

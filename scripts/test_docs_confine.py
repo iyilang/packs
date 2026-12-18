@@ -1,4 +1,7 @@
 import ast
+import contextlib
+import io
+import json
 import os
 import signal
 import subprocess
@@ -14,6 +17,48 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_snapshot_contains_bounded_process_and_filesystem_measurements(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
+            proc = Path(proc_root)
+            (proc / '123').mkdir()
+            (proc / '123/status').write_bytes(
+                b'Name:\tcompiler\xff\nState:\tS (sleeping)\nThreads:\t3\n'
+                b'VmRSS:\t245000 kB\nVmSize:\t800000 kB\nRssAnon:\t1000 kB\n')
+            (proc / '123/statm').write_text('200000 61250 1000 0 0 0 0\n')
+            with mock.patch.object(docs_confine, 'PROC', proc):
+                data = docs_confine.watcher_snapshot([123], Path(root))
+                self.assertEqual(data['pid_count'], 1)
+                self.assertEqual(data['tasks'][0]['Name'], 'compiler?')
+                self.assertEqual(data['tasks'][0]['Threads'], '3')
+                self.assertEqual(data['tasks'][0]['VmRSS'], '245000 kB')
+                self.assertTrue(data['tasks'][0]['statm'].startswith('200000 61250'))
+                self.assertIn('block_size', data['scratch_statvfs'])
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output):
+                    docs_confine.log_watcher_snapshot('inspect', 'rss', 1234, 1000, .25, [123], Path(root))
+                line = output.getvalue().strip()
+                self.assertTrue(line.startswith('docs-builder-boot-failure: watcher-snapshot '))
+                event = json.loads(line.split('watcher-snapshot ', 1)[1])
+                self.assertEqual((event['watcher'], event['measured'], event['limit']), ('rss', 1234, 1000))
+                self.assertEqual(event['case'], 'inspect')
+                self.assertLess(len(line.encode()), 256 * 1024)
+
+    def test_runtime_diagnostics_exclude_unrelated_environment(self):
+        with mock.patch.dict(os.environ, {'K_SERVICE': 'builder-c', 'K_REVISION': 'rev-1',
+                                          'SECRET_TOKEN': 'do-not-log'}, clear=True):
+            data = docs_confine.runtime_diagnostics()
+        self.assertEqual((data['service'], data['revision']), ('builder-c', 'rev-1'))
+        self.assertNotIn('do-not-log', json.dumps(data))
+        self.assertGreater(data['clock_ticks_per_second'], 0)
+        self.assertGreater(data['page_bytes'], 0)
+
+    def test_scratch_usage_reports_measured_bytes_and_entries(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            (path / 'a').write_bytes(b'x' * 10)
+            (path / 'b').write_bytes(b'x' * 20)
+            self.assertEqual(docs_confine._scratch_usage(path), (30, 2))
+
     def test_task_budget_counts_threads_and_refuses_bad_status(self):
         with tempfile.TemporaryDirectory() as root:
             proc = Path(root)
@@ -171,6 +216,9 @@ class ConfinementTest(unittest.TestCase):
             with mock.patch.object(docs_confine, 'PROC', proc), mock.patch.object(os, 'sysconf', return_value=4096):
                 self.assertEqual(docs_confine._phase_rss([10, 11]), 300 * 4096)
                 (proc / '11/statm').write_bytes(b'invalid\n')
+                with self.assertRaisesRegex(RuntimeError, 'memory record'):
+                    docs_confine._phase_rss([10, 11])
+                (proc / '11/statm').write_bytes(b'500 -1 0\n')
                 with self.assertRaisesRegex(RuntimeError, 'memory record'):
                     docs_confine._phase_rss([10, 11])
 

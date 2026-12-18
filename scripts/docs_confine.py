@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Run a docs build phase under the hosted builder's Linux confinement."""
 import ctypes
+import json
 import os
 import re
 import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import nullcontext
@@ -172,7 +174,10 @@ def _phase_rss(pids):
             fields = (PROC / str(pid) / 'statm').read_bytes().split()
             if len(fields) < 2:
                 raise RuntimeError('ambiguous process memory record')
-            total += int(fields[1]) * page_size
+            resident = int(fields[1])
+            if resident < 0:
+                raise ValueError('negative resident pages')
+            total += resident * page_size
         except FileNotFoundError:
             continue
         except ValueError as error:
@@ -185,14 +190,14 @@ def _allocated_bytes(root):
     return (fs.f_blocks - fs.f_bfree) * fs.f_frsize
 
 
-def _size_exceeded(root, pids=()):
+def _scratch_usage(root, pids=()):
     count = total = 0
     scratch_device = root.stat().st_dev
     seen = set()
     for directory, dirs, files in os.walk(root, followlinks=False):
         count += len(dirs) + len(files)
         if count > MAX_ENTRIES:
-            return True
+            return total, count
         for name in files:
             try:
                 info = os.lstat(os.path.join(directory, name))
@@ -203,7 +208,7 @@ def _size_exceeded(root, pids=()):
                 seen.add(key)
                 total += info.st_size
             if total > MAX_SCRATCH:
-                return True
+                return total, count
     # Unlinked tmpfs files retain their pages until the last descriptor closes.
     for pid in pids:
         fd_dir = PROC / str(pid) / 'fd'
@@ -223,8 +228,93 @@ def _size_exceeded(root, pids=()):
                     count += 1
                     total += info.st_size
                     if total > MAX_SCRATCH or count > MAX_ENTRIES:
-                        return True
-    return False
+                        return total, count
+    return total, count
+
+
+def _size_exceeded(root, pids=()):
+    size, count = _scratch_usage(root, pids)
+    return size > MAX_SCRATCH or count > MAX_ENTRIES
+
+
+def _diagnostic_text(path, limit=512):
+    try:
+        with open(path, 'rb') as stream:
+            data = stream.read(limit + 1)
+        text = data[:limit].decode('utf-8', 'replace')
+        return ''.join(char if 32 <= ord(char) < 127 else ' ' for char in text)
+    except OSError as error:
+        return f'unavailable errno={error.errno}'
+
+
+def runtime_diagnostics():
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity = None
+    try:
+        uname = ' '.join(os.uname())
+    except OSError:
+        uname = 'unavailable'
+    def identity(name):
+        return re.sub(r'[^A-Za-z0-9_.-]', '?', os.environ.get(name, '')[:128])
+    return {
+        'service': identity('K_SERVICE'), 'revision': identity('K_REVISION'),
+        'uname': uname[:512], 'proc_version': _diagnostic_text('/proc/version'),
+        'cpu_count': os.cpu_count(), 'affinity_count': affinity,
+        'clock_ticks_per_second': os.sysconf('SC_CLK_TCK'),
+        'page_bytes': os.sysconf('SC_PAGE_SIZE'),
+        'cgroup': _diagnostic_text('/proc/self/cgroup'),
+    }
+
+
+def watcher_snapshot(pids, root):
+    tasks = []
+    for pid in pids[:128]:
+        entry = {'pid': pid}
+        try:
+            raw = (PROC / str(pid) / 'status').read_bytes()[:16384]
+            for key in (b'Name', b'State', b'Threads', b'VmRSS', b'VmSize', b'RssAnon', b'RssShmem'):
+                matches = re.findall(rb'(?m)^' + key + rb':[ \t]*([^\n]*)', raw)
+                if len(matches) == 1:
+                    value = matches[0][:80].decode('utf-8', 'replace')
+                    entry[key.decode('ascii')] = ''.join(c if 32 <= ord(c) < 127 else '?' for c in value)
+            entry['statm'] = _diagnostic_text(PROC / str(pid) / 'statm', 160)
+        except OSError as error:
+            entry['error'] = f'errno={error.errno}'
+        tasks.append(entry)
+    try:
+        fs = os.statvfs(root)
+        filesystem = {'blocks': fs.f_blocks, 'free': fs.f_bfree, 'available': fs.f_bavail,
+                      'block_size': fs.f_frsize, 'files': fs.f_files, 'files_free': fs.f_ffree}
+    except OSError as error:
+        filesystem = {'error': f'errno={error.errno}'}
+    return {
+        'pid_count': len(pids), 'tasks': tasks, 'omitted': max(0, len(pids) - len(tasks)),
+        'scratch_statvfs': filesystem,
+        'loadavg': _diagnostic_text('/proc/loadavg', 128),
+        'uptime': _diagnostic_text('/proc/uptime', 128),
+        'memory_current': _diagnostic_text('/sys/fs/cgroup/memory.current', 128),
+        'memory_max': _diagnostic_text('/sys/fs/cgroup/memory.max', 128),
+        'memory_events': _diagnostic_text('/sys/fs/cgroup/memory.events', 512),
+        'memory_v1_usage': _diagnostic_text('/sys/fs/cgroup/memory/memory.usage_in_bytes', 128),
+        'memory_v1_limit': _diagnostic_text('/sys/fs/cgroup/memory/memory.limit_in_bytes', 128),
+    }
+
+
+def log_watcher_snapshot(case, watcher, measured, limit, elapsed, pids, root):
+    snapshot = watcher_snapshot(pids, root)
+    snapshot.update(case=case, watcher=watcher, measured=measured, limit=limit,
+                    elapsed_seconds=round(elapsed, 3))
+    expected = ((case == 'process-pressure' and watcher == 'tasks') or
+                (case == 'spin' and watcher == 'cpu-probe') or
+                (case in ('scratch', 'scratch-unlinked') and watcher.startswith('scratch')) or
+                (case == 'memory-aggregate' and watcher == 'rss'))
+    prefix = ('docs-builder-budget-test:' if expected else
+              'docs-builder-boot-failure:' if case else 'docs-builder-budget:')
+    # These records contain only resource counters and bounded process names.
+    print(prefix + ' watcher-snapshot ' +
+          json.dumps(snapshot, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
 
 
 def _scratch_exceeded(root, pids, baseline):
@@ -336,6 +426,13 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
     selector = selectors.DefaultSelector()
     failure = None
     infrastructure = None
+    watcher_summary = ''
+    active_watcher = 'setup'
+    watch_measured = None
+    watch_limit = None
+    snapshot_logged = False
+    last_pids = []
+    phase_started = started
     status = 125
     marker = b'IYI_DOCS_FETCH_STARTED\n' if action == 'fetch' else b'IYI_DOCS_COMPILER_STARTED\n'
     try:
@@ -416,7 +513,8 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     process = subprocess.Popen(launch, env=env, stdin=subprocess.DEVNULL,
                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                start_new_session=True)
-                    deadline = time.monotonic() + TIMEOUTS[action]
+                    phase_started = time.monotonic()
+                    deadline = phase_started + TIMEOUTS[action]
                     cpu_samples = {}
                     cpu_ticks = 0
                     spin_cpu_baseline = None
@@ -424,13 +522,24 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         selector.register(getattr(process, stream), selectors.EVENT_READ, stream)
                     while selector.get_map() or process.poll() is None:
                         remaining = deadline - time.monotonic()
+                        elapsed = time.monotonic() - phase_started
                         if remaining <= 0:
                             failure = 'sandbox timed out'
+                            active_watcher = 'wall'
+                            watch_measured, watch_limit = round(elapsed, 3), TIMEOUTS[action]
+                            watcher_summary = f'watcher=wall measured={elapsed:.3f} limit={TIMEOUTS[action]} elapsed={elapsed:.3f}s'
                             break
+                        active_watcher = 'uid-census'
                         pids = _uid_processes()
-                        if _phase_tasks(pids) > MAX_PHASE_TASKS:
+                        last_pids = pids
+                        active_watcher = 'tasks'
+                        tasks = _phase_tasks(pids)
+                        if tasks > MAX_PHASE_TASKS:
                             failure = 'sandbox process budget exceeded'
+                            watch_measured, watch_limit = tasks, MAX_PHASE_TASKS
+                            watcher_summary = f'watcher=tasks measured={tasks} limit={MAX_PHASE_TASKS} elapsed={elapsed:.3f}s'
                             break
+                        active_watcher = 'cpu'
                         cpu_ticks = _phase_cpu(pids, cpu_samples, cpu_ticks)
                         clock_ticks = os.sysconf('SC_CLK_TCK')
                         if _probe == 'spin' and (work / 'home/cpu-started').is_file():
@@ -438,15 +547,34 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                                 spin_cpu_baseline = cpu_ticks
                             elif cpu_ticks - spin_cpu_baseline > 2 * clock_ticks:
                                 failure = 'sandbox CPU budget exceeded'
+                                active_watcher = 'cpu-probe'
+                                watch_measured, watch_limit = cpu_ticks - spin_cpu_baseline, 2 * clock_ticks
+                                watcher_summary = f'watcher=cpu-probe measured_ticks={cpu_ticks - spin_cpu_baseline} limit_ticks={2 * clock_ticks} clock_ticks_per_second={clock_ticks} elapsed={elapsed:.3f}s'
                                 break
                         if cpu_ticks > MAX_PHASE_CPU_SECONDS * clock_ticks:
                             failure = 'sandbox CPU budget exceeded'
+                            watch_measured, watch_limit = cpu_ticks, MAX_PHASE_CPU_SECONDS * clock_ticks
+                            watcher_summary = f'watcher=cpu measured_ticks={cpu_ticks} limit_ticks={MAX_PHASE_CPU_SECONDS * clock_ticks} clock_ticks_per_second={clock_ticks} elapsed={elapsed:.3f}s'
                             break
-                        if _phase_rss(pids) > MAX_PHASE_RSS:
+                        active_watcher = 'rss'
+                        rss = _phase_rss(pids)
+                        if rss > MAX_PHASE_RSS:
                             failure = 'sandbox aggregate memory exceeded its limit'
+                            watch_measured, watch_limit = rss, MAX_PHASE_RSS
+                            watcher_summary = f'watcher=rss measured_bytes={rss} limit_bytes={MAX_PHASE_RSS} elapsed={elapsed:.3f}s'
                             break
-                        if _scratch_exceeded(root, pids, scratch_baseline):
+                        active_watcher = 'scratch'
+                        scratch_bytes, scratch_entries = _scratch_usage(root, pids)
+                        allocated = _allocated_bytes(root) - scratch_baseline
+                        if (scratch_bytes > MAX_SCRATCH or scratch_entries > MAX_ENTRIES or
+                                allocated > MAX_SCRATCH):
                             failure = 'sandbox scratch exceeded its limit'
+                            watch_measured = {'logical_bytes': scratch_bytes, 'allocated_delta_bytes': allocated,
+                                              'entries': scratch_entries}
+                            watch_limit = {'bytes': MAX_SCRATCH, 'entries': MAX_ENTRIES}
+                            watcher_summary = (f'watcher=scratch measured_bytes={scratch_bytes} '
+                                               f'allocated_delta_bytes={allocated} limit_bytes={MAX_SCRATCH} '
+                                               f'entries={scratch_entries} limit_entries={MAX_ENTRIES} elapsed={elapsed:.3f}s')
                             break
                         if not selector.get_map():
                             time.sleep(min(remaining, WATCH_INTERVAL))
@@ -465,9 +593,16 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                                 captured[stream].extend(data[:available])
                             if sizes[stream] > limits[stream]:
                                 failure = f'sandbox {stream} exceeded its output limit'
+                                active_watcher = 'output-' + stream
+                                watch_measured, watch_limit = sizes[stream], limits[stream]
+                                watcher_summary = f'watcher={active_watcher} measured_bytes={sizes[stream]} limit_bytes={limits[stream]} elapsed={time.monotonic() - phase_started:.3f}s'
                                 break
                         if failure:
                             break
+                    if failure:
+                        log_watcher_snapshot(_probe, active_watcher, watch_measured,
+                                             watch_limit, time.monotonic() - phase_started, last_pids, root)
+                        snapshot_logged = True
                     if failure and process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait(timeout=5)
@@ -502,6 +637,12 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                             captured['stderr'].extend(b'IYI_DOCS_FETCH_DENIED_ORIGIN\n')
                         if kinds & {'busy', 'budget', 'upstream_error'}:
                             infrastructure = 'egress transport failed'
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    watcher_summary = f'watcher={active_watcher} error={type(error).__name__} elapsed={time.monotonic() - phase_started:.3f}s'
+                    log_watcher_snapshot(_probe, active_watcher, type(error).__name__,
+                                         None, time.monotonic() - phase_started, last_pids, root)
+                    snapshot_logged = True
+                    raise
                 finally:
                     if process is not None and process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
@@ -542,7 +683,12 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                 infrastructure = 'egress proxy cleanup failed'
     stderr = bytes(captured['stderr'])
     if infrastructure:
-        return 125, bytes(captured['stdout']), stderr + f'docs sandbox: {infrastructure}\n'.encode()
+        if not watcher_summary:
+            watcher_summary = f'watcher={active_watcher} error=infrastructure elapsed={time.monotonic() - phase_started:.3f}s'
+        if not snapshot_logged:
+            log_watcher_snapshot(_probe, active_watcher, 'infrastructure', None,
+                                 time.monotonic() - phase_started, last_pids, SCRATCH)
+        return 125, bytes(captured['stdout']), stderr + f'docs sandbox: {infrastructure}\n{watcher_summary}\n'.encode()
     if failure:
-        return 124, bytes(captured['stdout']), stderr + (failure + '\n').encode()
+        return 124, bytes(captured['stdout']), stderr + (watcher_summary + '\n' + failure + '\n').encode()
     return status, bytes(captured['stdout']), stderr
