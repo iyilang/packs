@@ -59,6 +59,29 @@ def footer_bottom : String
   end
 end
 
+# The sub-row under the masthead, from the kit's partials: the catalog's
+# links on the left, the other pages on the right and the search between
+# them, which shows *query* on the results page. *current* is the link of
+# the page being drawn ("browse", "categories", "applications" or "about"),
+# or empty. Four links do not fit beside a centred search, so they are split
+# across the row. The `subrow` wrapper is a stopgap for the kit (see
+# public/style.css) and goes with it.
+def packs_subbar(current : String, query : String = "") : String
+  lead = subrow([{"browse", "/#catalog", "Browse packages"}, {"categories", "/#categories", "Categories"}], current)
+  finish = subrow([{"applications", "/applications", "Applications"}, {"about", "/about", "About"}], current)
+  CHROME.subbar("Package directory", lead, CHROME.search("Search packages", query), finish)
+end
+
+def subrow(links : Array({String, String, String}), current : String) : String
+  String.build do |html|
+    html << "<div class=\"subrow\"><ul class=\"iyi-subbar-links\">"
+    links.each do |link|
+      html << "<li><a href=\"" << link[1] << "\"" << (link[0] == current ? " aria-current=\"page\"" : "") << ">" << link[2] << "</a></li>"
+    end
+    html << "</ul></div>"
+  end
+end
+
 # The sort orders of a listing and their labels, the first the default:
 # the modules pushed to last on top, the standard library after them.
 SORT_LABELS = List.new([
@@ -110,6 +133,7 @@ def listing_page(db : Database, category : String, query : String, sort : String
          else
            Meta.new("iyipacks: iyi packages and modules", SITE_DESCRIPTION, "/", plain, plain ? website_data : "")
          end
+  subbar = packs_subbar(chosen ? "categories" : "browse")
   render "views/listing.eiy", "views/layout.eiy"
 end
 
@@ -136,6 +160,7 @@ def search_page(db : Database, env : Context, locator : DocsLocator) : String | 
   packages = page <= pages ? matches[(page - 1) * 10, 10] : ([] of Package)
   now = Time.utc
   meta = Meta.new(query.empty? ? "Browse modules · iyipacks" : "Search: #{query} · iyipacks", "Search the iyi package directory.", nil, false)
+  subbar = packs_subbar("", query)
   render "views/search.eiy", "views/layout.eiy"
 end
 
@@ -196,6 +221,7 @@ def module_page(db : Database, env : Context, rest : String, locator : DocsLocat
   canonical += "@" + selected.tag if explicit && selected && latest && selected.tag != latest.tag
   meta = Meta.new(clip(pack.description.empty? ? "#{pack.name} for iyi" : "#{pack.name}: #{pack.description}", 60) + " · iyipacks",
     clip(package_summary(pack, users.size)), canonical, !explicit, package_data(pack, category), page.base)
+  subbar = packs_subbar(pack.kind == "application" ? "applications" : "")
   render "views/module.eiy", "views/layout.eiy"
 end
 
@@ -235,6 +261,7 @@ def docs_page(db : Database, env : Context, rest : String, locator : DocsLocator
     env.response.content_type = "text/html; charset=utf-8"
     built_version = versions.reversed.find { |v| locator.local_has_json?(package, v) } || ""
     meta = Meta.new("Docs not built · iyipacks", "Docs are not available for this version.", nil, false)
+    subbar = packs_subbar("")
     body = render "views/docs_missing.eiy", "views/layout.eiy"
     env.halt(404, body)
     return nil
@@ -254,6 +281,7 @@ def docs_page(db : Database, env : Context, rest : String, locator : DocsLocator
   title = module_name + " · iyi API reference"
   meta = Meta.new(title, clip(description), canonical, version == versions.last, docs_data(title, description, canonical))
   body = module_content(mod, package)
+  subbar = packs_subbar("")
   render "views/docs_module.eiy", "views/layout.eiy"
 end
 
@@ -270,22 +298,26 @@ end
 def applications_page(db : Database) : String | DBError
   apps = applications(db)!
   meta = Meta.new("Applications · iyipacks", "Applications built with iyi.", "/applications")
+  subbar = packs_subbar("applications")
   render "views/applications.eiy", "views/layout.eiy"
 end
 
 def about_page(db : Database) : String | DBError
   refreshed = catalog_state(db)!
   meta = Meta.new("About iyipacks, the iyi package directory", "What iyipacks lists, how an iyi module gets listed, and where its numbers come from.", "/about")
+  subbar = packs_subbar("about")
   render "views/about.eiy", "views/layout.eiy"
 end
 
 def not_found_page : String
   meta = Meta.new("Page not found · iyipacks", "This page or package does not exist.", nil, false)
+  subbar = packs_subbar("")
   render "views/not_found.eiy", "views/layout.eiy"
 end
 
 def unavailable_page : String
   meta = Meta.new("Unavailable · iyipacks", "The catalog cannot be read right now.", nil, false)
+  subbar = packs_subbar("")
   render "views/unavailable.eiy", "views/layout.eiy"
 end
 def listing_for(db : Database, env : Context, category : String, locator : DocsLocator) : String | DBError

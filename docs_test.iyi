@@ -26,6 +26,14 @@ expected.each_with_index do |entry, i|
   assert links[i + 1].includes?(">" + entry[1] + "</a>")
 end
 assert nav.includes?("data-nav=\"docs\" aria-current=\"page\"")
+# The sub-row is the kit's partial, as on packs: the documentation's links and
+# the shared search form, which carries the query on the results page only.
+sub_row = home.body.split("<nav class=\"iyi-subbar\" aria-label=\"Documentation\">", 2)[1].split("</nav>", 2)[0]
+assert sub_row.includes?("<form class=\"iyi-search\" role=\"search\" action=\"/search\" method=\"get\">")
+assert sub_row.includes?("value=\"\" placeholder=\"Search documentation\"") && sub_row.includes?("class=\"iyi-search-key\"")
+assert home.body.split("class=\"iyi-subbar\"").size == 2 && !home.body.includes?("{{")
+searched = renderer.page("/search", "{{end}} \"json\"").body.split("<nav class=\"iyi-subbar\"", 2)[1].split("</nav>", 2)[0]
+assert searched.includes?("value=\"{{end}} &quot;json&quot;\"")
 assert home.body.includes?("github.com/iyilang/miyrate")
 assert home.body.includes?("std/json")
 
@@ -293,7 +301,7 @@ grouped_catalog = JSON.parse(%({
   ],
   "summaries":{"std/math":"`Math`: the functions.","std/json":"Curated, never shown."}
 }}))
-grouped = DocsRenderer.new(grouped_catalog, JSON.parse(%({"g":{"package":"std","compiler":"0.22.0","modules":[{"module":"json","types":[]},{"module":"math","types":[]}]}})))
+grouped = DocsRenderer.new(grouped_catalog, JSON.parse(%({"g":{"package":"std","compiler":"0.22.0","modules":[{"module":"json","types":[]},{"module":"math","types":[]}]}})), "", Chrome.load("public/chrome", "/chrome"))
 std_index = grouped.page("/std").body
 ["json", "math", "regex", "orphan", "hostile"].each { |name| assert std_index.split("href=\"/std/#{name}\"").size == 2 }
 assert std_index.includes?("The 5 modules that ship with iyi 0.22.0, in 4 groups.")

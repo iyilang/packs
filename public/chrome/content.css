@@ -1,0 +1,368 @@
+/* The content layer: the pieces of a page that every iyi property draws the
+ * same way, so a button, a heading or a block of code does not change its look
+ * when a reader crosses from one subdomain to the next.
+ *
+ * Every rule below is read out of iyi.dev's own stylesheets (src/styles/base.css,
+ * site.css and code.css) and keeps their values. Three things hold for all of it:
+ *
+ *   - Opt in by class. No bare element is restyled outside `.iyi-prose`, so a
+ *     site that has not adopted a class draws exactly what it drew before.
+ *   - Every colour, size and radius that has a token is that token. This file
+ *     declares no custom property of its own, so a consumer cannot collide
+ *     with it and `sync.sh check` has nothing new to reserve.
+ *   - `.iyi-` is the kit's. A consumer stylesheet never writes one; it puts the
+ *     class on its markup. `chrome.css` is loaded first: the `.iyi-button`
+ *     variants below build on its base. */
+
+/* Buttons ---------------------------------------------------------------- */
+
+/* Three buttons: the red one for the thing to do, the ink one for the thing to
+ * do from a footer (`.iyi-button` alone is that one), and a ghost for the
+ * second choice. All are 44px tall with the control radius. */
+.iyi-button--brand {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+.iyi-button--brand:hover {
+  color: var(--on-brand);
+  opacity: 1;
+  filter: brightness(1.08);
+}
+.iyi-button--ink {
+  background: var(--ink);
+  color: var(--paper);
+}
+.iyi-button--ghost {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--boundary);
+}
+.iyi-button--ghost:hover {
+  color: var(--ink);
+  opacity: 1;
+  border-color: var(--graphite);
+}
+/* An author `display` beats the user agent's `[hidden] { display: none }`, so a
+ * button marked hidden would stay on the page and stay clickable. */
+.iyi-button[hidden] {
+  display: none;
+}
+
+/* Type ------------------------------------------------------------------- */
+
+/* The line above a heading that names what the section is. */
+.iyi-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--brand-deep);
+}
+.iyi-eyebrow img {
+  width: 20px;
+  height: auto;
+}
+
+/* The heading scale. The display sizes are set a little wide: Mona Sans's width
+ * axis at its two stretches is what gives the headings their weight without
+ * going to black. A page's one `h1` is the first size. */
+.iyi-h1,
+.iyi-h2,
+.iyi-h3 {
+  margin: 0;
+}
+.iyi-h1 {
+  font-weight: 700;
+  font-stretch: 106%;
+  font-size: var(--step-4);
+  line-height: 1.03;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.iyi-h2 {
+  font-weight: 750;
+  font-stretch: 108%;
+  font-size: var(--step-3);
+  line-height: 1.04;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.iyi-h3 {
+  font-weight: 650;
+  font-size: 20px;
+  line-height: var(--lead-snug);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+/* Long-form prose -------------------------------------------------------- */
+
+/* The one long-form surface. Its rhythm is set on direct children, so a
+ * component dropped into a page keeps its own styling. */
+.iyi-prose > h1,
+.iyi-prose > h2,
+.iyi-prose > h3,
+.iyi-prose > h4 {
+  margin: 2.1em 0 0.6em;
+  font-weight: 700;
+  line-height: var(--lead-tight);
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.iyi-prose > h1 {
+  margin: 0 0 0.5em;
+  font-size: var(--step-4);
+  font-stretch: 106%;
+}
+.iyi-prose > h2 {
+  font-size: var(--step-2);
+  font-weight: 750;
+  font-stretch: 108%;
+}
+.iyi-prose > h3 {
+  font-size: var(--step-1);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: var(--lead-snug);
+}
+.iyi-prose > h4 {
+  font-size: var(--step-0);
+  font-weight: 640;
+  letter-spacing: -0.01em;
+  line-height: var(--lead-snug);
+}
+.iyi-prose > p {
+  margin: 0 0 1.05em;
+  max-width: var(--measure);
+  text-wrap: pretty;
+}
+.iyi-prose > ul,
+.iyi-prose > ol {
+  margin: 0 0 1.05em;
+  padding-inline-start: 1.3em;
+  max-width: var(--measure);
+}
+.iyi-prose > ul li,
+.iyi-prose > ol li {
+  margin-block-end: 0.35em;
+}
+.iyi-prose > blockquote {
+  margin: 1.4em 0;
+  padding: 0.1em 0 0.1em 1.1em;
+  border-inline-start: 2px solid var(--hairline);
+  color: var(--graphite);
+  font-style: italic;
+  max-width: calc(var(--measure) - 1.1em);
+}
+.iyi-prose > hr {
+  border: 0;
+  height: var(--hair);
+  background: var(--hairline);
+  margin: 2.2em 0;
+}
+.iyi-prose strong {
+  font-weight: 650;
+}
+/* A link inside running text is underlined: colour cannot be the only thing
+ * that marks it. */
+.iyi-prose a {
+  color: var(--brand-deep);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.iyi-prose a:hover {
+  color: var(--ink);
+}
+.iyi-prose table {
+  border-collapse: collapse;
+  margin: 0 0 1.4em;
+  font-size: var(--step--1);
+  width: 100%;
+}
+.iyi-prose th,
+.iyi-prose td {
+  border: var(--hair) solid var(--hairline);
+  padding: 0.4em 0.7em;
+  text-align: left;
+  vertical-align: top;
+}
+.iyi-prose th {
+  font-family: var(--font-mono);
+  font-size: var(--step--2);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--graphite);
+  background: var(--raise);
+}
+.iyi-prose td code {
+  white-space: normal;
+}
+
+/* Code ------------------------------------------------------------------- */
+
+/* Anything a command printed is the machine talking, so it is set in mono.
+ * Inline code stays on one line where there is room and wraps where there is
+ * not: a digest or a command in a sentence must never widen the page. */
+.iyi-prose :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  font-variant-ligatures: none;
+  background: var(--raise);
+  border: var(--hair) solid var(--hairline);
+  padding: 1px 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+@media (max-width: 52rem) {
+  .iyi-prose :not(pre) > code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* A block of code: a frame on the code ground. Put the class on a `pre`, or on a
+ * wrapper around a `pre` that has a header. A `pre` directly inside `.iyi-prose`
+ * is the same block without the class. */
+.iyi-code,
+.iyi-prose > pre {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink);
+  background: var(--code);
+  border: var(--hair) solid var(--hairline);
+  border-radius: 14px;
+  overflow: hidden;
+  margin: 0;
+  tab-size: 2;
+}
+.iyi-prose > pre {
+  margin: 0 0 1.2em;
+}
+pre.iyi-code,
+.iyi-code pre,
+.iyi-prose > pre {
+  padding: 16px 18px;
+  overflow-x: auto;
+  font-variant-ligatures: none;
+}
+.iyi-code pre {
+  margin: 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+.iyi-code code,
+.iyi-prose pre code {
+  font-family: inherit;
+  font-size: inherit;
+  font-variant-ligatures: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  white-space: pre;
+}
+
+/* A file header, because a module's path is its file's path in iyi, so the name
+ * is information and not chrome. */
+.iyi-code-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3rem 12px;
+  padding: 10px 12px 10px 16px;
+  border-bottom: var(--hair) solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--mute);
+}
+
+/* The compiler's own token classes, which is the whole vocabulary: keywords take
+ * the accent, strings the green, and everything else is ink, graphite or mute. */
+.iyi-code .k,
+.iyi-code .tok-rule {
+  font-weight: 500;
+  color: var(--brand-deep);
+}
+.iyi-code .tok-rule {
+  font-weight: 600;
+}
+.iyi-code .t,
+.iyi-code .m {
+  color: var(--ink);
+}
+.iyi-code .s {
+  color: var(--ok);
+}
+.iyi-code .n {
+  color: var(--graphite);
+}
+.iyi-code .o,
+.iyi-code .i,
+.iyi-code .c {
+  color: var(--mute);
+}
+
+/* Cards ------------------------------------------------------------------ */
+
+.iyi-card {
+  border-radius: var(--radius-lg);
+  border: var(--hair) solid var(--hairline);
+  background: var(--card);
+  overflow: hidden;
+  min-width: 0;
+}
+.iyi-card-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: var(--hair) solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--mute);
+}
+.iyi-card-body {
+  padding: 20px;
+}
+
+/* Chips ------------------------------------------------------------------ */
+
+/* A status or a tag. The plain chip is quiet; the three colours are the three
+ * tokens that carry meaning, never decoration. */
+.iyi-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  background: var(--raise);
+  color: var(--mute);
+  width: fit-content;
+}
+.iyi-chip--ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.iyi-chip--brand {
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+}
+.iyi-chip--warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.iyi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

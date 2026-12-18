@@ -138,19 +138,31 @@
   --quick: 150ms ease;
 }
 
-/* The scheme switch, and the whole of it. Nothing in either block below is a
+/* The scheme switch, and the whole of it. Nothing in any block below is a
  * colour: every value is one of the literals above.
  *
- * DARK IS THE DEFAULT ON A SCREEN, and the reader can turn it off. The first
- * block needs no script, so a reader with scripts blocked gets the dark page.
- * The masthead's switch writes `data-theme="light"` onto `<html>` and
- * remembers it, and `:not([data-theme="light"])` is what lets it.
+ * THE READER'S SYSTEM DECIDES UNTIL THE READER DOES. `<html data-theme>` has
+ * three states:
+ *
+ *   unset    nobody has chosen, so the page follows `prefers-color-scheme`.
+ *            That is CSS alone, so a first visit has no flash and a reader
+ *            with scripts blocked still gets the scheme their system asks for.
+ *   "dark"   the reader chose dark.
+ *   "light"  the reader chose light, which is the literals above as they stand.
+ *
+ * The masthead's switch writes the choice onto `<html>` and into one cookie for
+ * the whole domain, and from then on the cookie wins over the system. Anything
+ * that is not exactly "light" or "dark" counts as unset.
+ *
+ * The two dark blocks are one set of aliases written twice, because a media
+ * query cannot sit inside a selector list. `scripts/chrome.test.mjs` fails the
+ * build if they ever differ.
  *
  * `screen` is load bearing. A print is the light palette whatever the screen
  * shows, so a lesson is never printed as a solid block of toner, and
  * `print.css` needs no third set of values to keep honest. */
 @media screen {
-  :root:not([data-theme="light"]) {
+  :root[data-theme="dark"] {
     --paper: var(--paper-dark);
     --raise: var(--raise-dark);
     --card: var(--card-dark);
@@ -182,5 +194,37 @@
 
   :root[data-theme="light"] {
     color-scheme: light;
+  }
+}
+
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"], [data-theme="dark"]) {
+    --paper: var(--paper-dark);
+    --raise: var(--raise-dark);
+    --card: var(--card-dark);
+    --code: var(--code-dark);
+    --ink: var(--ink-dark);
+    --graphite: var(--graphite-dark);
+    --mute: var(--mute-dark);
+    --hairline: var(--hairline-dark);
+    --track: var(--track-dark);
+
+    --brand: var(--brand-dark);
+    --brand-deep: var(--brand-deep-dark);
+    --brand-soft: var(--brand-soft-dark);
+    --glove: var(--glove-dark);
+    --signal-deep: var(--signal-deep-dark);
+
+    --ok: var(--ok-dark);
+    --ok-soft: var(--ok-soft-dark);
+    --warn: var(--warn-dark);
+    --warn-soft: var(--warn-soft-dark);
+
+    --boundary: var(--boundary-dark);
+    --masthead: var(--masthead-dark);
+    --panel-frame: var(--panel-frame-dark);
+    --panel-shadow: var(--panel-shadow-dark);
+
+    color-scheme: dark;
   }
 }

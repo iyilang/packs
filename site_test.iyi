@@ -43,9 +43,9 @@ end
 # The package slugs of a listing's cards, in page order.
 def cards(page : String) : Array(String)
   slugs = [] of String
-  page.split("<article class=\"package\">").each_with_index do |chunk, n|
+  page.split("<article class=\"package iyi-card\">").each_with_index do |chunk, n|
     next if n == 0
-    slugs << chunk.split("<h3><a href=\"/github.com/", 2)[1].split("\"", 2)[0].split('/').last.downcase
+    slugs << chunk.split("<h3 class=\"iyi-h3\"><a href=\"/github.com/", 2)[1].split("\"", 2)[0].split('/').last.downcase
   end
   slugs
 end
@@ -57,7 +57,7 @@ end
 # The module paths an applications page links, in page order.
 def application_modules(page : String) : Array(String)
   modules = [] of String
-  page.split("<h3><a href=\"/").each_with_index do |chunk, n|
+  page.split("<h3 class=\"iyi-h3\"><a href=\"/").each_with_index do |chunk, n|
     next if n == 0
     modules << chunk.split("\"", 2)[0]
   end
@@ -82,6 +82,41 @@ expected.each_with_index do |entry, i|
 end
 assert nav.includes?("data-nav=\"packages\" aria-current=\"page\"")
 assert home.body.includes?("class=\"iyi-colophon\"")
+
+# The kit's order: the masthead, one sub-row, the one main, then the footer.
+# The sub-row is the kit's partial: the directory's links and the search form
+# every iyi property shares, GET /search with a field named q and a / hint.
+def sub_row(page : String) : String
+  page.split("<nav class=\"iyi-subbar\"", 2)[1].split("</nav>", 2)[0]
+end
+def position(text : String, part : String) : Int32
+  text.byte_index(part) || raise "missing #{part}"
+end
+body = home.body.split("<body>", 2)[1]
+assert occurrences(body, "class=\"iyi-subbar\"") == 1 && occurrences(body, "<main ") == 1
+assert position(body, "class=\"iyi-masthead\"") < position(body, "class=\"iyi-subbar\"")
+assert position(body, "class=\"iyi-subbar\"") < position(body, "<main id=\"main\"")
+assert position(body, "<main id=\"main\"") < position(body, "class=\"iyi-colophon\"")
+row = sub_row(home.body)
+assert row.starts_with?(" aria-label=\"Package directory\">")
+["<a href=\"/#catalog\" aria-current=\"page\">Browse packages</a>", "<a href=\"/#categories\">Categories</a>",
+ "<a href=\"/applications\">Applications</a>", "<a href=\"/about\">About</a>"].each { |link| assert row.includes?(link) }
+assert row.includes?("<form class=\"iyi-search\" role=\"search\" action=\"/search\" method=\"get\">")
+assert row.includes?("name=\"q\" type=\"search\" value=\"\" placeholder=\"Search packages\"")
+assert row.includes?("<kbd class=\"iyi-search-key\" aria-hidden=\"true\">/</kbd>")
+assert position(row, "Categories") < position(row, "<form") && position(row, "<form") < position(row, "Applications")
+assert !home.body.includes?("{{")
+# The current page's link is marked, and only on the page it names.
+assert sub_row(get(app, "/about")[1]).includes?("<a href=\"/about\" aria-current=\"page\">About</a>")
+assert sub_row(get(app, "/applications")[1]).includes?("<a href=\"/applications\" aria-current=\"page\">Applications</a>")
+assert sub_row(get(app, "/categories/http")[1]).includes?("<a href=\"/#categories\" aria-current=\"page\">Categories</a>")
+assert !sub_row(get(app, "/search", "q=alpha")[1]).includes?("aria-current")
+# The results page shows its query in the field, escaped, and a query that
+# spells one of the partial's slots stays text.
+assert sub_row(get(app, "/search", "q=al%22pha")[1]).includes?("value=\"al&quot;pha\"")
+slotted = sub_row(get(app, "/search", "q=%7B%7Bend%7D%7D")[1])
+assert slotted.includes?("value=\"{{end}}\"") && occurrences(slotted, ">Applications</a>") == 1
+assert sub_row(get(app, "/", "q=alpha")[1]).includes?("value=\"\"")
 assert (home.headers["Content-Security-Policy"]? || "").includes?("script-src 'self'")
 assert home.headers["X-Content-Type-Options"]? == "nosniff"
 listed = cards(home.body)
@@ -154,7 +189,7 @@ assert get(app, "/", "sort=stars")[1].includes?("<option value=\"stars\" selecte
 status, alpha = get(app, "/github.com/Owner/Alpha")
 assert status == 200
 assert alpha.includes?("Alpha &amp; corrected") && alpha.includes?("https://github.com/owner/alpha")
-assert alpha.includes?("<h1>alpha</h1>")
+assert alpha.includes?("<h1 class=\"iyi-h1\">alpha</h1>")
 assert alpha.includes?("iyi get github.com/Owner/Alpha --as alpha")
 assert !alpha.includes?("import github.com/Owner/Alpha::*")
 assert alpha.includes?("No tagged releases")
@@ -217,10 +252,10 @@ assert !alpha_head.includes?("<b>")
 assert head_of(missing).includes?("noindex") && !head_of(missing).includes?("canonical")
 
 # Links between packages: what a module requires and who requires it.
-assert alpha.includes?("<h3>Dependents</h3>") && alpha.includes?("<a href=\"/github.com/owner/beta\">Beta</a>")
+assert alpha.includes?("<h3 class=\"iyi-card-bar\">Dependents</h3>") && alpha.includes?("<a href=\"/github.com/owner/beta\">Beta</a>")
 
 # A README, rendered, with nothing of its own allowed to run.
-assert alpha.includes?("<h2>README</h2>") && alpha.includes?("<div class=\"readme\"><h2>Alpha</h2>")
+assert alpha.includes?("<h2 class=\"iyi-h3\">README</h2>") && alpha.includes?("<div class=\"readme iyi-card iyi-prose\"><h2>Alpha</h2>")
 assert alpha.includes?("<a href=\"https://github.com/owner/alpha/blob/main/docs/guide.md\" rel=\"nofollow ugc\">guide</a>")
 assert !alpha.includes?("<script>alert") && !alpha.includes?("javascript:")
 
@@ -258,10 +293,10 @@ assert !applications.includes?("iyi get") && !applications.includes?("used by")
 # web address for one, and its source. There is nothing to install.
 assert application_modules(applications) == ["github.com/owner/beta", "github.com/owner/delta"]
 assert applications.includes?("2 applications</span>")
-assert occurrences(applications, "<span class=\"badge module\">Application</span>") == 2
-assert applications.includes?("<a href=\"https://beta.example.com/\" aria-label=\"Visit site of Beta\">Visit site ↗</a>")
-assert applications.includes?("<a href=\"https://github.com/owner/beta\" aria-label=\"Source of Beta on GitHub\">Source ↗</a>")
-assert applications.includes?("<a href=\"https://github.com/owner/delta\" aria-label=\"Source of Delta on GitHub\">Source ↗</a>")
+assert occurrences(applications, "<span class=\"iyi-chip iyi-chip--brand\">Application</span>") == 2
+assert applications.includes?("<a class=\"iyi-button iyi-button--brand\" href=\"https://beta.example.com/\" aria-label=\"Visit site of Beta\">Visit site ↗</a>")
+assert applications.includes?("<a class=\"iyi-button iyi-button--ghost\" href=\"https://github.com/owner/beta\" aria-label=\"Source of Beta on GitHub\">Source ↗</a>")
+assert applications.includes?("<a class=\"iyi-button iyi-button--ghost\" href=\"https://github.com/owner/delta\" aria-label=\"Source of Delta on GitHub\">Source ↗</a>")
 assert occurrences(applications, ">Visit site ↗</a>") == 1 && !applications.includes?("javascript:")
 assert applications.includes?("<p>second</p>") && applications.includes?("<p>a &lt;b&gt;tool&lt;/b&gt;</p>")
 assert !applications.includes?("<pre>") && !applications.includes?("data-copy-text") && !applications.includes?("★")

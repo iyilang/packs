@@ -3,20 +3,26 @@ module src/chrome
 {% if !flag?(:wasm32) %}
   import std/file::{File}
 {% end %}
+import std/html::{HTML}
 
+# The website's chrome kit, vendored at public/chrome and rendered on the
+# server (public/chrome/README.md, "Rendering"): the head tags, the masthead,
+# the optional sub-row with its search form, and the footer. packs and docs
+# both draw their pages from it.
 pub struct Chrome
   getter head : String
 
-  def initialize(@head : String, @masthead : String, @footer : String)
+  def initialize(@head : String, @masthead : String, @footer : String, @subbar : String = "", @search : String = "")
   end
 
   {% if !flag?(:wasm32) %}
     def self.load(dir : String, prefix : String) : Chrome
-      placeholder = "{" + "{chrome}" + "}"
-      head = File.read("#{dir}/head.html").gsub(placeholder, prefix)
-      masthead = File.read("#{dir}/masthead.html").gsub(placeholder, prefix)
-      footer = File.read("#{dir}/footer.html").gsub(placeholder, prefix)
-      Chrome.new(head, masthead, footer)
+      Chrome.new(partial(dir, "head.html", prefix), partial(dir, "masthead.html", prefix), partial(dir, "footer.html", prefix),
+        partial(dir, "subbar.html", prefix), partial(dir, "search.html", prefix))
+    end
+
+    private def self.partial(dir : String, name : String, prefix : String) : String
+      File.read("#{dir}/#{name}").gsub("{" + "{chrome}" + "}", prefix).rstrip
     end
   {% end %}
 
@@ -37,7 +43,45 @@ pub struct Chrome
     @masthead.gsub(key, key + " aria-current=\"page\"")
   end
 
+  # The sub-row: *label* is its accessible name, *lead* and *finish* are
+  # markup the caller built (links on the left, actions on the right) and
+  # *search* is #search's form or the empty string. Empty with no kit.
+  def subbar(label : String, lead : String, search : String = "", finish : String = "") : String
+    return "" if @subbar.empty?
+    Chrome.fill(@subbar, {"label" => HTML.escape(label), "lead" => lead, "search" => search, "end" => finish})
+  end
+
+  # The sub-row's search form, `GET /search?q=`: *placeholder* is the
+  # field's label and placeholder, *query* the current query on the results
+  # page and empty elsewhere. Empty with no kit.
+  def search(placeholder : String, query : String = "") : String
+    return "" if @search.empty?
+    Chrome.fill(@search, {"placeholder" => HTML.escape(placeholder), "query" => HTML.escape(query)})
+  end
+
   def footer(bottom : String) : String
-    @footer.gsub("{{footer}}", bottom)
+    Chrome.fill(@footer, {"footer" => bottom})
+  end
+
+  # *template* with each `{{name}}` of *slots* replaced in one pass, so a
+  # value is never read again for slots: a query that spells `{{end}}` stays
+  # text. Any other `{{...}}` is left as it is. Offsets are bytes, as
+  # `String#[]` takes them.
+  def self.fill(template : String, slots : Hash(String, String)) : String
+    String.build do |html|
+      at = 0
+      while open = template.byte_index("{{", at)
+        close = template.byte_index("}}", open + 2)
+        break unless close
+        name = template[open + 2, close - open - 2]
+        if value = slots[name]?
+          html << template[at, open - at] << value
+        else
+          html << template[at, close + 2 - at]
+        end
+        at = close + 2
+      end
+      html << template[at, template.bytesize - at]
+    end
   end
 end

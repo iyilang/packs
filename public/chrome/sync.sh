@@ -5,6 +5,9 @@ source_url=https://github.com/iyilang/website
 hash_file() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
+hash_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'; else shasum -a 256 | awk '{print $1}'; fi
+}
 manifest() {
   dir=$1
   (cd "$dir" && find . -type f ! -name chrome.lock -print | LC_ALL=C sort | while IFS= read -r file; do
@@ -43,6 +46,14 @@ case "$command" in
     { printf '# iyi chrome kit\nsource %s\ncommit %s\n' "${IYI_CHROME_REPO:-$source_url}" "$commit"; manifest "$dir"; } > "$tmp"
     mv "$tmp" "$dir/chrome.lock"
     ;;
+  version)
+    # The kit's version: the first 12 hex of the digest of the manifest below,
+    # without chrome.lock (not part of the kit) and CONFORMANCE_REQUIRED (it names
+    # a version, so counting it would make that version unreachable).
+    [ "$#" -eq 2 ] || { echo 'usage: sync.sh version DIR' >&2; exit 1; }
+    dir=$2; check_dir "$dir"
+    manifest "$dir" | grep -v '  CONFORMANCE_REQUIRED$' | hash_stdin | cut -c1-12
+    ;;
   check)
     [ "$#" -ge 2 ] || { echo 'usage: sync.sh check DIR [CSS...]' >&2; exit 1; }
     dir=$2; shift 2; check_dir "$dir"
@@ -59,6 +70,7 @@ case "$command" in
     for css do
       [ -f "$css" ] || { echo "sync: missing stylesheet $css" >&2; exit 1; }
       if grep -Eq '\.iyi-|--iyi-[[:alnum:]_-]+[[:space:]]*:' "$css"; then echo "sync: reserved kit selector or token in $css" >&2; exit 1; fi
+      if grep -Eq ':root:not\([[:space:]]*\[data-theme[^],)]*light[^],)]*\][[:space:]]*\)' "$css"; then echo "sync: $css makes dark the default with :root:not([data-theme=light]); chrome/README.md has the three states" >&2; exit 1; fi
       grep -Eo -- '--[a-zA-Z0-9_-]+[[:space:]]*:' "$dir/tokens.css" "$dir/chrome.css" | sed -E 's/.*(--[a-zA-Z0-9_-]+)[[:space:]]*:/\1/' | LC_ALL=C sort -u > "$tmp/tokens"
       while IFS= read -r token; do
         if grep -Eq -- "(^|[^[:alnum:]_-])${token}[[:space:]]*:" "$css"; then echo "sync: kit token $token declared in $css" >&2; exit 1; fi
@@ -66,5 +78,5 @@ case "$command" in
     done
     echo 'sync: chrome.lock matches'
     ;;
-  *) echo 'usage: sync.sh pull REF DIR | lock DIR COMMIT | check DIR [CSS...]' >&2; exit 1;;
+  *) echo 'usage: sync.sh pull REF DIR | lock DIR COMMIT | version DIR | check DIR [CSS...]' >&2; exit 1;;
 esac

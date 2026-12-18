@@ -7,36 +7,42 @@ import src/catalog::{Package, Category}
 import src/docs_locator::{DocsLocator}
 import src/modules::{ago}
 
+# A package in a listing or a search: the kit's card, its name linking to its
+# page over the whole card, its release as a chip, its topics as chips that
+# lead to their categories, and a line of what GitHub says about it.
 pub def package_card(pack : Package, categories : Array(Category), locator : DocsLocator, now : Time) : String
   docs = locator.package_link(pack.module, pack.license)
   String.build do |html|
-    html << "<article class=\"package\"><div class=\"package-top\"><span class=\"package-icon\" aria-hidden=\"true\">" << HTML.escape(pack.slug[0, 1]) << "</span><span class=\"badge module\">" << HTML.escape(pack.version.empty? ? "No release" : pack.version) << "</span></div>"
     path = pack.module.split('/').map { |part| URI.encode_path_segment(part) }.join('/')
-    html << "<h3><a href=\"/" << HTML.escape(path) << "\">" << HTML.escape(pack.name) << "<span aria-hidden=\"true\">↗</span></a></h3><p>" << HTML.escape(pack.description) << "</p>"
+    html << "<article class=\"package iyi-card\"><div class=\"package-top\"><h3 class=\"iyi-h3\"><a href=\"/" << HTML.escape(path) << "\">" << HTML.escape(pack.name) << "</a></h3>"
+    if pack.version.empty?
+      html << "<span class=\"iyi-chip\">No release</span>"
+    else
+      html << "<span class=\"iyi-chip iyi-chip--brand\">" << HTML.escape(pack.version) << "</span>"
+    end
+    html << "</div><p class=\"package-about\">" << HTML.escape(pack.description) << "</p>"
+    topics = String.build do |chips|
+      if pack.category == "~uncategorized"
+        chips << "<a class=\"iyi-chip\" href=\"/categories/~uncategorized#catalog\">Uncategorized</a>"
+      else
+        categories.each do |topic|
+          if pack.topics.split.any? { |name| name.downcase == topic.slug }
+            chips << "<a class=\"iyi-chip\" href=\"/categories/" << HTML.escape(URI.encode_path_segment(topic.slug)) << "#catalog\">" << HTML.escape(topic.name) << "</a>"
+          end
+        end
+      end
+    end
+    html << "<div class=\"package-topics iyi-chips\">" << topics << "</div>" unless topics.empty?
     stats = ["★ #{pack.stars}"]
     used = pack.dependents || 0
     stats << "used by #{used}" unless used == 0
     pushed = pack.pushed || ""
     stats << "updated #{ago(pushed, now)}" unless pushed.empty?
-    html << "<p class=\"package-stats\">" << HTML.escape(stats.join(" · ")) << "</p><div class=\"package-bottom\">"
-    if pack.category == "~uncategorized"
-      html << "<a href=\"/categories/~uncategorized#catalog\">Uncategorized</a>"
-    else
-      categories.each do |topic|
-        if pack.topics.split.any? { |name| name.downcase == topic.slug }
-          html << "<a href=\"/categories/" << HTML.escape(URI.encode_path_segment(topic.slug)) << "#catalog\">" << HTML.escape(topic.name) << "</a>"
-        end
-      end
+    html << "<p class=\"package-meta\">" << HTML.escape(stats.join(" · "))
+    if docs
+      html << " · <a href=\"" << HTML.escape(docs[0]) << "\" aria-label=\"Docs for " << HTML.escape(pack.name) << "\">Docs</a>"
     end
-    unless docs.nil? && pack.license.empty?
-      html << "<span class=\"package-links\">"
-      if docs
-        html << "<a href=\"" << HTML.escape(docs[0]) << "\" aria-label=\"Docs for " << HTML.escape(pack.name) << "\">Docs</a>"
-        html << " · " unless pack.license.empty?
-      end
-      html << HTML.escape(pack.license) unless pack.license.empty?
-      html << "</span>"
-    end
-    html << "</div></article>"
+    html << " · " << HTML.escape(pack.license) unless pack.license.empty?
+    html << "</p></article>"
   end
 end

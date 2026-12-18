@@ -69,9 +69,9 @@ assert status == 404 && failed.includes?("Documentation generation failed.")
   assert get(app, invalid)[0] == 404
 end
 overview = get(app, base)[1]
-assert overview.includes?("<h1>db</h1>") && overview.includes?("Read the API docs")
+assert overview.includes?("<h1 class=\"iyi-h1\">db</h1>") && overview.includes?("Read the API docs")
 assert !overview.includes?("package-icon")
-assert overview.includes?("3 versions") && overview.includes?("badge-latest")
+assert overview.includes?("3 versions") && overview.includes?("<span class=\"iyi-chip\">latest</span>")
 old_module = get(app, base + "@v0.5.0")[1]
 assert old_module.includes?("noindex, follow") && old_module.includes?("href=\"https://packs.iyi.dev/github.com/iyilang/db@v0.5.0\"")
 latest_module = get(app, base + "@v0.6.0")[1]

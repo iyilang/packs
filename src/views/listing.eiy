@@ -1,47 +1,49 @@
 <section class="hero">
-<div>
-<div class="eyebrow"><span class="dot"></span>THE IYI PACKAGE DIRECTORY</div>
-<h1>Find an iyi package.<br>Or write <em>the next one.</em></h1>
-<p>Discover community modules on GitHub, and browse them by topic.</p>
-<div class="hero-links">
-<a class="text-link" href="#catalog">Explore the collection<span>↓</span></a>
-</div>
+<p class="iyi-eyebrow"><img src="/chrome/mascot-28.webp" srcset="/chrome/mascot-28@2x.webp 2x" alt="" width="20" height="20">The iyi package directory</p>
+<h1 class="iyi-h1">Find an iyi package.<br>Or write the next one.</h1>
+<p class="lead">Discover community modules on GitHub, and browse them by topic.</p>
+<div class="actions">
+<a class="iyi-button iyi-button--brand" href="#catalog">Explore the collection</a>
+<a class="iyi-button iyi-button--ghost" href="/about#add-your-package">Add your package</a>
 </div>
 </section>
 
 <div class="stats">
 <span><b><%= total %></b> packages</span>
+<span><b><%= categories.size %></b> categories</span>
 <% if refreshed -%>
 <span>Catalog refreshed <%= ago(refreshed.refreshed_at, now) %></span>
 <% end -%>
-<span><b><%= categories.size %></b> categories</span>
-<span><span class="dot"></span> Served by iyi</span>
+<span>Served by iyi</span>
 <span class="stats-note">A small ecosystem. A good beginning.</span>
 </div>
 
 <section id="catalog" class="catalog">
-<aside id="categories">
-<div class="eyebrow">BROWSE BY CATEGORY</div>
-<a class="category-link<%= category.empty? ? " active" : "" %>" href="/#catalog"><span>⊞ &nbsp; All packages</span><span><%= total %></span></a>
+<aside id="categories" class="categories" aria-labelledby="categories-title">
+<h2 class="iyi-eyebrow" id="categories-title">Browse by category</h2>
+<ul class="category-list">
+<li><a class="category-link" href="/#catalog"<%= raw(category.empty? ? " aria-current=\"page\"" : "") %>><span>All packages</span><span class="count"><%= total %></span></a></li>
 <% categories.each do |c| -%>
-<a class="category-link<%= category == c.slug ? " active" : "" %>" href="/categories/<%= c.slug %>#catalog"><span><%= c.name %></span><span><%= c.count %></span></a>
+<li><a class="category-link" href="/categories/<%= c.slug %>#catalog"<%= raw(category == c.slug ? " aria-current=\"page\"" : "") %>><span><%= c.name %></span><span class="count"><%= c.count %></span></a></li>
 <% end -%>
-<div class="aside-note">
-<span>↗</span>
+</ul>
+<div class="aside-note iyi-card">
+<div class="iyi-card-body">
 <h3>Made for builders.</h3>
 <p>Community modules, with their GitHub numbers and topics.</p>
 <a href="/about">About this directory →</a>
+</div>
 </div>
 </aside>
 
 <div class="results">
 <div class="section-title">
-<h2 id="results-title"><%= category.empty? ? "Discover packages" : category_name(categories, category) %></h2>
+<h2 class="iyi-h3" id="results-title"><%= category.empty? ? "Discover packages" : category_name(categories, category) %></h2>
 <span id="results-count"><%= packages.size %> packages</span>
 </div>
 
 <form class="filters" id="filters" action="/#catalog" method="get">
-<label class="search"><span>⌕</span><input id="search" name="q" value="<%= query %>" placeholder="Search packages…" aria-label="Search packages"><kbd>/</kbd></label>
+<label class="filter-field"><span class="iyi-visually-hidden">Filter packages</span><input id="filter" name="q" type="search" value="<%= query %>" placeholder="Filter packages…" autocomplete="off" spellcheck="false"></label>
 <select name="category" aria-label="Category">
 <option value="">All categories</option>
 <% categories.each do |c| -%>
@@ -53,10 +55,10 @@
 <option value="<%= option[0] %>"<%= sort == option[0] ? " selected" : "" %>><%= option[1] %></option>
 <% end -%>
 </select>
-<button type="submit" formaction="/search">Search →</button>
+<button class="filter-button" type="submit">Filter</button>
 </form>
 
-<div class="catalog-note"><span class="dot"></span>Numbers from GitHub, as imported. No invented popularity scores.</div>
+<p class="catalog-note">Numbers from GitHub, as imported. No invented popularity scores.</p>
 
 <div class="package-grid" id="package-grid">
 <% packages.each do |pack| -%>
@@ -66,9 +68,9 @@
 
 <% if packages.empty? -%>
 <div class="empty" id="empty">
-<h3>No packages found.</h3>
+<h3 class="iyi-h3">No packages found.</h3>
 <p>Try another search or clear your filters.</p>
-<a class="button" href="/#catalog">Clear filters ↗</a>
+<a class="iyi-button iyi-button--ghost" href="/#catalog">Clear filters</a>
 </div>
 <% end -%>
 </div>
