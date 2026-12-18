@@ -162,6 +162,56 @@ class ConfinementTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'ambiguous process thread count'):
                     docs_confine._phase_tasks([10, 11])
 
+    @staticmethod
+    def _write_task(proc, pid, state=b'S', threads=1):
+        entry = proc / str(pid)
+        entry.mkdir()
+        (entry / 'status').write_bytes(
+            b'Name:\ttask\nState:\t' + state + b' (state)\nTgid:\t' + str(pid).encode() +
+            b'\nTracerPid:\t0\nUid:\t20001\t20001\t20001\t20001\nGid:\t0\nThreads:\t' +
+            str(threads).encode() + b'\n')
+        fields = [b'0'] * 20
+        fields[0], fields[11], fields[12], fields[19] = b'S', b'7', b'3', b'50'
+        (entry / 'stat').write_bytes(b'%d (task) ' % pid + b' '.join(fields))
+        (entry / 'statm').write_bytes(b'10 5 0 0 0 0 0\n')
+
+    def test_scans_skip_processes_that_exit_mid_scan(self):
+        # Linux reports a task that exited after readdir as ENOENT; reads of
+        # its status, stat and statm can instead fail with ESRCH, and gVisor
+        # also does so from open(). Neither may fail a build or probe phase.
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            self._write_task(proc, 101)
+            self._write_task(proc, 102)
+            real = Path.read_bytes
+            def read_bytes(path):
+                if path.parent.name == '102':
+                    raise ProcessLookupError(3, 'No such process')
+                return real(path)
+            with mock.patch.object(docs_confine, 'PROC', proc), mock.patch.object(Path, 'read_bytes', read_bytes):
+                self.assertEqual(docs_confine._uid_processes(), [101])
+                self.assertEqual(docs_confine._phase_tasks([101, 102]), 1)
+                self.assertEqual(docs_confine._phase_cpu([101, 102], {}, 0), 10)
+                self.assertEqual(docs_confine._phase_rss([101, 102]), 5 * os.sysconf('SC_PAGE_SIZE'))
+                self.assertEqual(docs_confine._survivor_details([102]), '102:vanished')
+
+    def test_exited_thread_group_is_not_an_ambiguous_thread_count(self):
+        # gVisor reports `Threads: 0` for a task that exited after the census.
+        with tempfile.TemporaryDirectory() as root:
+            proc = Path(root)
+            self._write_task(proc, 10, threads=4)
+            self._write_task(proc, 11, state=b'Z', threads=0)
+            with mock.patch.object(docs_confine, 'PROC', proc), mock.patch.object(docs_confine.time, 'sleep'):
+                self.assertEqual(docs_confine._phase_tasks([10, 11]), 4)
+                # A process that is still live with no thread count is not an exit.
+                (proc / '11/status').write_bytes((proc / '11/status').read_bytes().replace(b'Z (state)', b'S (state)'))
+                with self.assertRaisesRegex(RuntimeError, 'ambiguous process thread count'):
+                    docs_confine._phase_tasks([10, 11])
+                # Mid-exit: still running with no threads, gone on the fresh read.
+                (proc / '11/status').write_bytes((proc / '11/status').read_bytes().replace(b'S (state)', b'R (state)'))
+                with mock.patch.object(docs_confine.time, 'sleep', side_effect=lambda _: (proc / '11/status').unlink()):
+                    self.assertEqual(docs_confine._phase_tasks([10, 11]), 4)
+
     def test_cpu_samples_charge_deltas_and_distinguish_reused_pids(self):
         with tempfile.TemporaryDirectory() as root:
             proc = Path(root)
