@@ -397,10 +397,15 @@ def log_phase_diagnostics(case, action, stage, elapsed, pids, root, stderr, lead
         thread_budget = 128
         for pid in pids[:128]:
             details = _process_diagnostics(pid, thread_budget)
-            thread_budget -= len(details['threads'])
-            details.update(case=case, action=action, stage=stage)
+            threads = details.pop('threads')
+            thread_budget -= len(threads)
+            details.update(case=case, action=action, stage=stage, threads_reported=len(threads))
             print('docs-builder-phase-process: ' +
                   json.dumps(details, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+            for thread in threads:
+                thread.update(pid=pid, case=case, action=action, stage=stage)
+                print('docs-builder-phase-thread: ' +
+                      json.dumps(thread, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
         cache = _cache_diagnostics(root)
         cache.update(case=case, action=action, stage=stage)
         print('docs-builder-phase-cache: ' +

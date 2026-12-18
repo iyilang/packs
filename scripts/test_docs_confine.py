@@ -66,6 +66,24 @@ class ConfinementTest(unittest.TestCase):
             self.assertEqual(data['entries'][0]['bytes'], 1)
             self.assertIn('mtime_ns', data['entries'][0])
 
+    def test_phase_snapshot_splits_thread_logs_into_bounded_lines(self):
+        details = {'pid': 123, 'fds': [], 'threads': [
+            {'tid': 124, 'wchan': 'futex', 'status': 'x' * 2048, 'stat': '', 'syscall': ''},
+            {'tid': 125, 'wchan': 'wait', 'status': 'x' * 2048, 'stat': '', 'syscall': ''},
+        ]}
+        with tempfile.TemporaryDirectory() as root, \
+             mock.patch.object(docs_confine, 'watcher_snapshot', return_value={}), \
+             mock.patch.object(docs_confine, '_process_diagnostics', return_value=details), \
+             mock.patch.object(docs_confine, '_cache_diagnostics', return_value={'entries': []}):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                docs_confine.log_phase_diagnostics('check', 'check', '20s', 20, [123],
+                                                  Path(root), b'', None)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(sum(line.startswith('docs-builder-phase-process: ') for line in lines), 1)
+        self.assertEqual(sum(line.startswith('docs-builder-phase-thread: ') for line in lines), 2)
+        self.assertTrue(all(len(line.encode()) < 256 * 1024 for line in lines))
+
     def test_phase_snapshot_explains_captured_stderr_scope(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(docs_confine, 'watcher_snapshot', return_value={}), \
              mock.patch.object(docs_confine, '_cache_diagnostics', return_value={'entries': []}):
