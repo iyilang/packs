@@ -8,6 +8,7 @@ import std/text
 import db/db/core::{Database, Connection}
 import db/db/errors::{DBError}
 import db/db/value::{DBValue}
+import src/application_list::{ApplicationList}
 import src/catalog::{Package}
 import src/github::{rate_limited?, token_refused?}
 import src/modules::{gettable?, module_install, major_version, requirements, select_versions, dependents, module_slug, one_per_repo, moved_slugs}
@@ -138,7 +139,9 @@ end
 
 # Update fetched modules, their version rows, and moved slugs in one
 # transaction. Rows that were not fetched, including kept and user-created
-# rows, keep their data and version rows untouched.
+# rows, keep their data and version rows untouched, except that a kept row
+# takes the kind its record carries: the applications list decides it even
+# when GitHub did not answer for the module this time.
 pub def write_modules(
   db : Database,
   records : Array(Hash(String, String)),
@@ -161,7 +164,10 @@ pub def replace_modules(
     conn.exec("UPDATE packages SET repo = $1 WHERE distribution = 'GitHub' AND lower(repo) = lower($2) AND NOT EXISTS (SELECT 1 FROM packages WHERE lower(repo) = lower($3))", current, old, current)!
   end
   records.each do |record|
-    next if record["kept"]? == "1"
+    if record["kept"]? == "1"
+      conn.exec("UPDATE packages SET kind = $1 WHERE distribution = 'GitHub' AND lower(repo) = lower($2) AND kind <> $1", record["kind"]? || "package", record["repo"])!
+      next
+    end
     conn.exec(INSERT, args: row(record))!
     slug = record["slug"]
     conn.exec("DELETE FROM versions WHERE slug = $1", slug)!
@@ -210,8 +216,11 @@ pub class Importer
   getter failed : Array(String)
   getter refused : Array(String)
   getter sleep_on_search : Bool
+  getter applications : ApplicationList
 
-  def initialize(api_url : String = "https://api.github.com", raw_url : String = "https://raw.githubusercontent.com", @token : String = "", @sleep_on_search : Bool = true)
+  # *applications* names the modules that are applications whatever their tags
+  # and their iyi.mod say; the default is data/applications.txt.
+  def initialize(api_url : String = "https://api.github.com", raw_url : String = "https://raw.githubusercontent.com", @token : String = "", @sleep_on_search : Bool = true, @applications : ApplicationList = ApplicationList.committed)
     @api_url = api_url.rstrip('/') + "/"
     @raw_url = raw_url.rstrip('/') + "/"
     @failed = [] of String
@@ -614,6 +623,15 @@ pub class Importer
       end
     end
     records = one_per_repo(records)
+
+    # The applications list decides the kind of the modules it names, over
+    # their tags and their iyi.mod, those kept from the last run included.
+    records.each do |record|
+      record["kind"] = "application" if @applications.application?(record["repo"])
+    end
+    @applications.unmatched(records.map { |record| record["repo"] }).each do |path|
+      STDERR.puts "update: #{path} is in the applications list, but no such module is in the catalog"
+    end
 
     # An override names a repository; a renamed one's no longer applies.
     seeds.each do |seed|

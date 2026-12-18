@@ -132,6 +132,7 @@ dependency resolution or compilation.
 |---|---|
 | `/` | Every package, the most recently pushed first; `?q=`, `?category=` and `?sort=` (`packages`, `name`, `reverse`, `stars`, `used`, `updated`) search, filter and sort |
 | `/categories/:slug` | One category |
+| `/applications` | The applications: programs built with iyi, each with its site and its source |
 | `/packages/:slug` | Redirects to the module page, including for renamed slugs |
 | `/github.com/OWNER/REPO[@VERSION]` | Module page with installation, dependencies, releases, and README |
 | `/github.com/OWNER/REPO[@VERSION]/-/index.md` | Module page as Markdown |
@@ -228,13 +229,14 @@ topic `iyi`; those named in `overrides`; and the modules of the last
 import. It keeps a repository, archived or not, whose `iyi.mod` says
 `module github.com/OWNER/REPO` for itself, or `github.com/OWNER/REPO/vN` for
 major version N of 2 or more, as `iyi get` requires; that leaves out
-applications, whose `iyi.mod` names no repository, and forks that only copy
+programs whose `iyi.mod` names no repository, and forks that only copy
 a module. For each it records `default_branch`, the repository's numbers,
 the up to 50 newest `vMAJOR.MINOR.PATCH` tags of the module's major
 version (0 or 1 without a suffix) in `versions` (with each tag's commit
 SHA, its `iyi.mod`, and its tag date when authenticated or for the latest
 tag only without a token), the number of contributors (up to 100), and the
-modules its `iyi.mod` requires, from which "used by" is counted. The
+modules its `iyi.mod` requires, from which "used by" is counted (the
+packages that require a module, see Applications). The
 category comes from the repository's topics, or is `other`.
 module or a standard module has that name.
 
@@ -264,6 +266,49 @@ never shows half an import.
 
 Downloads are not counted: `iyi get` fetches from git, which no one can see.
 
+### Applications
+
+A module is a package or an application. An application is a program built
+with iyi, to run or to visit rather than to depend on. The catalog keeps the
+kind in `packages.kind`, and the site keeps the two apart. An application is
+listed on `/applications`, with a link to its source and, when its GitHub
+repository names a homepage, to its site. It has no install command. It is
+left out of the package listing, the categories, the counts,
+the search, `/packages.json`, the sitemap, `/llms.txt`, "used by" and the
+generated documentation. Its own page, `/github.com/OWNER/REPO`, stays. "Used
+by" counts the packages whose `iyi.mod` requires a module, so an application
+that requires one does not add to its count.
+
+The kind of a module comes from two places, in this order:
+
+1. `data/applications.txt` names the modules that are applications: one
+   module path per line, as its `iyi.mod` spells it (`github.com/OWNER/REPO`),
+   with blank lines and `#` comments allowed. A listed module is an
+   application whatever its tags and its `iyi.mod` say: when it has no
+   release, and when its `iyi.mod` says `kind package`. The list is a decision
+   of this repository, so a change to it is a pull request. It names the
+   first-party applications of iyi.dev: guides, modproxy, newsletter, packs
+   and try.
+2. Otherwise the `iyi.mod` of the module's newest release decides, with
+   `kind application` or `kind package`. A module without the directive, or
+   without a release, is a package.
+
+`make update` applies the list on every run, to a module GitHub answered for
+and to one it did not (a module kept from the last run takes the new kind
+too). A module whose line is removed is read from its `iyi.mod` again on the
+next import GitHub answers for it. The import says on standard error when a
+line names no module in the catalog, as a mistyped path does. `update` reads
+the file when it is
+built, and the binary carries it, so the catalog job needs no data directory
+at run time.
+
+The directive needs a compiler that accepts it. iyi 0.22.0 rejects `kind` in
+an `iyi.mod`, and [iyilang/iyi#355](https://github.com/iyilang/iyi/pull/355)
+adds it, so until a release carries that change the list is how an
+application is declared. After that release a module can declare
+`kind application` in its own `iyi.mod` and cut a tag, the next import reads
+it, and its line in the list can go.
+
 ## Validation
 
 ```sh
@@ -287,13 +332,15 @@ and the 503 page when the catalog cannot be read.
 - `src/catalog.iyi`: the row types and the queries.
 - `src/site.iyi`: the routes, the pages and their helpers.
 - `src/modules.iyi`: the import rules, and the dates shown.
+- `src/application_list.iyi`: `data/applications.txt`, read when the program is built.
 - `src/github.iyi`: which of GitHub's refusals stop the import.
 - `src/seo.iyi`: page metadata, JSON-LD, the sitemap and robots.txt.
 - `src/markdown.iyi`: READMEs as HTML.
 - `src/views/`: the `.eiy` templates.
 - `db/migrations/`: the schema and the hand-written catalog.
+- `data/applications.txt`: the modules that are applications, not packages.
 - `public/`: CSS, JavaScript, the logo and the link preview card, served as static files.
-- `modules_test.iyi`, `github_test.iyi`, `markdown_test.iyi`, `site_test.iyi`: the tests.
+- `modules_test.iyi`, `github_test.iyi`, `markdown_test.iyi`, `site_test.iyi`, `applications_test.iyi`: the tests.
 
 ## Design
 

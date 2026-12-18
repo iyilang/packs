@@ -1,0 +1,111 @@
+module src/application_list
+
+import std/text
+import src/modules::{major_version}
+
+# The modules this directory lists as applications: the lines of
+# data/applications.txt. The file is read when a program that imports this
+# module is built, so the binary carries it and the catalog job needs no data
+# directory at run time. README.md ("Applications") says what a line decides.
+
+# The text of data/applications.txt as it was when this program was built.
+COMMITTED = {{ read_file("#{__DIR__}/../data/applications.txt") }}
+
+pub class ApplicationListError
+  getter message : String
+
+  def initialize(@message : String)
+  end
+
+  def to_s : String
+    @message
+  end
+end
+
+impl Error for ApplicationListError
+  def message : String
+    @message
+  end
+end
+
+# A GitHub owner or repository name: letters, digits, `-`, `_` and `.`, other
+# than `.` and `..` themselves.
+def name?(part : String) : Bool
+  return false if part.empty? || part == "." || part == ".."
+  part.chars.all? { |c| c.ascii_alphanumeric? || c == '-' || c == '_' || c == '.' }
+end
+
+# The repository (OWNER/REPO, in lower case) of the module at *path*, which
+# is github.com/OWNER/REPO, or github.com/OWNER/REPO/vN for major version N of
+# 2 or more; nil for any other string.
+pub def repository_of(path : String) : String?
+  parts = path.split('/')
+  return nil unless parts.size == 3 || parts.size == 4
+  return nil unless parts[0] == "github.com"
+  return nil if parts.size == 4 && major_version(path).nil?
+  return nil unless name?(parts[1]) && name?(parts[2])
+  (parts[1] + "/" + parts[2]).downcase
+end
+
+pub class ApplicationList
+  # The listed module paths as written, in file order.
+  getter modules : Array(String)
+
+  def initialize(@modules : Array(String), @repositories : Array(String))
+  end
+
+  def size : Int32
+    @modules.size
+  end
+
+  # Whether the module of the repository *repo* (OWNER/REPO, in any case) is
+  # listed. A line names the repository by its module path, so a major
+  # version suffix on either side changes nothing.
+  def application?(repo : String) : Bool
+    @repositories.includes?(repo.downcase)
+  end
+
+  # The listed module paths whose repository is none of *repos* (OWNER/REPO,
+  # in any case): lines that name nothing in the catalog, as a typo does.
+  def unmatched(repos : Array(String)) : Array(String)
+    known = repos.map(&.downcase)
+    missing = [] of String
+    @modules.each_with_index do |path, index|
+      missing << path unless known.includes?(@repositories[index])
+    end
+    missing
+  end
+
+  # The list in *text*: one module path per line, a # starting a comment.
+  # The first line that is no module path, or repeats one, is an error.
+  def self.parse(text : String) : ApplicationList | ApplicationListError
+    modules = [] of String
+    repositories = [] of String
+    number = 0
+    text.each_line do |line|
+      number += 1
+      fields = line.split('#', 2)[0].split
+      next if fields.empty?
+      if fields.size != 1
+        return ApplicationListError.new("line #{number}: expected one module path, got #{line.strip.inspect}")
+      end
+      path = fields[0]
+      repository = repository_of(path)
+      unless repository
+        return ApplicationListError.new("line #{number}: #{path.inspect} is not a module path of the form github.com/OWNER/REPO")
+      end
+      if repositories.includes?(repository)
+        return ApplicationListError.new("line #{number}: #{path} is listed twice")
+      end
+      modules << path
+      repositories << repository
+    end
+    ApplicationList.new(modules, repositories)
+  end
+
+  # The list this program was built with. The file is checked by the tests,
+  # so a malformed one stops the build there, never the import.
+  def self.committed : ApplicationList
+    ApplicationList.parse(COMMITTED).or_panic
+  end
+end

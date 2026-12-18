@@ -146,10 +146,13 @@ pub def latest_version(tags : Array(String), major : Int32?) : String?
   best
 end
 
-# How many of *records* require each module path.
+# How many of *records* require each module path. An application is not
+# counted: it is not listed with the packages, and a package's page lists
+# only the packages that require it.
 pub def dependents(records : Array(Hash(String, String))) : Hash(String, Int32)
   counts = {} of String => Int32
   records.each do |record|
+    next if record["kind"]? == "application"
     record["requires"].split.uniq.each do |path|
       counts[path.downcase] = (counts[path.downcase]? || 0) + 1
     end

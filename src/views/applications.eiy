@@ -1,9 +1,15 @@
-<section class="detail">
+<section class="detail applications">
 <h1>Applications</h1>
-<p>Applications built with iyi.</p>
+<p class="lead">Programs built with iyi. Each one links to its site, where it has one, and to its source on GitHub.</p>
 <% if apps.empty? %><p>No applications have been listed yet.</p><% else %>
-<ul class="link-list">
-<% apps.each do |app| %><li><h2><a href="/<%= app.module %>"><%= app.name %></a></h2><p><%= app.description %></p><a href="<%= app.source %>">View repository</a></li><% end %>
-</ul>
+<div class="section-title"><h2>All applications</h2><span><%= apps.size %> <%= apps.size == 1 ? "application" : "applications" %></span></div>
+<div class="package-grid">
+<% apps.each do |app| %><article class="package application">
+<div class="package-top"><span class="package-icon" aria-hidden="true"><%= app.slug[0, 1] %></span><span class="badge module">Application</span></div>
+<h3><a href="/<%= app.module %>"><%= app.name %><span aria-hidden="true">↗</span></a></h3>
+<p><%= app.description.empty? ? "No description on the GitHub repository." : app.description %></p>
+<div class="package-bottom"><% if app.homepage.starts_with?("https://") || app.homepage.starts_with?("http://") %><a href="<%= app.homepage %>" aria-label="Visit site of <%= app.name %>">Visit site ↗</a><% else %><span></span><% end %><a href="<%= app.source %>" aria-label="Source of <%= app.name %> on GitHub">Source ↗</a></div>
+</article><% end %>
+</div>
 <% end %>
 </section>
