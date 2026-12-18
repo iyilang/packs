@@ -61,10 +61,9 @@ def safe_reason(text, limit=MAX_REASON):
 
 
 def probe_failure(action, case, status, stderr):
-    prefix = f'probe {action}/{case} status={status} stderr_tail='
-    text = stderr[-MAX_REASON:].decode('utf-8', 'replace')
-    tail = safe_reason(text)
-    return prefix + tail[-(MAX_REASON - len(prefix)):]
+    head = safe_reason(stderr[:128].decode('utf-8', 'replace'), 128)
+    tail = safe_reason(stderr[-512:].decode('utf-8', 'replace'), 512)
+    return safe_reason(f'probe {action}/{case} status={status} stderr_head={head} stderr_tail={tail}', MAX_REASON)
 
 
 def log_failure(reason):
@@ -111,11 +110,12 @@ def probe(*, log_timings=False):
     mismatches = []
     pieces = []
 
-    def mismatch(action, case, wanted, actual):
-        item = safe_reason(f'{action}/{case} expected={wanted[:120]} actual={actual[:120]}', 256)
+    def mismatch(action, case, wanted, actual, *, detail=False):
+        item = safe_reason(f'{action}/{case} expected={wanted[:120]} actual={actual[:1024 if detail else 120]}',
+                           1280 if detail else 256)
         mismatches.append(item)
         if log_timings:
-            print('boot-probe-mismatch ' + item, file=sys.stderr, flush=True)
+            print('docs-builder-boot-failure: probe-mismatch ' + item, file=sys.stderr, flush=True)
 
     def check_case(action, case, status, output, stderr, started, passed):
         expected = segments[(action, case)]
@@ -125,10 +125,8 @@ def probe(*, log_timings=False):
         elif len(actual) > 128:
             actual[-1] = b'<additional lines omitted>'
         if not passed:
-            mismatch(action, case, 'successful probe',
-                     probe_failure(action, case, status, stderr))
-            for want in expected:
-                mismatch(action, case, want.decode('utf-8', 'replace'), '<unavailable>')
+            mismatch(action, case, f'successful probe ({len(expected)} verdicts unavailable)',
+                     probe_failure(action, case, status, stderr), detail=True)
         else:
             for i in range(max(len(expected), len(actual))):
                 want = expected[i] if i < len(expected) else b'<end>'
@@ -165,7 +163,7 @@ def probe(*, log_timings=False):
                        b'sandbox process budget exceeded' in stderr)
         if not pressure_ok:
             mismatch('doc', 'process-pressure', 'parent process budget refusal',
-                     probe_failure('doc', 'process-pressure', status, stderr))
+                     probe_failure('doc', 'process-pressure', status, stderr), detail=True)
         if log_timings:
             verdict = 'ok' if pressure_ok else 'mismatch'
             print(f'boot-probe doc/process-pressure {verdict} lines=0 '
@@ -396,6 +394,13 @@ def initialize_boot():
     global BOOTING, BOOT_ERROR, BOOT_LOG_ERROR
     started = time.monotonic()
     try:
+        try:
+            runtime = docs_confine.runtime_diagnostics()
+            print('docs-builder-runtime: ' + json.dumps(runtime, ensure_ascii=True, separators=(',', ':')),
+                  file=sys.stderr, flush=True)
+        except Exception as error:
+            print('docs-builder-runtime: ' + safe_reason(f'diagnostics unavailable: {type(error).__name__}'),
+                  file=sys.stderr, flush=True)
         startup()
     except Exception as error:
         BOOT_LOG_ERROR = safe_reason(error, MAX_BOOT_LOG)
