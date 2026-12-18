@@ -49,7 +49,7 @@ pub def module_content(mod : Any, package : String) : String
   String.build do |html|
     api = mod["api"]
     [{"Types", "types"}, {"Functions", "functions"}, {"Implementations", "impls"}].each do |section|
-      html << "<h2>" << section[0] << "</h2>"
+      html << "<h2 class=\"iyi-h3\">" << section[0] << "</h2>"
       api[section[1]].as_a.each { |item| render_entry(html, item, package) }
     end
   end
@@ -64,8 +64,8 @@ def render_entry(html : String::Builder, node : Any, package : String) : Nil
       doc = doc_text(node, "doc")
       html << "<article class=\"docs-entry\">"
       html << "<h3>" << HTML.escape(name) << "</h3>" unless name.empty? || !rendered.empty?
-      html << "<span class=\"badge\">Protected</span>" if doc_text(node, "visibility") == "protected"
-      html << "<pre><code>" << HTML.escape(rendered) << "</code></pre>" unless rendered.empty?
+      html << "<span class=\"iyi-chip\">Protected</span>" if doc_text(node, "visibility") == "protected"
+      html << "<pre class=\"iyi-code\"><code>" << HTML.escape(rendered) << "</code></pre>" unless rendered.empty?
       unless doc.empty?
         escaped_tags = doc.gsub("<", "&lt;").gsub(">", "&gt;")
         html << render_markdown(escaped_tags, "https://" + package + "/").gsub("&amp;lt;", "&lt;").gsub("&amp;gt;", "&gt;")

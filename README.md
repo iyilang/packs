@@ -132,6 +132,7 @@ dependency resolution or compilation.
 |---|---|
 | `/` | Every package, the most recently pushed first; `?q=`, `?category=` and `?sort=` (`packages`, `name`, `reverse`, `stars`, `used`, `updated`) search, filter and sort |
 | `/categories/:slug` | One category |
+| `/search` | Search results: `?q=` with `?sort=`, `?license=`, `?min_stars=`, `?topic=`, `?has_docs=` and `?page=`; the sub-row's search form submits here |
 | `/applications` | The applications: programs built with iyi, each with its site and its source |
 | `/packages/:slug` | Redirects to the module page, including for renamed slugs |
 | `/github.com/OWNER/REPO[@VERSION]` | Module page with installation, dependencies, releases, and README |
@@ -146,10 +147,47 @@ dependency resolution or compilation.
 | `/health` | `ok` when the catalog can be read, 503 otherwise |
 
 The addresses of the old static site (`/packages/http/index.html`, ...)
-redirect to these. Every page works without JavaScript; `public/app.js`
-adds the `/` search shortcut and applies a filter as soon as it is chosen.
+redirect to these. Every page works without JavaScript; the kit's
+`chrome.js` gives `/` to the sub-row's search field, and `public/app.js`
+applies a filter as soon as it is chosen and wires the Copy buttons.
 Every response carries a Content Security Policy, and every value a
 template prints is HTML-escaped.
+
+## The look
+
+Every iyi property draws its masthead, sub-row, footer, type, buttons, code
+blocks, cards and chips from one kit that the website owns.
+`public/chrome/` is a copy of it at the commit named in
+`public/chrome/chrome.lock`; packs and docs both render from it. Never edit
+it: pull a website commit, then check it.
+
+```sh
+sh public/chrome/sync.sh pull COMMIT public/chrome
+sh public/chrome/sync.sh check public/chrome public/style.css public/docs-assets/docs.css
+```
+
+`src/chrome.iyi` renders the partials on the server: the head tags, the
+masthead with its current key, the footer, and the sub-row
+(`subbar.html`) with its search form (`search.html`). The sub-row's search
+is `GET /search?q=` on both sites and shows the query on the results page.
+packs puts the catalog's links on the left of it (Browse packages,
+Categories) and its other pages on the right (Applications, About); docs
+puts its three links on the left.
+
+`public/style.css` holds only where the directory's pages put things: the
+catalog, the filters, a package card, the module page, the version picker
+and the application cards. The look itself goes on the markup as the kit's
+classes (`iyi-h1`, `iyi-eyebrow`, `iyi-button--brand`, `iyi-code`,
+`iyi-card`, `iyi-chip`, `iyi-prose`, ...). `sync.sh check` refuses a
+stylesheet that writes a kit selector, declares a kit token or makes dark
+the default; with no colour of its own, the site follows the reader's
+system until they flip the scheme, and their choice from then on.
+
+`.subrow` in both stylesheets is a stopgap for the kit at website
+`89973bb`, whose sub-row links never shrink: each group of links scrolls in
+its column instead of running under the search. Remove it and its wrapper
+when the kit handles that. At 320 pixels the kit's footer links are wider
+than the page; that is the kit's to fix as well.
 
 ## Search engines
 

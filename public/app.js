@@ -1,7 +1,8 @@
-// Search, filters and sorting run on the server: the form is a plain GET.
-// Adds the `/` search shortcut, filter auto-submit, `[data-copy-text]` copy
-// buttons with an execCommand fallback, outside-click and Escape dismissal for
-// `details.version-picker`, and keyboard focusability for overflowing blocks.
+// Search, filters and sorting run on the server: every form is a plain GET.
+// The kit's chrome.js gives `/` to the sub-row's search field. This adds filter
+// auto-submit, `[data-copy-text]` copy buttons with an execCommand fallback,
+// outside-click and Escape dismissal for `details.version-picker`, and keyboard
+// focusability for overflowing blocks.
 function copyText(text) {
   const fallback = () => {
     const textarea = document.createElement('textarea');
@@ -37,21 +38,6 @@ function markScrollables() {
 }
 
 document.addEventListener('keydown', event => {
-  if (
-    event.key === '/' &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey &&
-    (!document.activeElement ||
-      (!['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) &&
-        !document.activeElement.isContentEditable))
-  ) {
-    const search = document.querySelector('#search') || document.querySelector('.search-input');
-    if (search) {
-      event.preventDefault();
-      search.focus();
-    }
-  }
   if (event.key === 'Escape') {
     for (const picker of document.querySelectorAll('details.version-picker[open]')) {
       const inside = picker.contains(document.activeElement);

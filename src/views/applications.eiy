@@ -1,14 +1,19 @@
-<section class="detail applications">
-<h1>Applications</h1>
-<p class="lead">Programs built with iyi. Each one links to its site, where it has one, and to its source on GitHub.</p>
-<% if apps.empty? %><p>No applications have been listed yet.</p><% else %>
-<div class="section-title"><h2>All applications</h2><span><%= apps.size %> <%= apps.size == 1 ? "application" : "applications" %></span></div>
-<div class="package-grid">
-<% apps.each do |app| %><article class="package application">
-<div class="package-top"><span class="package-icon" aria-hidden="true"><%= app.slug[0, 1] %></span><span class="badge module">Application</span></div>
-<h3><a href="/<%= app.module %>"><%= app.name %><span aria-hidden="true">↗</span></a></h3>
+<section class="hero">
+<p class="iyi-eyebrow"><img src="/chrome/mascot-28.webp" srcset="/chrome/mascot-28@2x.webp 2x" alt="" width="20" height="20">Applications</p>
+<h1 class="iyi-h1">Programs built with iyi.</h1>
+<p class="lead">Each one links to its site, where it has one, and to its source on GitHub.</p>
+</section>
+<section class="applications">
+<% if apps.empty? %><p class="quiet">No applications have been listed yet.</p><% else %>
+<div class="section-title"><h2 class="iyi-h3">All applications</h2><span><%= apps.size %> <%= apps.size == 1 ? "application" : "applications" %></span></div>
+<div class="application-grid">
+<% apps.each do |app| %><article class="application iyi-card">
+<div class="iyi-card-bar"><span class="iyi-chip iyi-chip--brand">Application</span><span class="application-path"><%= app.module %></span></div>
+<div class="iyi-card-body application-body">
+<h3 class="iyi-h3"><a href="/<%= app.module %>"><%= app.name %></a></h3>
 <p><%= app.description.empty? ? "No description on the GitHub repository." : app.description %></p>
-<div class="package-bottom"><% if app.homepage.starts_with?("https://") || app.homepage.starts_with?("http://") %><a href="<%= app.homepage %>" aria-label="Visit site of <%= app.name %>">Visit site ↗</a><% else %><span></span><% end %><a href="<%= app.source %>" aria-label="Source of <%= app.name %> on GitHub">Source ↗</a></div>
+<div class="actions"><% if app.homepage.starts_with?("https://") || app.homepage.starts_with?("http://") %><a class="iyi-button iyi-button--brand" href="<%= app.homepage %>" aria-label="Visit site of <%= app.name %>">Visit site ↗</a><% end %><a class="iyi-button iyi-button--ghost" href="<%= app.source %>" aria-label="Source of <%= app.name %> on GitHub">Source ↗</a></div>
+</div>
 </article><% end %>
 </div>
 <% end %>

@@ -1,0 +1,4 @@
+# The kit version every live property must serve. Empty until all of them have synced.
+# While no version is named here, or the one named is not the current kit, the nightly
+# scripts/chrome-live.mjs reports kit drift and does not fail on it.
+# Name the current version: node scripts/chrome-live.mjs --version

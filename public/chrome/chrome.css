@@ -134,15 +134,25 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
   stroke-linejoin: round;
 }
 
-/* The mark names the press, not the state: a dark page offers the sun. */
-.iyi-scheme-toggle .iyi-to-dark {
+/* The mark names the press, not the state: a dark page offers the sun and a
+ * light page the moon. A page is dark under a stored dark and, with nothing
+ * stored, under a dark system: the two states tokens.css makes dark. */
+.iyi-scheme-toggle .iyi-to-light {
   display: none;
 }
-:root[data-theme="light"] .iyi-scheme-toggle .iyi-to-dark {
+:root[data-theme="dark"] .iyi-scheme-toggle .iyi-to-dark {
+  display: none;
+}
+:root[data-theme="dark"] .iyi-scheme-toggle .iyi-to-light {
   display: block;
 }
-:root[data-theme="light"] .iyi-scheme-toggle .iyi-to-light {
-  display: none;
+@media screen and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"], [data-theme="dark"]) .iyi-scheme-toggle .iyi-to-dark {
+    display: none;
+  }
+  :root:not([data-theme="light"], [data-theme="dark"]) .iyi-scheme-toggle .iyi-to-light {
+    display: block;
+  }
 }
 
 .iyi-bars {
@@ -314,6 +324,7 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
 .iyi-subbar-inner { max-width: calc(var(--page) + 2 * var(--edge)); margin: 0 auto; padding: 0 var(--edge); min-height: 52px; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,24rem) minmax(0,1fr); align-items: center; gap: 12px; }
 .iyi-subbar-lead { grid-column: 1; display: flex; align-items: center; gap: 12px; }
 .iyi-subbar-inner:not(:has(.iyi-search)) .iyi-subbar-lead { grid-column: 1 / -1; }
+@media (min-width: 961px) { .iyi-subbar-inner:not(:has(.iyi-search)):has(.iyi-subbar-end) .iyi-subbar-lead { grid-column: 1 / 3; } }
 .iyi-subbar-links { display: flex; align-items: center; gap: 2px; list-style: none; margin: 0; padding: 0; }
 .iyi-subbar-links a { display: block; padding: 8px 11px; border-radius: var(--radius); font: 500 14px var(--font-text); color: var(--graphite); text-decoration: none; white-space: nowrap; }
 .iyi-subbar-links a:hover, .iyi-subbar-links a[aria-current=page] { color: var(--ink); background: var(--raise); text-decoration: none; }
@@ -321,7 +332,13 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
 .iyi-search-input, .iyi-search-button { height: 36px; border: var(--hair) solid var(--boundary); border-radius: var(--radius); font: 14px var(--font-text); color: var(--ink); background: var(--card); }
 .iyi-search-input { min-width: 0; flex: 1; padding: 0 10px; }
 .iyi-search-button { padding: 0 12px; cursor: pointer; }
-.iyi-subbar-end { grid-column: 3; justify-self: end; }
+.iyi-search-field { position: relative; display: flex; flex: 1; min-width: 0; }
+.iyi-search-field .iyi-search-input { padding-inline-end: 34px; }
+.iyi-search-key { position: absolute; inset-inline-end: 9px; top: 50%; transform: translateY(-50%); padding: 1px 6px; border: var(--hair) solid var(--hairline); border-radius: 5px; background: var(--raise); color: var(--mute); font: 500 11px/1.4 var(--font-mono); pointer-events: none; }
+.iyi-search-input:focus + .iyi-search-key, .iyi-search-input:not(:placeholder-shown) + .iyi-search-key { display: none; }
+@media (hover: none) { .iyi-search-key { display: none; } }
+.iyi-subbar-end { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: 8px; }
+.iyi-subbar-end:empty { display: none; }
 .iyi-subbar--sticky { position: sticky; top: var(--iyi-masthead-h); z-index: 19; background: var(--masthead); backdrop-filter: saturate(1.4) blur(16px); -webkit-backdrop-filter: saturate(1.4) blur(16px); }
-@media (max-width: 960px) { .iyi-subbar-inner { grid-template-columns: minmax(0,1fr); } .iyi-subbar-lead, .iyi-search, .iyi-subbar-end { grid-column: 1; } }
+@media (max-width: 960px) { .iyi-subbar-inner { grid-template-columns: minmax(0,1fr); padding-block: 8px; } .iyi-subbar-lead, .iyi-search, .iyi-subbar-end { grid-column: 1; } .iyi-subbar-end { justify-self: start; } }
 @media print { .iyi-skip, .iyi-masthead, .iyi-subbar, .iyi-colophon-links { display: none; } }

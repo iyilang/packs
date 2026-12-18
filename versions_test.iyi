@@ -564,14 +564,14 @@ group do |g|
     apps_site = RouteHandler.new(site_routes(db_g))
     applications_page = dispatch(apps_site, "GET", "/applications").response
     assert applications_page.status_code == 200
-    ["alpha", "ccharts/v3", "explicit", "notag"].each { |name| assert applications_page.body.includes?("<h3><a href=\"/github.com/owner/#{name}\">") }
+    ["alpha", "ccharts/v3", "explicit", "notag"].each { |name| assert applications_page.body.includes?("<h3 class=\"iyi-h3\"><a href=\"/github.com/owner/#{name}\">") }
     assert !applications_page.body.includes?("github.com/owner/itui") && !applications_page.body.includes?("github.com/iyilang/guides")
     assert !applications_page.body.includes?("iyi get")
     package_listing = JSON.parse(dispatch(apps_site, "GET", "/packages.json").response.body)["packages"].as_a
     assert package_listing.map { |entry| entry["module"].as_s } == ["github.com/iyilang/guides", "github.com/owner/itui"]
     assert package_listing.all? { |entry| entry["kind"].as_s == "package" && entry["dependents"].as_i64 == 0 }
     home_listing = dispatch(apps_site, "GET", "/").response.body
-    assert home_listing.includes?("<b>2</b> packages") && home_listing.includes?("<h3><a href=\"/github.com/owner/itui\">")
+    assert home_listing.includes?("<b>2</b> packages") && home_listing.includes?("<h3 class=\"iyi-h3\"><a href=\"/github.com/owner/itui\">")
     assert !home_listing.includes?("github.com/owner/notag")
     assert !dispatch(apps_site, http_request("GET", "/search", "q=notag")).response.body.includes?("github.com/owner/notag")
     notag_page = dispatch(apps_site, "GET", "/github.com/owner/notag").response

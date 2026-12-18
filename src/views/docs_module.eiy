@@ -1,11 +1,11 @@
 <section class="detail docs">
-<nav class="breadcrumbs"><a href="/<%= pack.module %>"><%= pack.name %></a> / <%= module_name %></nav>
-<h1><%= module_name %></h1>
-<p><%= version %></p>
+<nav class="breadcrumbs" aria-label="Breadcrumb"><a class="text-link" href="/<%= pack.module %>"><%= pack.name %></a> / <span aria-current="page"><%= module_name %></span></nav>
+<h1 class="iyi-h1"><%= module_name %></h1>
+<p><span class="iyi-chip iyi-chip--brand"><%= version %></span></p>
 <% unless version == versions.last -%>
 <p>You are reading <%= version %>. <a href="/<%= pack.module %>/<%= module_name %>">Read the latest version</a>.</p>
 <% end -%>
 <%= raw(body) %>
-<h2>Versions</h2>
-<ul><% versions.each do |v| %><li><a href="/<%= pack.module %>@<%= v %>/<%= module_name %>"><%= v %></a></li><% end %></ul>
+<h2 class="iyi-h3">Versions</h2>
+<ul class="code-list"><% versions.each do |v| %><li><a href="/<%= pack.module %>@<%= v %>/<%= module_name %>"><%= v %></a></li><% end %></ul>
 </section>

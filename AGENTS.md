@@ -20,5 +20,12 @@ The live site is available at <https://packs.iyi.dev>.
   packages. `make update` applies it, and a change to it is a pull request.
 - Deploy catalog migrations before deploying a server that requires them.
   Keep migrations compatible with the server revision currently serving.
+- The look is the website's chrome kit, vendored at `public/chrome` and
+  rendered by `src/chrome.iyi` (masthead, sub-row with its search form,
+  footer). Never edit the kit: pull it with `sync.sh` (README.md, "The
+  look"). Put the kit's classes on the markup; `public/style.css` and
+  `public/docs-assets/docs.css` only place things and never write an
+  `.iyi-` selector or a kit token.
 - `make serve` runs the site at <http://localhost:3000>.
-- `make check` and `make test` must pass.
+- `make check` and `make test` must pass, and so must
+  `sh public/chrome/sync.sh check public/chrome public/style.css public/docs-assets/docs.css`.

@@ -1,5 +1,5 @@
 <section class="detail docs">
-<h1>Docs are not built for <%= pack.name %> <%= version %></h1>
-<pre><code><%= reason %></code></pre>
-<% unless built_version.empty? %><a href="/<%= pack.module %>@<%= built_version %>">Read the newest built version</a><% end %>
+<h1 class="iyi-h1">Docs are not built for <%= pack.name %> <%= version %></h1>
+<pre class="iyi-code"><code><%= reason %></code></pre>
+<% unless built_version.empty? %><p class="actions"><a class="iyi-button iyi-button--ghost" href="/<%= pack.module %>@<%= built_version %>">Read the newest built version</a></p><% end %>
 </section>
