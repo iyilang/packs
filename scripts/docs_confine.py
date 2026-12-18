@@ -259,7 +259,7 @@ def runtime_diagnostics():
     def identity(name):
         return re.sub(r'[^A-Za-z0-9_.-]', '?', os.environ.get(name, '')[:128])
     return {
-        'service': identity('K_SERVICE'), 'revision': identity('K_REVISION'),
+        'K_SERVICE': identity('K_SERVICE'), 'K_REVISION': identity('K_REVISION'),
         'uname': uname[:512], 'proc_version': _diagnostic_text('/proc/version'),
         'cpu_count': os.cpu_count(), 'affinity_count': affinity,
         'clock_ticks_per_second': os.sysconf('SC_CLK_TCK'),
@@ -303,7 +303,11 @@ def watcher_snapshot(pids, root):
 
 
 def log_watcher_snapshot(case, watcher, measured, limit, elapsed, pids, root):
-    snapshot = watcher_snapshot(pids, root)
+    try:
+        snapshot = watcher_snapshot(pids, root)
+    except Exception as error:
+        # Diagnostics must not replace the original budget verdict.
+        snapshot = {'pid_count': len(pids), 'snapshot_error': type(error).__name__}
     snapshot.update(case=case, watcher=watcher, measured=measured, limit=limit,
                     elapsed_seconds=round(elapsed, 3))
     expected = ((case == 'process-pressure' and watcher == 'tasks') or
@@ -313,8 +317,11 @@ def log_watcher_snapshot(case, watcher, measured, limit, elapsed, pids, root):
     prefix = ('docs-builder-budget-test:' if expected else
               'docs-builder-boot-failure:' if case else 'docs-builder-budget:')
     # These records contain only resource counters and bounded process names.
-    print(prefix + ' watcher-snapshot ' +
-          json.dumps(snapshot, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+    try:
+        print(prefix + ' watcher-snapshot ' +
+              json.dumps(snapshot, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def _scratch_exceeded(root, pids, baseline):

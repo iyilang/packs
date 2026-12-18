@@ -564,6 +564,18 @@ class BuilderContractTest(unittest.TestCase):
                 self.assertEqual(run.call_count, 1)
                 self.assertEqual(run.call_args.kwargs['_probe'], 'cache-exec')
 
+    def test_probe_failure_retains_head_tail_and_watcher_values(self):
+        stderr = (b'no-egress: verified in-process\n' + b'x' * 5000 +
+                  b'\nwatcher=rss measured_bytes=1200000000 limit_bytes=1073741824 elapsed=0.5s\n'
+                  b'sandbox aggregate memory exceeded its limit\n')
+        reason = builder.probe_failure('doc', 'inspect', 124, stderr)
+        self.assertIn('stderr_head=no-egress: verified', reason)
+        self.assertIn('stderr_tail=', reason)
+        self.assertIn('watcher=rss measured_bytes=1200000000', reason)
+        self.assertIn('limit_bytes=1073741824', reason)
+        self.assertIn('sandbox aggregate memory exceeded its limit', reason)
+        self.assertLessEqual(len(reason), builder.MAX_REASON)
+
     def test_probe_error_keeps_sanitized_tail_and_status(self):
         diagnostic = b'x' * 1500 + b'\n\x1b[31mError: helper failed\x1b[0m\n'
         reason = builder.probe_failure('doc', 'inspect', 125, diagnostic)

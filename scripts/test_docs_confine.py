@@ -43,11 +43,20 @@ class ConfinementTest(unittest.TestCase):
                 self.assertEqual(event['case'], 'inspect')
                 self.assertLess(len(line.encode()), 256 * 1024)
 
+    def test_snapshot_failure_does_not_hide_budget_verdict(self):
+        output = io.StringIO()
+        with mock.patch.object(docs_confine, 'watcher_snapshot', side_effect=RuntimeError('cannot inspect')), \
+             contextlib.redirect_stderr(output):
+            docs_confine.log_watcher_snapshot('inspect', 'cpu', 301, 300, 1.0, [1], Path('/scratch'))
+        event = json.loads(output.getvalue().split('watcher-snapshot ', 1)[1])
+        self.assertEqual(event['snapshot_error'], 'RuntimeError')
+        self.assertEqual((event['watcher'], event['measured'], event['limit']), ('cpu', 301, 300))
+
     def test_runtime_diagnostics_exclude_unrelated_environment(self):
         with mock.patch.dict(os.environ, {'K_SERVICE': 'builder-c', 'K_REVISION': 'rev-1',
                                           'SECRET_TOKEN': 'do-not-log'}, clear=True):
             data = docs_confine.runtime_diagnostics()
-        self.assertEqual((data['service'], data['revision']), ('builder-c', 'rev-1'))
+        self.assertEqual((data['K_SERVICE'], data['K_REVISION']), ('builder-c', 'rev-1'))
         self.assertNotIn('do-not-log', json.dumps(data))
         self.assertGreater(data['clock_ticks_per_second'], 0)
         self.assertGreater(data['page_bytes'], 0)
