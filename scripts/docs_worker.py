@@ -25,6 +25,7 @@ import urllib.request
 from docs_discover import SHA, list_remote, parse_module, parse_version, version_sort_key
 from docs_db import Database
 from docs_catalog_build import result_id
+from docs_publication import STD_CATEGORIES
 
 MAX_ARCHIVE = 24 * 1024 * 1024
 LIMITS = {"record.json": 1024 * 1024, "exports.json": 16 * 1024 * 1024,
@@ -355,7 +356,7 @@ def run_publisher(payload, timeout=300, command=None):
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
     try:
-        out, _ = process.communicate(json.dumps(payload).encode(), timeout=timeout)
+        out, err = process.communicate(json.dumps(payload).encode(), timeout=timeout)
     except subprocess.TimeoutExpired as error:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -364,7 +365,10 @@ def run_publisher(payload, timeout=300, command=None):
         process.communicate()
         raise TimeoutError("publication deadline exceeded") from error
     if process.returncode != 0:
-        raise RuntimeError("publication subprocess failed")
+        # The child's last lines name the cause, such as a standard library group
+        # check that refused the publication; its stderr would otherwise be lost.
+        detail = err.decode("utf-8", "replace").strip()[-2048:]
+        raise RuntimeError("publication subprocess failed" + (": " + detail if detail else ""))
     result = _json(out)
     if not isinstance(result, dict) or type(result.get("published")) is not bool:
         raise ValueError("invalid publisher response")
@@ -397,7 +401,8 @@ def publish_child():
         result = publish(payload["bucket"], payload["std_dir"], payload["catalog_source"],
                          payload["target"], payload["plan_path"], payload["results_dir"],
                          payload["image"], pin_generation=payload["pin_generation"],
-                         expected_generation=payload["expected_generation"])
+                         expected_generation=payload["expected_generation"],
+                         categories=STD_CATEGORIES)
     sys.stdout.write(json.dumps(result, separators=(",", ":")))
 
 
@@ -869,7 +874,8 @@ class Worker:
             return self.publisher(payload["bucket"], self.root / "std", payload["catalog_source"],
                                   payload["target"], plan_path, results_dir, self.pipeline,
                                   gcs=self.store, publisher=str(self.root / "bin" / "docs_publish"),
-                                  pin_generation=pin, expected_generation=expected_generation)
+                                  pin_generation=pin, expected_generation=expected_generation,
+                                  categories=STD_CATEGORIES)
         return run_publisher(payload, timeout=timeout)
 
     def fenced_publish(self, plan_path=None, results_dir=None, pin=None, timeout=300, expected_generation=0,

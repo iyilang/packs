@@ -1,10 +1,15 @@
+import contextlib
+import copy
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -12,7 +17,49 @@ from docs_gcs import GCS, GcsError
 from docs_remote_publish import publish, publish_filtered
 from docs_store_mirror import mirror
 from fake_gcs import FakeGCS
+from fake_std import COMPILER, write_std
 import docs_publication
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@contextlib.contextmanager
+def renderer(store):
+    """Serve a mirrored store with the docs renderer on loopback and yield its port."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = dict(os.environ, DOCS_DIR=str(store), PORT=str(port), IYI_WEB_ENV="production")
+    with tempfile.TemporaryFile() as log:
+        process = subprocess.Popen([str(ROOT / "bin" / "docs")], cwd=ROOT, env=env, stdout=log,
+                                   stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 60
+            while True:
+                if process.poll() is not None:
+                    log.seek(0)
+                    raise AssertionError("docs renderer exited: " + log.read().decode(errors="replace"))
+                try:
+                    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        connection.request("GET", "/health")
+                        if connection.getresponse().status == 200:
+                            break
+                    finally:
+                        connection.close()
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    raise AssertionError("docs renderer did not start")
+                time.sleep(0.1)
+            yield port
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 class RemotePublicationTest(unittest.TestCase):
@@ -23,19 +70,15 @@ class RemotePublicationTest(unittest.TestCase):
         self.client = GCS("test", endpoint=self.server.endpoint, token=lambda: "test")
         self.std = self.root / "std"
         self.std.mkdir()
-        raw = b'{"package":"std","compiler":"0.22.0","modules":[{"module":"std/json","api":{}}]}'
-        (self.std / "exports.json").write_bytes(raw)
-        (self.std / "std.json").write_text(json.dumps({
-            "compiler": {"version": "0.22.0", "sha256": "a" * 64},
-            "export": {"sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)},
-            "modules": [{"module": "std/json", "status": "built", "summary": "JSON.", "imports": []}]}))
+        # The modules the packaged groups place, which is what the worker's image ships.
+        self.categories = write_std(self.std)
         self.module = "github.com/o/p"
         self.image = "c" * 64
         self.plan = {"schema": 1, "modules": [{"module": self.module, "repo": "o/p", "name": "p", "description": "", "latest": None, "discovery": {"status": "complete"}, "listed": False, "versions": []}]}
         self.plan_path = self.root / "plan.json"
         self.results = self.root / "results"
         self.results.mkdir()
-        self.publisher = Path(__file__).resolve().parent.parent / "bin/docs_publish"
+        self.publisher = ROOT / "bin/docs_publish"
         self.reader = self.publisher.with_name("docs_read_current")
 
     def tearDown(self):
@@ -210,6 +253,74 @@ class RemotePublicationTest(unittest.TestCase):
             mirror(self.client, self.root / "bad")
         with self.assertRaisesRegex(ValueError, "invalid current pointer"):
             mirror(self.client, self.root / "bad2", b"index/../x.json " + b"a" * 64 + b"\n")
+
+    def test_publication_carries_the_packaged_groups_and_summaries(self):
+        first = self.run_publish()
+        standard = self.assert_mirror(first["generation"])["std"]
+        groups = self.categories["categories"]
+        self.assertGreater(len(groups), 1, "a single group renders no group count")
+        self.assertEqual(standard["categories"], groups)
+        self.assertEqual(standard["summaries"], self.categories["summaries"])
+        self.assertEqual(sorted(name for group in standard["categories"] for name in group["modules"]),
+                         sorted(module["module"] for module in standard["modules"]))
+
+    def test_publication_without_usable_groups_fails_and_writes_nothing(self):
+        stale = copy.deepcopy(self.categories)
+        stale["categories"][0]["modules"].pop()
+        ungrouped = self.root / "ungrouped.json"
+        ungrouped.write_text(json.dumps(stale))
+        cases = ((None, ValueError, "needs its categories file"),
+                 (self.root / "missing.json", FileNotFoundError, "missing.json"),
+                 (ungrouped, ValueError, "is in no category"))
+        for categories, error, pattern in cases:
+            with self.subTest(categories=categories), self.assertRaisesRegex(error, pattern):
+                self.run_publish(categories=categories)
+            self.assertIsNone(self.client.get("current"))
+            self.assertFalse([call for call in self.server.calls if call[0] == "POST"])
+
+    def test_pinning_a_generation_needs_no_groups_file(self):
+        first = self.run_publish()
+        self.add_release()
+        self.run_publish()
+        pinned = self.run_publish(pin_generation=first["generation"], categories=None)
+        self.assertTrue(pinned["published"])
+        self.assertEqual(self.client.get("current")[0], first["pointer"].encode())
+
+    def test_next_publication_replaces_a_generation_published_without_groups(self):
+        first = self.run_publish()
+        pointer, current = self.client.get("current")
+        name = pointer.decode().split()[0]
+        legacy = json.loads(self.client.get(name)[0])
+        del legacy["std"]["categories"], legacy["std"]["summaries"]
+        legacy["generation"] = "legacy"
+        data = json.dumps(legacy, separators=(",", ":")).encode()
+        self.client.create("index/legacy.json", data)
+        self.client.cas("current", b"index/legacy.json " + hashlib.sha256(data).hexdigest().encode() + b"\n", current)
+        self.assertNotIn("categories", self.assert_mirror("legacy")["std"])
+        repaired = self.run_publish()
+        self.assertTrue(repaired["published"])
+        self.assertNotIn(repaired["generation"], (first["generation"], "legacy"))
+        self.assertEqual(self.assert_mirror(repaired["generation"])["std"]["categories"], self.categories["categories"])
+        self.assertFalse(self.run_publish()["published"])
+
+    def test_renderer_shows_the_published_groups(self):
+        self.run_publish()
+        store = self.root / "served"
+        mirror(self.client, store)
+        with renderer(store) as port:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                connection.request("GET", "/std")
+                response = connection.getresponse()
+                page = response.read().decode()
+            finally:
+                connection.close()
+        groups = self.categories["categories"]
+        total = sum(len(group["modules"]) for group in groups)
+        self.assertEqual(response.status, 200)
+        self.assertIn(f"The {total} modules that ship with iyi {COMPILER}, in {len(groups)} groups.", page)
+        self.assertIn(">" + groups[0]["title"] + "</span>", page)
+        self.assertNotIn("All modules", page)
 
 
 if __name__ == "__main__":

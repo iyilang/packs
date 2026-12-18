@@ -18,6 +18,8 @@ on:
       - scripts/docs_worker.py
       - scripts/docs_db.py
       - scripts/fake_docs_builder.py
+      - scripts/fake_std.py
+      - scripts/docs_std_categories.json
       - scripts/test_docs_worker.py
       - scripts/docs_discover.py
       - scripts/docs_catalog_build.py
@@ -43,6 +45,8 @@ on:
       - scripts/docs_worker.py
       - scripts/docs_db.py
       - scripts/fake_docs_builder.py
+      - scripts/fake_std.py
+      - scripts/docs_std_categories.json
       - scripts/test_docs_worker.py
       - scripts/docs_discover.py
       - scripts/docs_catalog_build.py
