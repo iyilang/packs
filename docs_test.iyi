@@ -30,6 +30,7 @@ assert nav.includes?("data-nav=\"docs\" aria-current=\"page\"")
 # the shared search form, which carries the query on the results page only.
 sub_row = home.body.split("<nav class=\"iyi-subbar\" aria-label=\"Documentation\">", 2)[1].split("</nav>", 2)[0]
 assert sub_row.includes?("<form class=\"iyi-search\" role=\"search\" action=\"/search\" method=\"get\">")
+assert sub_row.includes?("<div class=\"iyi-subbar-lead\"><ul class=\"iyi-subbar-links\"><li>")
 assert sub_row.includes?("value=\"\" placeholder=\"Search documentation\"") && sub_row.includes?("class=\"iyi-search-key\"")
 assert home.body.split("class=\"iyi-subbar\"").size == 2 && !home.body.includes?("{{")
 searched = renderer.page("/search", "{{end}} \"json\"").body.split("<nav class=\"iyi-subbar\"", 2)[1].split("</nav>", 2)[0]

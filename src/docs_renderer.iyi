@@ -186,12 +186,11 @@ def nav_link(href : String, label : String, current : String) : String
 end
 
 # The masthead and the sub-row, both from the kit: the documentation's links
-# and the search form, which shows *query* on /search. The `subrow` wrapper is
-# a stopgap for the kit (see public/docs-assets/docs.css) and goes with it.
+# and the search form, which shows *query* on /search.
 def header(chrome : Chrome, current : String = "", query : String = "") : String
-  links = "<div class=\"subrow\"><ul class=\"iyi-subbar-links\">" +
+  links = "<ul class=\"iyi-subbar-links\">" +
           nav_link("/browse", "Browse docs", current) + nav_link("/std", "Standard library", current) + nav_link("/packages", "Packages", current) +
-          "</ul></div>"
+          "</ul>"
   chrome.masthead("docs") + chrome.subbar("Documentation", links, chrome.search("Search documentation", query))
 end
 

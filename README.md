@@ -183,12 +183,6 @@ stylesheet that writes a kit selector, declares a kit token or makes dark
 the default; with no colour of its own, the site follows the reader's
 system until they flip the scheme, and their choice from then on.
 
-`.subrow` in both stylesheets is a stopgap for the kit at website
-`89973bb`, whose sub-row links never shrink: each group of links scrolls in
-its column instead of running under the search. Remove it and its wrapper
-when the kit handles that. At 320 pixels the kit's footer links are wider
-than the page; that is the kit's to fix as well.
-
 ## Search engines
 
 - Every page has its own title, description and canonical address, and

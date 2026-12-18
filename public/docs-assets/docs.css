@@ -9,13 +9,6 @@
 .text-muted{color:var(--mute)}
 .icon{width:13px;height:13px;flex-shrink:0;vertical-align:-2px;fill:currentColor}
 main:focus{outline:none}
-/* A stopgap for the kit at website 89973bb, whose sub-row link list never
-   shrinks: the sub-row's links (`<div class="subrow">`, built by `header` in
-   src/docs_renderer.iyi) scroll inside their column instead of running under
-   the search when the row is too narrow. The padding keeps a link's focus
-   ring inside the scroller. Delete the rule and the wrapper once the kit
-   handles it. */
-.subrow{min-width:0;overflow-x:auto;scrollbar-width:thin;padding:4px;margin:-4px}
 code,kbd{font-family:var(--font-mono);font-size:.92em}
 
 

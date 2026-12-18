@@ -99,6 +99,9 @@ assert position(body, "class=\"iyi-subbar\"") < position(body, "<main id=\"main\
 assert position(body, "<main id=\"main\"") < position(body, "class=\"iyi-colophon\"")
 row = sub_row(home.body)
 assert row.starts_with?(" aria-label=\"Package directory\">")
+# The link lists go straight into the kit's slots, which wrap them.
+assert row.includes?("<div class=\"iyi-subbar-lead\"><ul class=\"iyi-subbar-links\"><li>")
+assert row.includes?("<div class=\"iyi-subbar-end\"><ul class=\"iyi-subbar-links\"><li>")
 ["<a href=\"/#catalog\" aria-current=\"page\">Browse packages</a>", "<a href=\"/#categories\">Categories</a>",
  "<a href=\"/applications\">Applications</a>", "<a href=\"/about\">About</a>"].each { |link| assert row.includes?(link) }
 assert row.includes?("<form class=\"iyi-search\" role=\"search\" action=\"/search\" method=\"get\">")
