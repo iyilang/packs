@@ -17,6 +17,69 @@ import docs_confine
 
 
 class ConfinementTest(unittest.TestCase):
+    def test_child_disappearance_logging_does_not_claim_exit_status(self):
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            docs_confine.log_phase_disappearances('inspect', 'check', 5.2, set(range(40)))
+        event = json.loads(output.getvalue().split('docs-builder-phase-child: ', 1)[1])
+        self.assertEqual(len(event['pids']), 32)
+        self.assertEqual(event['omitted'], 8)
+        self.assertIn('exit status unavailable', event['state'])
+        self.assertEqual((event['case'], event['action']), ('inspect', 'check'))
+
+    def test_phase_snapshots_are_due_once_at_each_offset(self):
+        pending = [5, 20]
+        self.assertEqual(docs_confine._due_snapshots(pending, 4.99), [])
+        self.assertEqual(docs_confine._due_snapshots(pending, 5), [5])
+        self.assertEqual(docs_confine._due_snapshots(pending, 25), [20])
+        self.assertEqual(docs_confine._due_snapshots(pending, 99), [])
+
+    def test_process_and_cache_snapshots_are_bounded(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
+            proc = Path(proc_root)
+            process = proc / '123'
+            (process / 'fd').mkdir(parents=True)
+            for index in range(70):
+                (process / 'fd' / str(index)).symlink_to(f'pipe:[{index}]')
+            (process / 'cwd').symlink_to('/work/source')
+            (process / 'cmdline').write_bytes(b'iyi\0check\0docs-check.iyi\0')
+            thread = process / 'task' / '124'
+            thread.mkdir(parents=True)
+            for name, text in [('status', 'State:\tS (sleeping)\n'), ('wchan', 'futex_wait\n'),
+                               ('syscall', '202 0x1\n'), ('stat', '124 (iyi) S 1\n')]:
+                (thread / name).write_text(text)
+            with mock.patch.object(docs_confine, 'PROC', proc):
+                detail = docs_confine._process_diagnostics(123, 128)
+            self.assertEqual(len(detail['fds']), 64)
+            self.assertEqual(detail['fds_omitted'], 6)
+            self.assertEqual(detail['cwd'], '/work/source')
+            self.assertIn('futex_wait', detail['threads'][0]['wchan'])
+            self.assertIn('202 0x1', detail['threads'][0]['syscall'])
+            self.assertIn('iyi check docs-check.iyi', detail['cmdline'])
+            cache = Path(root) / 'work/cache'
+            cache.mkdir(parents=True)
+            for index in range(130):
+                (cache / f'{index:03}').write_bytes(b'x')
+            data = docs_confine._cache_diagnostics(Path(root))
+            self.assertEqual(len(data['entries']), 128)
+            self.assertTrue(data['truncated'])
+            self.assertEqual(data['entries'][0]['bytes'], 1)
+            self.assertIn('mtime_ns', data['entries'][0])
+
+    def test_phase_snapshot_explains_captured_stderr_scope(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(docs_confine, 'watcher_snapshot', return_value={}), \
+             mock.patch.object(docs_confine, '_cache_diagnostics', return_value={'entries': []}):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                docs_confine.log_phase_diagnostics('scratch', 'doc', '5s', 5.1, [], Path(root),
+                                                  b'compiler starting\n', None)
+            lines = output.getvalue().splitlines()
+            event = json.loads(lines[0].split('docs-builder-phase-snapshot: ', 1)[1])
+            self.assertEqual(event['stage'], '5s')
+            self.assertIn('compiler starting', event['stderr_tail'])
+            self.assertIn('child stderr unavailable', event['stderr_scope'])
+            self.assertTrue(lines[1].startswith('docs-builder-phase-cache: '))
+
     def test_snapshot_contains_bounded_process_and_filesystem_measurements(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as proc_root:
             proc = Path(proc_root)
