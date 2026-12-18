@@ -302,6 +302,123 @@ def watcher_snapshot(pids, root):
     }
 
 
+def _diagnostic_link(path):
+    try:
+        value = os.readlink(path)
+        return ''.join(c if 32 <= ord(c) < 127 else '?' for c in value[:256])
+    except OSError as error:
+        return f'unavailable errno={error.errno}'
+
+
+def _process_diagnostics(pid, thread_budget):
+    root = PROC / str(pid)
+    entry = {'pid': pid, 'cmdline': _diagnostic_text(root / 'cmdline', 1024),
+             'cwd': _diagnostic_link(root / 'cwd'), 'fds': [], 'threads': []}
+    try:
+        names = sorted((path for path in (root / 'fd').iterdir() if path.name.isdigit()),
+                       key=lambda path: int(path.name))
+        for fd in names[:64]:
+            entry['fds'].append({'fd': int(fd.name), 'target': _diagnostic_link(fd)})
+        entry['fds_omitted'] = max(0, len(names) - 64)
+    except OSError as error:
+        entry['fd_error'] = f'errno={error.errno}'
+    try:
+        tids = sorted((path for path in (root / 'task').iterdir() if path.name.isdigit()),
+                      key=lambda path: int(path.name))
+        for thread in tids[:thread_budget]:
+            entry['threads'].append({
+                'tid': int(thread.name),
+                'status': _diagnostic_text(thread / 'status', 2048),
+                'wchan': _diagnostic_text(thread / 'wchan', 256),
+                'syscall': _diagnostic_text(thread / 'syscall', 512),
+                'stat': _diagnostic_text(thread / 'stat', 1024),
+            })
+        entry['threads_omitted'] = max(0, len(tids) - len(entry['threads']))
+    except OSError as error:
+        entry['thread_error'] = f'errno={error.errno}'
+    return entry
+
+
+def _cache_diagnostics(root):
+    cache = root / 'work' / 'cache'
+    found = []
+    errors = []
+    def onerror(error):
+        errors.append(f'errno={error.errno}')
+    for directory, dirs, files in os.walk(cache, topdown=True, followlinks=False, onerror=onerror):
+        dirs.sort()
+        files.sort()
+        relative = Path(directory).relative_to(cache)
+        if len(relative.parts) >= 4:
+            dirs[:] = []
+        for name in dirs + files:
+            if len(found) >= 128:
+                return {'entries': found, 'truncated': True, 'errors': errors[:8]}
+            path = Path(directory) / name
+            try:
+                info = path.lstat()
+                safe = ''.join(c if 32 <= ord(c) < 127 else '?' for c in str(path.relative_to(cache))[:256])
+                found.append({'name': safe, 'mode': oct(info.st_mode), 'uid': info.st_uid,
+                              'gid': info.st_gid, 'bytes': info.st_size, 'mtime_ns': info.st_mtime_ns})
+            except OSError as error:
+                errors.append(f'errno={error.errno}')
+    return {'entries': found, 'truncated': False, 'errors': errors[:8]}
+
+
+def _due_snapshots(offsets, elapsed):
+    due = []
+    while offsets and elapsed >= offsets[0]:
+        due.append(offsets.pop(0))
+    return due
+
+
+def log_phase_disappearances(case, action, elapsed, pids):
+    try:
+        event = {'case': case, 'action': action, 'elapsed_seconds': round(elapsed, 3),
+                 'pids': sorted(pids)[:32], 'omitted': max(0, len(pids) - 32),
+                 'state': 'left confined live scan; exit status unavailable'}
+        print('docs-builder-phase-child: ' +
+              json.dumps(event, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def log_phase_diagnostics(case, action, stage, elapsed, pids, root, stderr, leader_status):
+    """Log bounded, read-only snapshots without consuming the compiler's pipes."""
+    try:
+        base = watcher_snapshot(pids, root)
+        base.update(case=case, action=action, stage=stage, elapsed_seconds=round(elapsed, 3),
+                    leader_status=leader_status,
+                    stderr_scope='launcher pipes only; compiler-captured child stderr unavailable',
+                    stderr_head=stderr[:256].decode('utf-8', 'replace'),
+                    stderr_tail=stderr[-2048:].decode('utf-8', 'replace'))
+        print('docs-builder-phase-snapshot: ' +
+              json.dumps(base, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+        thread_budget = 128
+        for pid in pids[:128]:
+            details = _process_diagnostics(pid, thread_budget)
+            threads = details.pop('threads')
+            thread_budget -= len(threads)
+            details.update(case=case, action=action, stage=stage, threads_reported=len(threads))
+            print('docs-builder-phase-process: ' +
+                  json.dumps(details, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+            for thread in threads:
+                thread.update(pid=pid, case=case, action=action, stage=stage)
+                print('docs-builder-phase-thread: ' +
+                      json.dumps(thread, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+        cache = _cache_diagnostics(root)
+        cache.update(case=case, action=action, stage=stage)
+        print('docs-builder-phase-cache: ' +
+              json.dumps(cache, ensure_ascii=True, separators=(',', ':')), file=sys.stderr, flush=True)
+    except Exception as error:
+        # Instrumentation cannot replace a phase result or weaken cleanup.
+        try:
+            print(f'docs-builder-phase-snapshot: unavailable error={type(error).__name__}',
+                  file=sys.stderr, flush=True)
+        except OSError:
+            pass
+
+
 def log_watcher_snapshot(case, watcher, measured, limit, elapsed, pids, root):
     try:
         snapshot = watcher_snapshot(pids, root)
@@ -525,6 +642,9 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                     cpu_samples = {}
                     cpu_ticks = 0
                     spin_cpu_baseline = None
+                    snapshot_offsets = [5, 20]
+                    previous_pids = set()
+                    disappearance_logs = 0
                     for stream in ('stdout', 'stderr'):
                         selector.register(getattr(process, stream), selectors.EVENT_READ, stream)
                     while selector.get_map() or process.poll() is None:
@@ -539,6 +659,15 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         active_watcher = 'uid-census'
                         pids = _uid_processes()
                         last_pids = pids
+                        current_pids = set(pids)
+                        disappeared = previous_pids - current_pids
+                        if disappeared and disappearance_logs < 32:
+                            log_phase_disappearances(_probe, action, elapsed, disappeared)
+                            disappearance_logs += 1
+                        previous_pids = current_pids
+                        for offset in _due_snapshots(snapshot_offsets, elapsed):
+                            log_phase_diagnostics(_probe, action, f'{offset}s', elapsed, pids, root,
+                                                  bytes(captured['stderr']), process.poll())
                         active_watcher = 'tasks'
                         tasks = _phase_tasks(pids)
                         if tasks > MAX_PHASE_TASKS:
@@ -607,8 +736,11 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         if failure:
                             break
                     if failure:
+                        elapsed = time.monotonic() - phase_started
+                        log_phase_diagnostics(_probe, action, 'kill', elapsed, last_pids, root,
+                                              bytes(captured['stderr']), process.poll())
                         log_watcher_snapshot(_probe, active_watcher, watch_measured,
-                                             watch_limit, time.monotonic() - phase_started, last_pids, root)
+                                             watch_limit, elapsed, last_pids, root)
                         snapshot_logged = True
                     if failure and process.poll() is None:
                         os.killpg(process.pid, signal.SIGKILL)
@@ -645,6 +777,10 @@ def run(image, workspace, action, module='', tag='', alias='', expected='', *, s
                         if kinds & {'busy', 'budget', 'upstream_error'}:
                             infrastructure = 'egress transport failed'
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    log_phase_diagnostics(_probe, action, 'error', time.monotonic() - phase_started,
+                                          last_pids, root, bytes(captured['stderr']) +
+                                          f'\nlauncher error: {type(error).__name__}'.encode(),
+                                          process.poll() if process is not None else None)
                     watcher_summary = f'watcher={active_watcher} error={type(error).__name__} elapsed={time.monotonic() - phase_started:.3f}s'
                     log_watcher_snapshot(_probe, active_watcher, type(error).__name__,
                                          None, time.monotonic() - phase_started, last_pids, root)
