@@ -75,6 +75,8 @@ A page has at most one sub-row. It sits after the masthead and before `<main id=
 
 The search form is the same everywhere: `GET /search?q=`, a field named `q`, centered in the row, with a `/` key hint. The property serves `/search`, and `chrome.js` focuses the field when `/` is pressed outside a field. `search.html` has two slots of its own, both attribute-escaped: `{{placeholder}}`, which is the field's label and its placeholder (`Search packages`), and `{{query}}`, the current query, empty off the results page. With no search the lead takes the whole row.
 
+The lead and its links shrink to their column, and links that do not fit on one line wrap onto the next, so nothing runs under the search field and no wrapper is needed around them. Beside the search the lead has 257px at 961px, growing to 356px on a wide screen, and below 961px it has the whole row. Keep it to the few links a reader needs: a lead that wraps makes the row taller.
+
 Add `iyi-subbar--sticky` to the class list to keep the row under the masthead while the page scrolls.
 
 ## Live conformance

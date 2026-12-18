@@ -64,21 +64,20 @@ end
 # them, which shows *query* on the results page. *current* is the link of
 # the page being drawn ("browse", "categories", "applications" or "about"),
 # or empty. Four links do not fit beside a centred search, so they are split
-# across the row. The `subrow` wrapper is a stopgap for the kit (see
-# public/style.css) and goes with it.
+# across the row; the kit wraps a group that is wider than its column.
 def packs_subbar(current : String, query : String = "") : String
-  lead = subrow([{"browse", "/#catalog", "Browse packages"}, {"categories", "/#categories", "Categories"}], current)
-  finish = subrow([{"applications", "/applications", "Applications"}, {"about", "/about", "About"}], current)
+  lead = subbar_links([{"browse", "/#catalog", "Browse packages"}, {"categories", "/#categories", "Categories"}], current)
+  finish = subbar_links([{"applications", "/applications", "Applications"}, {"about", "/about", "About"}], current)
   CHROME.subbar("Package directory", lead, CHROME.search("Search packages", query), finish)
 end
 
-def subrow(links : Array({String, String, String}), current : String) : String
+def subbar_links(links : Array({String, String, String}), current : String) : String
   String.build do |html|
-    html << "<div class=\"subrow\"><ul class=\"iyi-subbar-links\">"
+    html << "<ul class=\"iyi-subbar-links\">"
     links.each do |link|
       html << "<li><a href=\"" << link[1] << "\"" << (link[0] == current ? " aria-current=\"page\"" : "") << ">" << link[2] << "</a></li>"
     end
-    html << "</ul></div>"
+    html << "</ul>"
   end
 end
 
