@@ -63,6 +63,36 @@ def _state_from_status(raw):
     return matches[0].group(1).decode('ascii')
 
 
+# A task that exits after readdir is ENOENT on Linux, but a read of its
+# /proc/<pid>/{status,stat,statm} can also fail with ESRCH, and gVisor (Cloud
+# Run gen1) reports ESRCH from open() once the task inode is gone. Both mean
+# the process exited, not that its record is unreadable.
+_VANISHED = (FileNotFoundError, ProcessLookupError)
+
+
+def _exited_since_census(pid, raw):
+    """True when an ambiguous status record belongs to a process that exited.
+
+    gVisor reports `Threads: 0` for a task whose thread group exited after the
+    census listed it. Accept that only when this read or a fresh one shows the
+    process zombie, dead or gone; a live process with a broken record stays
+    ambiguous so a forged record still fails closed.
+    """
+    for attempt in range(2):
+        try:
+            if _state_from_status(raw) in ('Z', 'X'):
+                return True
+        except RuntimeError:
+            pass
+        if attempt:
+            return False
+        time.sleep(.01)
+        try:
+            raw = (PROC / str(pid) / 'status').read_bytes()
+        except _VANISHED:
+            return True
+
+
 def _survivor_details(pids):
     details = []
     for pid in pids[:8]:
@@ -73,7 +103,7 @@ def _survivor_details(pids):
             name = first_line.partition(b'\t')[2][:32]
             name = ''.join(chr(byte) if 32 <= byte < 127 else '?' for byte in name)
             details.append(f'{pid}:{state}:{name}')
-        except FileNotFoundError:
+        except _VANISHED:
             details.append(f'{pid}:vanished')
         except (OSError, RuntimeError):
             details.append(f'{pid}:unreadable')
@@ -92,7 +122,7 @@ def _uid_processes():
             uids = _uid_from_status(raw)
             if any(uid in UIDS for uid in uids) and _state_from_status(raw) != 'Z':
                 found.append(int(entry.name))
-        except FileNotFoundError:
+        except _VANISHED:
             continue
     return found
 
@@ -132,10 +162,12 @@ def _phase_tasks(pids):
     for pid in pids:
         try:
             raw = (PROC / str(pid) / 'status').read_bytes()
-        except FileNotFoundError:
+        except _VANISHED:
             continue
         matches = re.findall(rb'(?m)^Threads:[ \t]*([0-9]+)[ \t]*$', raw)
         if len(matches) != 1 or int(matches[0]) < 1:
+            if _exited_since_census(pid, raw):
+                continue
             raise RuntimeError('ambiguous process thread count')
         total += int(matches[0])
     return total
@@ -149,7 +181,7 @@ def _phase_cpu(pids, previous, ticks):
     for pid in pids:
         try:
             raw = (PROC / str(pid) / 'stat').read_bytes()
-        except FileNotFoundError:
+        except _VANISHED:
             continue
         tail = raw.rpartition(b')')[2].split()
         try:
@@ -178,7 +210,7 @@ def _phase_rss(pids):
             if resident < 0:
                 raise ValueError('negative resident pages')
             total += resident * page_size
-        except FileNotFoundError:
+        except _VANISHED:
             continue
         except ValueError as error:
             raise RuntimeError('ambiguous process memory record') from error
@@ -214,12 +246,12 @@ def _scratch_usage(root, pids=()):
         fd_dir = PROC / str(pid) / 'fd'
         try:
             descriptors = list(fd_dir.iterdir())
-        except (FileNotFoundError, PermissionError):
+        except (*_VANISHED, PermissionError):
             continue
         for descriptor in descriptors:
             try:
                 info = descriptor.stat()
-            except (FileNotFoundError, PermissionError):
+            except (*_VANISHED, PermissionError):
                 continue
             if info.st_dev == scratch_device and info.st_nlink == 0:
                 key = (info.st_dev, info.st_ino)
