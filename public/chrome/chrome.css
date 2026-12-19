@@ -191,6 +191,21 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
     width: 44px;
     height: 44px;
   }
+  /* The bar is 60px because `.iyi-masthead-inner` is at least that tall and
+   * its one line stretches to fill it. Open, the nav is a second line and
+   * nothing stretches the first: the bar fell to the 44px of its buttons, the
+   * menu button jumped up from under the thumb that pressed it, and the flex
+   * gap left 24px between the bar and the links. The controls are given the
+   * line's height outright (the wordmark is centred in it either way, and its
+   * focus ring stays the size of the mark) and the lines no gap, so the open
+   * menu starts exactly where the shut bar ended, which is what the cap below
+   * counts from. */
+  .iyi-masthead-inner {
+    row-gap: 0;
+  }
+  .iyi-masthead-inner > .iyi-controls {
+    min-height: 60px;
+  }
   .iyi-masthead .iyi-nav {
     order: 3;
     flex-basis: 100%;
@@ -203,6 +218,19 @@ body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(
   }
   .iyi-masthead[data-open="true"] nav {
     display: block;
+  }
+  /* The open menu is the one part of the bar that can be taller than the
+   * screen: ten links are 565px and a phone held sideways is 375px. The bar is
+   * sticky, so whatever runs off the bottom of the screen cannot be scrolled
+   * to. The links scroll inside the room under the bar instead, and a scroll
+   * that reaches the end stays in the panel rather than moving the page behind
+   * it. `dvh` is the screen less the toolbars a phone browser shows and hides
+   * as the page moves; `vh` is for a browser that does not know it. */
+  .iyi-masthead[data-open="true"] .iyi-nav {
+    max-height: calc(100vh - var(--iyi-masthead-h));
+    max-height: calc(100dvh - var(--iyi-masthead-h));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .iyi-masthead .iyi-nav ul {
     flex-direction: column;
