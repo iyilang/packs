@@ -38,7 +38,7 @@ A site may add its own class to a sub-row only to control its visibility. Do not
 
 The masthead's switch flips what is on screen: the attribute if it is set, otherwise the system's scheme. It writes `iyi-theme=light|dark; Path=/; Max-Age=31536000; SameSite=Lax`, with `Domain=iyi.dev` on every iyi.dev host and `Secure` on https, and repaints every `<meta name="theme-color">` from `--paper`, making one if the page has none. From then on the cookie wins over the system. `chrome.js` rewrites the cookie on every load so a browser's cap on script cookies rolls forward. The `localStorage` keys `iyi-theme` and `iyi-guides-theme` are read as a fallback and never written.
 
-A page that wants the browser's own chrome right before any script runs ships one `<meta name="theme-color">` per scheme, `media="(prefers-color-scheme: dark)"` and `media="(prefers-color-scheme: light)"`, each with that scheme's `--paper` as a literal that a build reads out of `tokens.css`. `chrome.js` sets them all to the colour on screen, so a stored choice that disagrees with the system is right as soon as the script has run. The kit's `head.html` ships none.
+`head.html` ships the browser's own chrome colour as one `<meta name="theme-color">` per scheme, `media="(prefers-color-scheme: dark)"` with `--paper-dark` and `media="(prefers-color-scheme: light)"` with `--paper`, at the very top, so the system's scheme colours the browser before any script or stylesheet has loaded. They are literals, and a test holds them to `tokens.css`. `chrome.js` sets every `theme-color` meta to the colour on screen, so a stored choice that disagrees with the system is right as soon as the script has run. A consumer that renders `head.html` ships no `theme-color` of its own: a third, or a different colour, can win over the kit's pair, and the live monitor reports it. A page that does not render `head.html`, iyi.dev's layout, ships the same two metas itself, with the colours read out of `tokens.css` at build time.
 
 A cookie named `iyi-theme` with no Domain, on an iyi.dev host, is a stale copy for that host alone, and a script cannot see which of two cookies carries the Domain. So `theme.js` and `chrome.js` expire it before every read and every write, and the domain cookie is the only one left to read.
 
@@ -77,6 +77,10 @@ The search form is the same everywhere: `GET /search?q=`, a field named `q`, cen
 
 The lead and its links shrink to their column, and links that do not fit on one line wrap onto the next, so nothing runs under the search field and no wrapper is needed around them. Beside the search the lead has 257px at 961px, growing to 356px on a wide screen, and below 961px it has the whole row. Keep it to the few links a reader needs: a lead that wraps makes the row taller.
 
+## The menu below 960px
+
+The sections fold behind the menu button once the script has loaded. The open menu starts exactly where the shut bar ends, and the bar does not move when it opens. It is as tall as its ten links, or the screen less the bar if that is less, and it scrolls inside that: the bar is sticky, so anything that ran off the bottom of the screen could not be scrolled to. A scroll that reaches the end of the menu stays in it. A consumer adds nothing. With scripts blocked the sections are simply there, in the bar.
+
 Add `iyi-subbar--sticky` to the class list to keep the row under the masthead while the page scrolls.
 
 ## Live conformance
@@ -84,7 +88,7 @@ Add `iyi-subbar--sticky` to the class list to keep the row under the masthead wh
 `node scripts/chrome-live.mjs` fetches representative pages of iyi.dev, guides, packs, docs and try, and compares them with this directory. The list of pages is at the top of the script. It only ever sends GET requests. The nightly in `.github/workflows/site.yml` runs it. Findings come in four classes:
 
 - **asset**: the served `theme.js`, `chrome.js`, `chrome.css`, `tokens.css`, `content.css` and `fonts.css` are byte for byte the kit's, and a page that never references one is a miss. iyi.dev compiles the kit into hashed bundles, so there it is compared where bytes survive: the inline `theme.js` byte for byte, and the custom properties, scheme-switch selectors, `.iyi-` class names and font names the kit's stylesheets declare, which must all appear in the served stylesheets.
-- **markup**: the masthead and the footer equal the partials once the `{{chrome}}` prefix, `aria-current` and the footer slot are set aside.
+- **markup**: the masthead and the footer equal the partials once the `{{chrome}}` prefix, `aria-current` and the footer slot are set aside, and the page's `theme-color` metas are the pair `head.html` ships, in either order.
 - **structure**: the masthead comes first, then at most one sub-row, then one `<main id="main">`, then the footer, and iyi.dev and try have no sub-row.
 - **fetch**: a page or an asset could not be fetched.
 
