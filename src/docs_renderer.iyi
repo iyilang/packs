@@ -1267,7 +1267,10 @@ pub class DocsRenderer
              package_content(package, import_package, tag, exp, base, pack, record)
            end
     selected = base + (inner.empty? ? "" : "/" + inner)
-    html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected, tag, module_name)}<div class=\"docs-main\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div>"
+    # The frame runs edge to edge: the contents rail on the left and the main
+    # column taking the rest of the screen, its article capped (docs.css,
+    # --docs-column) so a very wide screen still reads.
+    html = "<div class=\"docs-shell\">#{sidebar(package, base, exp, versions, selected, tag, module_name)}<div class=\"docs-main\"><div class=\"docs-article\">#{breadcrumbs(package, base, mod, names)}#{main}</div></div></div>"
     indexable = package == "std" || (pack && listed_package?(pack) && base == "/" + package)
     respond(title, path, format, html, markdown, exp, true, 200, "", package == "std" ? "/std" : "/packages", !!indexable, selected)
   end
