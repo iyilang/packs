@@ -27,6 +27,13 @@ MAX_ENTRIES = 100000
 MAX_PHASE_RSS = 1024 * 1024 * 1024
 MAX_PHASE_TASKS = 64
 MAX_PHASE_CPU_SECONDS = 300
+# The import helper reads an export of a few hundred KiB and uses a few MiB of
+# resident memory, but the iyi runtime reserves address space up front: under
+# `prlimit --as` the helper aborts with "iyi: out of memory" below about 1 GiB,
+# even for a 3 KiB export (measured on compiler 0.22.0, ubuntu:24.04 x86_64:
+# 768 MiB fails, 1 GiB passes). Resident memory stays bounded by the phase
+# watcher and the container, so this caps reservations, not use.
+HELPER_ADDRESS_SPACE = 2 * 1024 * 1024 * 1024
 WATCH_INTERVAL = 0.05
 SCRATCH = Path('/scratch')
 PROC = Path('/proc')
@@ -495,7 +502,7 @@ def run_helper(command, env, output_limit):
         export = root / 'export.json'
         shutil.copyfile(env['DOCS_EXPORT'], export)
         _own_tree(root, 20001)
-        args = ['prlimit', '--cpu=60', '--as=536870912', '--nproc=256',
+        args = ['prlimit', '--cpu=60', f'--as={HELPER_ADDRESS_SPACE}', '--nproc=256',
                 f'--fsize={output_limit}', '--nofile=256', '--',
                 '/opt/docs/bin/extra-deny', '--', '/opt/docs/bin/no-egress',
                 '--user', '20001:20001', '/usr/bin/env',
