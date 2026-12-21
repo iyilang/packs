@@ -51,9 +51,16 @@ File.delete(root + "/" + path)
 missing_response = dispatch(app, "GET", "/github.com/example/library").response
 assert missing_response.status_code == 200 && missing_response.body.includes?("Documentation status is unavailable.")
 assert !missing_response.body.includes?("Read the API docs")
+assert missing_response.body.includes?("href=\"https://docs.iyi.dev/github.com/example/library\">Open the API docs</a>")
 missing_json = dispatch(app, "GET", "/github.com/example/library/-/module.json").response
 assert missing_json.body.includes?("\"state\":\"none\"") && missing_json.body.includes?("\"url\":null")
 File.write(root + "/" + path, release)
+db.exec("INSERT INTO packages (slug,name,module,repo,category,description,source,usage,distribution,manifest_module,license) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+  "fresh", "Fresh", "github.com/example/fresh", "example/fresh", "other", "", "https://github.com/example/fresh", "", "GitHub", "github.com/example/fresh", "MIT").or_panic
+unbuilt = dispatch(app, "GET", "/github.com/example/fresh").response
+assert unbuilt.status_code == 200 && unbuilt.body.includes?("Docs are not built for Fresh.")
+assert unbuilt.body.includes?("href=\"https://docs.iyi.dev/github.com/example/fresh\">Build the API docs</a>")
+assert !unbuilt.body.includes?("Read the API docs")
 db.close
 missing = docs_details(root, "https://docs.iyi.dev", "other/missing") || raise "missing status"
 assert missing.status == "Documentation has not been built yet."
