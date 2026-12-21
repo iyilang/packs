@@ -175,6 +175,30 @@ def helper_output(lines_command, env):
     return result["imports"]
 
 
+def unique_candidates(candidates):
+    """Drop repeats of one generated import (kind, module, line), keeping order.
+
+    The helper lists a type once per declaration, so a type reopened in a module
+    or declared under several parents repeats an identical entry. A repeat adds
+    no information and no check, but counted toward the limit: iyilang/db lists
+    70 candidates for 64 distinct ones and was refused at 64.
+    """
+    seen = set()
+    unique = []
+    for entry in candidates:
+        key = None
+        if isinstance(entry, dict):
+            parts = (entry.get("kind"), entry.get("module"), entry.get("line"))
+            # Malformed entries stay in the list for the validation that rejects them.
+            key = parts if all(isinstance(part, str) for part in parts) else None
+        if key is not None and key in seen:
+            continue
+        if key is not None:
+            seen.add(key)
+        unique.append(entry)
+    return unique
+
+
 def validate_export(raw):
     if len(raw) > MAX_EXPORT_BYTES:
         raise BudgetExceeded("compiler export exceeds transfer limit")
@@ -357,7 +381,7 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
             export_path.write_bytes(raw)
             line_env = {"PATH": os.defpath, "HOME": str(work), "DOCS_EXPORT": str(export_path),
                         "DOCS_PACKAGE": record["mod"]["module"], "DOCS_VERSION": tag, "DOCS_ALIAS": alias}
-            candidates = helper_output(lines_command, line_env)
+            candidates = unique_candidates(helper_output(lines_command, line_env))
             if len(candidates) > MAX_IMPORTS:
                 raise BudgetExceeded("tag exceeds the import-check limit")
             checks = {}
