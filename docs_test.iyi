@@ -38,6 +38,42 @@ assert searched.includes?("value=\"{{end}} &quot;json&quot;\"")
 assert home.body.includes?("github.com/iyilang/miyrate")
 assert home.body.includes?("std/json")
 
+# The wide frame. A content page is the shell: the contents rail first, then
+# the main column holding the article, which starts with the breadcrumbs and
+# whose width docs.css caps. Index pages keep the wrap with no rail. Around
+# both, the kit's order holds: masthead, sub-row, one main, footer.
+def layout_at(body : String, needle : String) : Int32
+  at = body.index(needle)
+  raise "layout: missing #{needle}" unless at
+  at
+end
+
+def kit_order(body : String) : Bool
+  masthead = layout_at(body, "class=\"iyi-masthead\"")
+  sub_row = layout_at(body, "class=\"iyi-subbar\"")
+  main = layout_at(body, "<main class=\"docs-container")
+  footer = layout_at(body, "<footer class=\"iyi-colophon\">")
+  body.split("<main ").size == 2 && body.split("class=\"iyi-subbar\"").size == 2 && masthead < sub_row && sub_row < main && main < footer
+end
+
+["/std/json", "/std/json/Any", "/github.com/iyilang/miyrate@v0.2.0", "/github.com/iyilang/miyrate@v0.2.0/miyrate/core"].each do |path|
+  body = renderer.page(path).body
+  assert kit_order(body)
+  assert body.includes?("<main class=\"docs-container has-shell\" id=\"main\" tabindex=\"-1\"><div class=\"docs-shell\"><aside class=\"docs-sidebar\"><div class=\"docs-sidebar-inner\"><nav class=\"docs-nav\" aria-label=\"Package contents\">")
+  assert body.includes?("data-docs-nav-tree") && body.includes?("data-docs-filter")
+  column = body.split("</aside><div class=\"docs-main\"><div class=\"docs-article\">", 2)
+  assert column.size == 2 && column[1].starts_with?("<nav aria-label=\"Breadcrumb\">")
+  assert column[1].includes?("</div></div></div></main>")
+  assert !body.includes?("class=\"docs-wrap\"")
+end
+["/", "/std", "/packages", "/browse", "/search"].each do |path|
+  body = renderer.page(path).body
+  assert kit_order(body)
+  assert body.includes?("<main class=\"docs-container\" id=\"main\" tabindex=\"-1\"><div class=\"docs-wrap\">")
+  assert !body.includes?("docs-shell") && !body.includes?("docs-sidebar")
+end
+assert kit_order(renderer.page("/search", "json").body)
+
 package = renderer.page("/github.com/iyilang/miyrate@v0.2.0")
 assert package.status == 200
 assert package.body.includes?("miyrate/core")
