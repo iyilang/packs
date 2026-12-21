@@ -436,6 +436,27 @@ class ConfinementTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'survived cleanup: 12345:D:blocked'):
                 docs_confine.reap()
 
+    def test_import_helper_gets_enough_address_space_for_the_iyi_runtime(self):
+        # The iyi runtime reserves address space up front: compiler 0.22.0 aborts
+        # with "iyi: out of memory" under 768 MiB and runs under 1 GiB, whatever
+        # the export size. A 512 MiB cap failed every package with exports.
+        with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory() as source:
+            export = Path(source) / 'export.json'
+            export.write_text('{}')
+            env = {'DOCS_EXPORT': str(export), 'DOCS_PACKAGE': 'github.com/iyilang/db',
+                   'DOCS_VERSION': 'v0.6.0', 'DOCS_ALIAS': 'db'}
+            process = mock.Mock()
+            process.wait.return_value = 0
+            process.poll.return_value = 0
+            with mock.patch.object(docs_confine, 'SCRATCH', Path(scratch)), \
+                 mock.patch.object(docs_confine, 'set_subreaper'), \
+                 mock.patch.object(docs_confine, '_own_tree'), \
+                 mock.patch.object(docs_confine, 'reap'), \
+                 mock.patch.object(docs_confine.subprocess, 'Popen', return_value=process) as popen:
+                docs_confine.run_helper('/opt/docs/bin/docs_lines', env, 1024 * 1024)
+        limit = next(arg for arg in popen.call_args.args[0] if arg.startswith('--as='))
+        self.assertGreaterEqual(int(limit.removeprefix('--as=')), 1024 * 1024 * 1024)
+
 
 if __name__ == '__main__':
     unittest.main()
