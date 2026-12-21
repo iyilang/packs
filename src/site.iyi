@@ -215,6 +215,8 @@ def module_page(db : Database, env : Context, rest : String, locator : DocsLocat
   if docs_link && page.docs.source == "store" && !locator.store_record(pack.module, docs_link[1])
     docs_link = nil
   end
+  # A package whose docs are not built links to the docs site, which builds them on request.
+  docs_request_href = locator.docs_url.empty? ? "" : locator.docs_url + "/" + pack.module + (explicit && selected ? "@" + selected.tag : "")
   canonical = "/" + pack.module
   latest = versions.first?
   canonical += "@" + selected.tag if explicit && selected && latest && selected.tag != latest.tag
