@@ -27,7 +27,7 @@ class ExportLimitsTest(unittest.TestCase):
             builder.validate_export(b'{"package":"first","package":"second"}')
 
     def test_rejects_quadratic_import_input(self):
-        document = {"modules": [{"api": {"functions": [{"name": str(i)} for i in range(129)]}}]}
+        document = {"modules": [{"api": {"functions": [{"name": str(i)} for i in range(4097)]}}]}
         with self.assertRaises(builder.BudgetExceeded):
             builder.validate_export(json.dumps(document).encode())
         document["modules"][0]["api"]["functions"].pop()
