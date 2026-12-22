@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from docs_discover import SHA, list_remote, parse_module, parse_version, version_sort_key
+from docs_discover import MAX_IMPORTS, SHA, list_remote, parse_module, parse_version, version_sort_key
 from docs_db import Database
 from docs_catalog_build import result_id
 from docs_publication import STD_CATEGORIES
@@ -99,7 +99,7 @@ def validate_record_structure(record, module):
             or ("out" in get and not isinstance(get["out"], str))):
         raise ValueError("invalid install result")
     imports = record.get("imports")
-    if not isinstance(imports, list) or len(imports) > 64:
+    if not isinstance(imports, list) or len(imports) > MAX_IMPORTS:
         raise ValueError("invalid imports")
     for entry in imports:
         if (not isinstance(entry, dict) or any(not isinstance(entry.get(k), str) or not entry[k]
@@ -629,9 +629,6 @@ class Worker:
                         SELECT id,tag FROM docs_builds WHERE module=:'module' AND selected
                           AND compiler=:'compiler' AND pipeline=:'pipeline'
                     """, module=module, compiler=self.compiler, pipeline=self.pipeline)
-                    if not known and entries[0]["tags_total"] == 0:
-                        self.invalidate_request(module, tag, "no_releases")
-                        continue
                     known.sort(key=lambda build: version_sort_key(build["tag"]), reverse=True)
                     selected = next((build for build in known if not tag or build["tag"] == tag), None)
                     if not tag and selected:
@@ -979,6 +976,37 @@ class Worker:
             LIMIT :'limit'::integer
         """, compiler=self.compiler, pipeline=self.pipeline, limit=MAX_COMMUNITY_VERSIONS)
 
+    def stage_carried(self, module, release, result_dir, budget, package):
+        """Stage a version exactly as the current index published it, for a build not yet redone."""
+        record = {key: value for key, value in release.items() if key != "record"}
+        try:
+            validate_record_structure(record, module["module"])
+            record_text = json.dumps(record)
+            export = None
+            export_size = record["docs"]["bytes"] if record["docs"]["status"] == "built" else 0
+            if not isinstance(export_size, int) or not 0 <= export_size <= LIMITS["exports.json"]:
+                raise ValueError("published export size invalid")
+            if not budget.admit(module["source"], len(record_text.encode()) * 2 + 4096,
+                                len(record["imports"]) + 1, len(record_text.encode()) + export_size):
+                logging.warning("publication version capacity reached for %s", module["module"])
+                return
+            if record["docs"]["status"] == "built":
+                key = record["docs"]["exports"]
+                raw = self.store.get(key, max_bytes=LIMITS["exports.json"])
+                if not raw or key != "exports/sha256/" + hashlib.sha256(raw[0]).hexdigest() + ".json":
+                    raise ValueError("published export unavailable or corrupt")
+                export = raw[0]
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+            logging.warning("published version of %s could not be carried over", module["module"])
+            return
+        result = result_dir / result_id(module["module"], record["tag"], record["commit"],
+                                        self.compiler, self.pipeline)
+        result.mkdir()
+        (result / "record.json").write_text(record_text)
+        if export is not None:
+            (result / "exports.json").write_bytes(export)
+        package["versions"].append({"tag": record["tag"], "object": record["commit"]})
+
     def publication(self, pin=None, deadline=None):
         all_modules = self.db.rows("""
             WITH ranked AS (
@@ -1005,7 +1033,6 @@ class Worker:
             if counts[source] <= limit:
                 kept_modules.append(module)
         all_modules = kept_modules
-        modules = [module for module in all_modules if module["discovery"] == "complete"]
         desired = self.db.rows("""
             SELECT b.module,b.tag,b.commit_sha,b.record IS NOT NULL AS complete FROM docs_builds b
             JOIN docs_modules m ON m.module=b.module
@@ -1024,8 +1051,8 @@ class Worker:
         by_module = {}
         for build in builds:
             by_module.setdefault(build["module"], []).append(build)
-        previous = set()
-        old_identity = False
+        previous = {}
+        compiler_changed = False
         current = self.store.get("current", max_bytes=1024)
         if current:
             pointer = current[0].decode("ascii").strip().split(" ")
@@ -1042,14 +1069,10 @@ class Worker:
                     raise TimeoutError("no time left for moderation")
                 return self.fenced_publish(allowed_modules=allowed, timeout=timeout,
                                            expected_generation=int(current[1]))
-            old_identity = index.get("compiler", {}).get("version") != self.compiler
-            for package in index.get("modules", []):
-                for version in package.get("versions", []):
-                    previous.add((package["module"], version["tag"]))
-                    if version.get("build", {}).get("image") != self.pipeline:
-                        old_identity = True
+            compiler_changed = index.get("compiler", {}).get("version") != self.compiler
+            previous = {package["module"]: package for package in index.get("modules", [])}
         eligible = {row["module"] for row in all_modules}
-        previous = {item for item in previous if item[0] in eligible}
+        previous = {name: package for name, package in previous.items() if name in eligible}
         incomplete = any(module["discovery"] != "complete" for module in all_modules)
         incomplete = incomplete or any(not build["complete"] for build in desired)
         hold = self.db.rows("""
@@ -1057,8 +1080,15 @@ class Worker:
                    identity_changed_at > now()-interval '24 hours' AS active
             FROM docs_settings
         """)[0]["active"]
-        if previous and old_identity and not pin and (incomplete or hold):
+        # A new compiler replaces the whole corpus at once, because one index names one
+        # compiler. A new builder image does not: versions it has not rebuilt yet are
+        # carried over, so a finished build is published straight away.
+        if (compiler_changed and not pin and incomplete and hold
+                and any(package.get("versions") for package in previous.values())):
             return {"published": False, "held": True}
+        carried = {} if compiler_changed or pin else previous
+        modules = [module for module in all_modules
+                   if module["discovery"] == "complete" or module["module"] in carried]
         with tempfile.TemporaryDirectory(prefix="docs-publication-",
                                          dir=os.environ.get("DOCS_PUBLICATION_TEMP_DIR")) as temp:
             root = Path(temp)
@@ -1067,7 +1097,14 @@ class Worker:
             plan = {"schema": 1, "modules": []}
             budget = CorpusBudget()
             for module in modules:
-                versions = by_module.get(module["module"], [])
+                versions = list(by_module.get(module["module"], []))
+                rebuilt = {build["tag"] for build in versions}
+                versions += [
+                    {"tag": release["tag"], "commit_sha": release["commit"], "carried": release}
+                    for release in carried.get(module["module"], {}).get("versions", [])
+                    if release["tag"] not in rebuilt
+                    and (module["discovery"] != "complete" or (module["module"], release["tag"]) in desired_tags)
+                ]
                 if not versions and module["tags_total"]:
                     continue
                 versions.sort(key=lambda item: version_sort_key(item["tag"]), reverse=True)
@@ -1083,6 +1120,9 @@ class Worker:
                 for build in versions[:8]:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise TimeoutError("publication staging deadline exceeded")
+                    if "carried" in build:
+                        self.stage_carried(module, build["carried"], result_dir, budget, package)
+                        continue
                     try:
                         if (not isinstance(build["record_bytes"], int)
                                 or not 0 < build["record_bytes"] <= LIMITS["record.json"]):
@@ -1310,6 +1350,10 @@ class Worker:
                         except Exception:
                             logging.exception("builder result could not be stored")
                             self.fail_transport(build, min(900, int(time.monotonic()-began)))
+                            continue
+                        # Priority 2 and up means someone is waiting on the docs page.
+                        if build.get("priority", 0) >= 2:
+                            self.bounded_publication(deadline=start + 1680)
             if request_future is not None:
                 request_future.result()
             if lease_lost.is_set():

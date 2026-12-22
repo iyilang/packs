@@ -197,7 +197,7 @@ class BuildTest(unittest.TestCase):
         self.assertFalse((self.root / "missing").exists())
 
     def test_large_candidate_set_does_not_launch_checks(self):
-        self.lines.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'imports':[{'kind':'module','module':'p','line':'import p::{T%d}' % i} for i in range(65)]}))\n")
+        self.lines.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'imports':[{'kind':'module','module':'p','line':'import p::{T%d}' % i} for i in range(129)]}))\n")
         with mock.patch.object(builder.docs_sandbox, "run", side_effect=self.fake_run) as sandbox:
             result = builder.build(IMAGE, "github.com/o/p", "v1.0.0", COMMIT, "p", "0.22.0", self.lines, self.root / "many")
         self.assertEqual(result["docs"]["kind"], "budget")

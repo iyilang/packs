@@ -1307,14 +1307,46 @@ class PostgresIntegration(unittest.TestCase):
                 index = json.loads(output.stdout.splitlines()[0])
                 package = next(item for item in index["modules"] if item["module"] == other)
                 self.assertIs(package["listed"], False)
-                before = (mount / "current").read_bytes()
                 worker.pipeline = "d" * 64
                 self.db.query("UPDATE docs_modules SET discovery='pending'")
                 self.db.query("UPDATE docs_settings SET identity_changed_at=now()")
                 with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                    rebuilding = worker.publication()
+                # A new builder image is not held back by what it has not rebuilt yet.
+                self.assertNotIn("held", rebuilding)
+                fresh = "github.com/example/fresh"
+                self.db.query("""
+                    INSERT INTO docs_modules(module,source,repo,name,kind)
+                    VALUES (:'module','request','example/fresh','fresh','package')
+                """, module=fresh)
+                self.assertTrue(self.db.lease("two"))
+                worker.discover(fresh, versions, "package")
+                build = worker.claim("two")
+                self.assertEqual(build["module"], fresh)
+                export = json.dumps({"package": fresh, "compiler": worker.compiler,
+                                     "modules": [{"module": "pkg"}]}).encode()
+                record = result_record(export)
+                record["mod"]["module"] = fresh
+                record["build"]["image"] = worker.pipeline
+                worker.complete_build(build, (record, export, b""), 1)
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
+                    mixed = worker.publication()
+                # The new build goes out at once, beside the versions still carried over.
+                self.assertTrue(mixed["published"], mixed)
+                output = subprocess.run([str(root / "bin" / "docs_read_current")],
+                                        env=env, text=True, capture_output=True, check=True)
+                index = json.loads(output.stdout.splitlines()[0])
+                self.assertEqual({item["module"]: [release["tag"] for release in item["versions"]]
+                                  for item in index["modules"]}, {MODULE: [TAG], other: [TAG], fresh: [TAG]})
+                before = (mount / "current").read_bytes()
+                compiler = worker.compiler
+                worker.compiler = "99.0.0"
+                with patch.dict(os.environ, {"DOCS_BUCKET": "fixture"}):
                     held = worker.publication()
+                # One index names one compiler, so a new one waits for the rebuild.
                 self.assertTrue(held["held"])
                 self.assertEqual((mount / "current").read_bytes(), before)
+                worker.compiler = compiler
                 worker.pipeline = PIPELINE
                 self.db.release("two")
                 worker.holder = None

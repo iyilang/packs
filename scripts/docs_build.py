@@ -22,7 +22,7 @@ elif os.environ.get("DOCS_SANDBOX_BACKEND", "docker") == "docker":
     import docs_sandbox
 else:
     raise RuntimeError("unknown DOCS_SANDBOX_BACKEND")
-from docs_discover import SHA, parse_module, parse_version
+from docs_discover import MAX_IMPORTS, SHA, parse_module, parse_version
 
 MAX_UNPACKED = 512 * 1024 * 1024
 MAX_MEMBERS = 100000
@@ -32,7 +32,6 @@ MAX_EXPORT_BYTES = 16 * 1024 * 1024
 MAX_EXPORT_DEPTH = 48
 MAX_EXPORT_TOKENS = 100000
 MAX_API_ENTRIES = 128
-MAX_IMPORTS = 64
 MAX_IMPORT_LINE = 256
 MAX_REQUIRES = 64
 MODULE_LINE = re.compile(r"^\s*module\s+(\S+)\s*(?:#.*)?$")
@@ -129,7 +128,9 @@ def manifest(source):
 def status_reason(stderr, default):
     text = stderr.decode("utf-8", "replace").strip()
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
-    reason = next((line for line in text.splitlines() if line.startswith("Error:")), text or default)
+    # The sandbox's own preamble is not why the build stopped.
+    said = " ".join(line for line in text.splitlines() if not line.startswith(("no-egress:", "watcher=")))
+    reason = next((line for line in text.splitlines() if line.startswith("Error:")), said or default)
     return "".join(char for char in reason if char.isprintable())[:1024]
 
 
