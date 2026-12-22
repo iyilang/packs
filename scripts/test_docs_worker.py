@@ -14,6 +14,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -518,6 +519,25 @@ class BuilderIntegration(unittest.TestCase):
         self.assertEqual(record["mod"]["module"], MODULE)
         self.assertIsNotNone(raw)
         self.assertEqual(seconds, 1)
+
+    def test_booting_builder_instance_is_waited_for_but_a_failed_one_is_not(self):
+        builder = self.builder({})
+        builder.revision = FakeBuilder.revision
+
+        def unavailable(reason):
+            return urllib.error.HTTPError(self.url, 503, "unavailable", {},
+                                          io.BytesIO(json.dumps({"ok": False, "reason": reason}).encode()))
+
+        booted = RuntimeError("reached the builder")
+        with patch.object(builder, "_request", side_effect=[unavailable("startup in progress"), booted]) as request, \
+                patch("docs_worker.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "reached the builder"):
+                builder.build(MODULE, TAG, COMMIT)
+        self.assertEqual(request.call_count, 2)
+        with patch.object(builder, "_request", side_effect=[unavailable("probe failed"), booted]) as request:
+            with self.assertRaises(urllib.error.HTTPError):
+                builder.build(MODULE, TAG, COMMIT)
+        self.assertEqual(request.call_count, 1)
 
     def test_missing_attestation_or_wrong_pipeline(self):
         key = "attest/" + FakeBuilder.revision + ".json"
