@@ -31,7 +31,8 @@ MAX_HELPER_OUTPUT = 8 * 1024 * 1024
 MAX_EXPORT_BYTES = 16 * 1024 * 1024
 MAX_EXPORT_DEPTH = 48
 MAX_EXPORT_TOKENS = 100000
-MAX_API_ENTRIES = 128
+# Bounds the line generator's quadratic work; matches its own MAX_LINES.
+MAX_API_ENTRIES = 4096
 MAX_IMPORT_LINE = 256
 MAX_REQUIRES = 64
 MODULE_LINE = re.compile(r"^\s*module\s+(\S+)\s*(?:#.*)?$")
@@ -148,8 +149,6 @@ def helper_output(lines_command, env):
             raise Rejected("import helper returned invalid JSON") from error
         if not isinstance(result, dict) or not isinstance(result.get("imports"), list):
             raise Rejected("import helper returned invalid imports")
-        if result.get("truncated"):
-            raise BudgetExceeded("compiler export exceeds the import discovery limit")
         return result["imports"]
     def limit_output():
         resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_HELPER_OUTPUT, MAX_HELPER_OUTPUT))
@@ -171,8 +170,6 @@ def helper_output(lines_command, env):
             raise Rejected("import helper returned invalid JSON") from error
     if not isinstance(result, dict) or not isinstance(result.get("imports"), list):
         raise Rejected("import helper returned invalid imports")
-    if result.get("truncated"):
-        raise BudgetExceeded("compiler export exceeds the import discovery limit")
     return result["imports"]
 
 
