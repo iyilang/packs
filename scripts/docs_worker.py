@@ -40,6 +40,7 @@ REQUEST_STAGE_BYTES = 96 * 1024 * 1024
 MAX_CATALOG_MODULES = 1800
 MAX_REQUEST_MODULES = 200
 MAX_COMMUNITY_VERSIONS = 10000
+BUILDER_BOOT_WAIT = 300
 
 
 def _object(pairs):
@@ -271,6 +272,14 @@ def identity_token(audience):
         return response.read(16385).decode("ascii")
 
 
+def starting_up(error):
+    """Whether a builder 503 says it is still booting, not that its self-test failed."""
+    try:
+        return _json(error.read(4096)).get("reason") == "startup in progress"
+    except (ValueError, AttributeError, OSError, UnicodeError):
+        return False
+
+
 class Builder:
     def __init__(self, url, pipeline, compiler, store, token_provider=identity_token):
         self.url = url.rstrip("/")
@@ -319,10 +328,20 @@ class Builder:
             raise RuntimeError("builder has not been admitted")
         data = json.dumps({"module": module, "tag": tag, "commit": commit},
                           separators=(",", ":")).encode()
-        raw, headers = self._request("POST", "/build", data, {
-            "Content-Type": "application/json",
-            "X-Docs-Expect-Revision": self.revision,
-        }, timeout=910, limit=MAX_ARCHIVE)
+        # An instance takes one request at a time, so a second build can reach one that
+        # is still booting. That is a wait, not a failed build.
+        deadline = time.monotonic() + BUILDER_BOOT_WAIT
+        while True:
+            try:
+                raw, headers = self._request("POST", "/build", data, {
+                    "Content-Type": "application/json",
+                    "X-Docs-Expect-Revision": self.revision,
+                }, timeout=910, limit=MAX_ARCHIVE)
+                break
+            except urllib.error.HTTPError as error:
+                if not (error.code == 503 and starting_up(error)) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(5)
         if headers.get_content_type() != "application/gzip":
             raise ValueError("builder response is not a gzip archive")
         if headers.get("X-Docs-Pipeline") != self.pipeline or headers.get("X-Docs-Compiler") != self.compiler["version"]:
