@@ -609,15 +609,75 @@ pub struct DocsTarget
   end
 end
 
+pub APPLICATION = "This is an application, not a package, so there are no API docs to build."
+
+# The steps a build goes through, by the stage that is current during each.
+BUILD_STEPS = {
+  {"checking", "Check GitHub"}, {"queued", "Queued"}, {"building", "Building"},
+  {"publishing", "Publishing"}, {"ready", "Ready"},
+}
+
+# How far a module's documentation has come. *stage* is one of BUILD_STEPS',
+# or "failed" for an answer that waiting will not change, or "unavailable"
+# when the build service itself did not answer. *failure* says why a failed
+# one failed where the page offers a way on from it. *seconds* is how long each
+# step so far took, the last of them still running unless the stage is final.
 pub struct DocsRequestState
   getter status : Int32
   getter refresh : Int32
   getter title : String
   getter detail : String
   getter retry_after : Int32
+  getter stage : String
+  getter tag : String
+  getter position : Int64
+  getter seconds : Array(Int64)
+  getter reason : String
+  getter failure : String
 
-  def initialize(@status : Int32, @refresh : Int32, @title : String, @detail : String, @retry_after : Int32 = 0)
+  def initialize(@status : Int32, @refresh : Int32, @title : String, @detail : String, @retry_after : Int32 = 0, @stage : String = "failed", @tag : String = "", @position : Int64 = 0_i64, @seconds : Array(Int64) = [] of Int64, @reason : String = "", @failure : String = "")
   end
+
+  def self.build_failed(tag : String, reason : String, seconds : Array(Int64) = [] of Int64) : DocsRequestState
+    reason = "The compiler could not build this version." if reason.empty?
+    DocsRequestState.new(200, 0, "Documentation could not be built", "", tag: tag, seconds: seconds, reason: reason, failure: "build")
+  end
+
+  # The index of the step under way, or of the one that failed; -1 for none.
+  def step : Int32
+    return -1 if @stage == "unavailable"
+    return (@failure == "build" ? 2 : 0) if @stage == "failed"
+    BUILD_STEPS.each_with_index { |entry, index| return index if entry[0] == @stage }
+    -1
+  end
+
+  def step_state(index : Int32) : String
+    return "waiting" if index > step
+    return "done" if index < step || @stage == "ready"
+    @stage == "failed" ? "failed" : "current"
+  end
+
+  # Seconds until a page should ask again, 0 when the answer is final.
+  def poll : Int32
+    return 0 if @refresh == 0
+    @refresh <= 5 ? 2 : (@refresh > 60 ? 60 : @refresh)
+  end
+end
+
+# A length of time as a clock: 0:07, 12:40, 1:02:09.
+def clock(seconds : Int64) : String
+  hours = seconds // 3600
+  minutes = (seconds // 60) % 60
+  rest = (seconds % 60).to_s.rjust(2, '0')
+  hours > 0 ? "#{hours}:#{minutes.to_s.rjust(2, '0')}:#{rest}" : "#{minutes}:#{rest}"
+end
+
+STATUS_SUFFIX = "/-/status.json"
+
+# The page whose build a status path reports on, or nil for any other path.
+pub def docs_status_target(path : String) : DocsTarget?
+  return nil unless path.ends_with?(STATUS_SUFFIX)
+  parse_docs_target(path[0, path.size - STATUS_SUFFIX.size])
 end
 
 pub def parse_docs_target(path : String) : DocsTarget?
@@ -825,30 +885,132 @@ pub class DocsRenderer
     items(@catalog, "modules").select { |pack| listed_package?(pack) }.sorted_by { |pack| string(pack, "module") }
   end
 
-  # A missing version may be requested; a missing type within an existing
-  # version remains a normal 404 rather than scheduling another build.
+  # What the published index says of a target, or nil when it has no finished
+  # build of that release, which is what a request is for.
+  def published_state(target : DocsTarget) : DocsRequestState?
+    pack = items(@catalog, "modules").find { |item| string(item, "module") == target.module_name }
+    return nil unless pack
+    return DocsRequestState.new(404, 0, "Application", APPLICATION) if string(pack, "kind") == "application"
+    version = target.tag.empty? ? latest_version(pack) : items(pack, "versions").find { |entry| string(entry, "tag") == target.tag }
+    return nil unless version
+    tag = string(version, "tag")
+    docs = field(version, "docs")
+    case string(docs, "status")
+    when "built", "empty"
+      DocsRequestState.new(200, 0, "Ready", "The docs are published.", stage: "ready", tag: tag)
+    when "failed"
+      DocsRequestState.build_failed(tag, string(docs, "reason"))
+    else
+      nil
+    end
+  end
+
+  # The release a path needs built. A missing type within a published version
+  # remains a normal 404 rather than scheduling another build.
   def missing_target(path : String) : DocsTarget?
     target = parse_docs_target(path)
     return nil unless target
-    pack = items(@catalog, "modules").find { |item| string(item, "module") == target.module_name }
-    if pack
-      return nil if target.tag.empty?
-      return nil if items(pack, "versions").any? { |version| string(version, "tag") == target.tag }
-    end
-    target
+    published_state(target) ? nil : target
   end
 
-  def build_state_page(target : DocsTarget, state : DocsRequestState) : DocsPage
-    detail = "<section class=\"docs-page\">" + title_block("documentation", state.title) + "<p>" + escaped(state.detail) + "</p>"
-    if state.title == "Release outside the documented window"
-      detail += "<p>" + link("/" + target.module_name, "View the latest release") + "</p>"
+  # The state as the page at *path*, in the format its suffix asks for.
+  def build_state_page(target : DocsTarget, state : DocsRequestState, path : String = "") : DocsPage
+    status_path = build_status_path(target)
+    if path.ends_with?("/-/index.md")
+      return DocsPage.new(state.status, "text/markdown; charset=utf-8", state_markdown(state) + "\nBuild status: #{status_path}\n")
+    elsif path.ends_with?("/-/exports.json")
+      return DocsPage.new(state.status, "application/json; charset=utf-8", build_status_json(target, state))
     end
-    detail += "</section>"
-    body = frame(state.title, detail, false, "", "", "", "", @chrome)
+    body = frame(target.module_name.split('/').last + ": " + state.title, build_state_html(target, state), false, "", "", "", "", @chrome)
     meta = "<meta name=\"robots\" content=\"noindex, nofollow\">"
-    meta += "<meta http-equiv=\"refresh\" content=\"#{state.refresh}\">" if state.refresh > 0
+    meta += "<noscript><meta http-equiv=\"refresh\" content=\"#{state.refresh}\"></noscript>" if state.refresh > 0
     body = body.gsub("</head>", meta + "</head>")
     DocsPage.new(state.status, "text/html; charset=utf-8", body)
+  end
+
+  private def target_path(target : DocsTarget) : String
+    "/" + target.module_name + (target.tag.empty? ? "" : "@" + target.tag)
+  end
+
+  private def build_status_path(target : DocsTarget) : String
+    target_path(target) + STATUS_SUFFIX
+  end
+
+  private def state_markdown(state : DocsRequestState) : String
+    "# #{markdown_text(state.title)}\n\n#{markdown_text(state.detail.empty? ? state.reason : state.detail)}\n"
+  end
+
+  # The answer a status page polls for. docs.js draws exactly these fields.
+  def build_status_json(target : DocsTarget, state : DocsRequestState) : String
+    ready = state.stage == "ready"
+    JSON.build do |json|
+      json.object do
+        json.field("module", target.module_name)
+        json.field("tag", state.tag.empty? ? target.tag : state.tag)
+        json.field("stage", state.stage)
+        json.field("title", state.title)
+        json.field("detail", state.detail)
+        json.field("reason", state.reason)
+        json.field("position", state.position > 0 ? state.position : nil)
+        json.field("elapsed", state.step_state(state.step) == "current" ? state.seconds[state.step]? : nil)
+        json.field("steps") do
+          json.array do
+            BUILD_STEPS.each_with_index do |entry, index|
+              json.object do
+                json.field("id", entry[0])
+                json.field("label", entry[1])
+                json.field("state", state.step_state(index))
+                json.field("seconds", state.seconds[index]?)
+              end
+            end
+          end
+        end
+        json.field("poll", state.poll)
+        json.field("ready", ready)
+        json.field("url", ready ? target_path(target) : nil)
+      end
+    end
+  end
+
+  # One build as a sheet: the module, what is happening to it now, and every
+  # step with the time it took. The server draws whatever state it is in, and
+  # docs.js keeps the same markup current when there is more to wait for.
+  private def build_state_html(target : DocsTarget, state : DocsRequestState) : String
+    parts = target.module_name.split('/')
+    owner = parts.size > 2 ? parts[0, 2].join("/") + "/" : ""
+    name = parts.size > 2 ? parts[2, parts.size - 2].join("/") : target.module_name
+    tag = state.tag.empty? ? target.tag : state.tag
+    String.build do |html|
+      html << "<section class=\"docs-page build\" data-stage=\"" << state.stage << "\""
+      html << " data-build=\"" << escaped(build_status_path(target)) << "\" data-poll=\"" << state.poll << "\"" if state.poll > 0
+      html << "><header class=\"build-head\"><p class=\"build-owner\">" << escaped(owner) << "</p>"
+      html << "<div class=\"build-release\"><h1 class=\"build-name\">" << escaped(name) << "</h1><p class=\"build-tag\" data-build-tag>" << escaped(tag) << "</p></div></header>"
+      html << "<div class=\"build-sheet\"><div class=\"build-now\"><div role=\"status\"><h2 class=\"build-title\" data-build-title>" << escaped(state.title) << "</h2>"
+      html << "<p class=\"build-detail\" data-build-detail>" << escaped(state.detail) << "</p></div>"
+      html << "<pre class=\"build-reason\" tabindex=\"0\" role=\"region\" aria-label=\"Reason\">" << escaped(state.reason) << "</pre>" unless state.reason.empty?
+      html << "</div><ol class=\"build-steps\" aria-label=\"Build steps\">"
+      BUILD_STEPS.each_with_index do |entry, index|
+        step = state.step_state(index)
+        time = state.seconds[index]?
+        html << "<li class=\"build-step\" data-step=\"" << entry[0] << "\" data-state=\"" << step << "\"><span class=\"build-step-name\">" << entry[1] << "</span>"
+        html << "<span class=\"iyi-visually-hidden\" data-step-state>" << step << "</span>"
+        html << "<span class=\"build-step-time\" data-step-time" << (time ? " data-seconds=\"#{time}\"" : "") << ">" << (time ? clock(time) : "") << "</span></li>"
+      end
+      html << "</ol><div class=\"build-more\">"
+      if state.poll > 0
+        html << "<p class=\"build-note\" data-build-note hidden>This page follows the build and opens the docs when they are ready.</p>"
+        html << "<noscript><p class=\"build-note\">This page reloads itself until the docs are ready.</p></noscript>"
+      end
+      html << "<p class=\"build-links\">"
+      html << "<a class=\"iyi-button iyi-button--brand\" href=\"" << escaped(target_path(target)) << "\">Check again</a>" if state.failure == "no_releases" || state.failure == "version_not_found"
+      if !target.tag.empty? && (state.failure == "version_not_found" || state.failure == "outside_window")
+        html << "<a class=\"iyi-button iyi-button--ghost\" href=\"" << escaped("/" + target.module_name) << "\">View the latest release</a>"
+      end
+      if parts.size > 2 && parts[0] == "github.com" && state.failure != "not_found"
+        html << "<a class=\"iyi-button iyi-button--ghost\" href=\"https://" << escaped(parts[0, 3].join("/")) << "\">View source</a>"
+      end
+      html << "</p></div></div></section>"
+    end
   end
 
   # The standard library index on its own page and on the home, browse and
@@ -1165,6 +1327,9 @@ pub class DocsRenderer
       return error_page(path, format, "Version not found", "A version is required.", 404) if tag.empty?
       rest = parts.size > 1 ? "/" + parts[1] : ""
     end
+    if string(found, "kind") == "application"
+      return error_page(path, format, "Application", APPLICATION, 404)
+    end
     if versions.empty?
       return error_page(path, format, "Version not found", "This module has no version #{tag}.", 404) unless tag.empty?
       return error_page(path, format, "No documentation yet", "This module has no releases.", 200)
@@ -1178,9 +1343,9 @@ pub class DocsRenderer
     key = string(docs, "exports")
     state = string(docs, "status")
     if state == "failed"
-      reason = string(docs, "reason")
-      reason = "The compiler could not build this version." if reason.empty?
-      return error_page(path, format, "Documentation could not be built", reason, 200)
+      failure = DocsRequestState.build_failed(string(version, "tag"), string(docs, "reason"))
+      sheet = build_state_html(DocsTarget.new(package, tag, ""), failure)
+      return error_page(path, format, failure.title, failure.reason, 200, sheet, package.split('/').last + ": " + failure.title)
     elsif state == "empty"
       reason = string(docs, "reason")
       reason = "The compiler export contains no documentation for this version." if reason.empty?
@@ -1215,7 +1380,7 @@ pub class DocsRenderer
     respond(package + " versions", path, format, html, markdown, pack, false, 200, "", "/packages")
   end
 
-  private def error_page(path : String, format : String, title : String, detail : String, status : Int32) : DocsPage
+  private def error_page(path : String, format : String, title : String, detail : String, status : Int32, sheet : String = "", page_title : String = title) : DocsPage
     if format == "json"
       body = JSON.build do |json|
         json.object do
@@ -1226,8 +1391,8 @@ pub class DocsRenderer
       return DocsPage.new(status == 200 ? 404 : status, "application/json; charset=utf-8", body)
     end
     heading = title_block("documentation", title)
-    html = "<section class=\"docs-page build-state\">#{heading}<p class=\"build-state-copy\">#{escaped(detail)}</p></section>"
-    respond(title, path, format, html, "# #{markdown_text(title)}\n\n#{markdown_text(detail)}\n", @catalog, false, status)
+    html = sheet.empty? ? "<section class=\"docs-page\">#{heading}<p class=\"docs-summary\">#{escaped(detail)}</p></section>" : sheet
+    respond(page_title, path, format, html, "# #{markdown_text(title)}\n\n#{markdown_text(detail)}\n", @catalog, false, status)
   end
 
   private def content_page(path : String, format : String, package : String, tag : String, base : String, exp : Any, versions : Array(Any), inner : String, pack : Any?, record : Any?, scope_module : String = "") : DocsPage

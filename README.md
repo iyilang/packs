@@ -107,6 +107,31 @@ sentinel, rather than a claimed build time. Use the same value to reproduce a
 generation. Compiler output, compiler bytes, target, catalog source,
 standard-library content or group changes produce a different generation.
 
+
+## Docs built on the first visit
+
+With `DATABASE_URL` set to the pipeline database, `docs.iyi` builds a
+module's docs the first time anyone opens them. A path under `github.com/`
+whose latest or named release has no finished docs in the published index is
+recorded in `docs_requests`, and the visitor gets a page that follows the
+build to the docs. Applications, hidden modules and repositories that are not
+iyi modules get the reason instead. A module with no release, or without the
+tag asked for, is checked on GitHub again after 2 minutes; other refusals hold
+for a day.
+
+The page polls `GET /<module>[@<tag>]/-/status.json`:
+
+| Field | Meaning |
+|---|---|
+| `stage` | `checking`, `queued`, `building`, `publishing`, `ready`, `failed` or `unavailable` |
+| `title`, `detail`, `reason` | what the page says, and the compiler's output when a build failed |
+| `tag` | the release being built, once GitHub has been asked |
+| `position` | the place in line, or null |
+| `elapsed` | seconds in the current step, or null |
+| `steps` | `id`, `label`, `state` (`done`, `current`, `failed`, `waiting`) and `seconds` of each step |
+| `poll` | seconds to wait before asking again, 0 when the answer is final |
+| `ready`, `url` | whether the docs are published, and their path |
+
 ## Hosted builder
 
 `docker/docs-pipeline.Dockerfile` builds the image used by the hosted builder

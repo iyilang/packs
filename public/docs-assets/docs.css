@@ -17,7 +17,6 @@ code,kbd{font-family:var(--font-mono);font-size:.92em}
 main.has-shell{max-width:none;width:100%;margin:0;padding:0}
 
 .docs-container :is(p,li,dd,dt,td,th,h1,h2,h3,h4,figcaption,summary){overflow-wrap:anywhere}
-.build-state-reason,.build-state-error pre{overflow-wrap:anywhere}
 .docs-shell{display:grid;grid-template-columns:var(--docs-rail) minmax(0,1fr);align-items:stretch;width:100%;margin:0}
 .docs-shell>*{min-width:0}
 
@@ -115,16 +114,6 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 .readme-content hr{border:0;border-top:var(--hair) solid var(--hairline);margin:24px 0}
 
 
-.build-state-status{display:flex;align-items:center;gap:10px;margin:0 0 6px}
-.build-status-badge{display:inline-flex;align-items:center;gap:6px;font:500 12px var(--font-mono);border-radius:6px;padding:4px 9px;border:var(--hair) solid var(--hairline)}
-.build-status-failed{color:var(--brand-deep);background:var(--brand-soft);border-color:var(--brand)}
-.build-state-copy{margin:16px 0 0;font-size:var(--step-1);line-height:1.5;color:var(--graphite);max-width:var(--measure)}
-.build-state-reason{white-space:pre-wrap;background:var(--code);border:var(--hair) solid var(--hairline);border-radius:var(--radius);color:var(--ink);padding:14px 16px;font-size:14px;margin:16px 0 0}
-.build-state-meta{margin:12px 0 0;font-size:14px;color:var(--mute);max-width:var(--measure)}
-.build-state-error{margin:18px 0 0}
-.build-state-error summary{cursor:pointer;font-size:14px;color:var(--brand-deep);min-height:var(--tap)}
-.build-state-error pre{white-space:pre-wrap;background:var(--code);border-radius:var(--radius);padding:12px 14px;font-size:13px;color:var(--ink)}
-.build-state p a{text-decoration:underline}
 .error-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
 
 
@@ -280,3 +269,42 @@ a.docs-external{text-decoration:underline dashed;text-underline-offset:3px}
 .packages-empty a,.search-empty a{color:var(--brand-deep);text-decoration:underline;text-underline-offset:3px}
 @media (min-width:62rem){.std-index{grid-template-columns:15rem minmax(0,1fr);gap:52px;align-items:start}.std-index-nav{position:sticky;top:20px;max-height:calc(100vh - 40px);overflow-y:auto;padding-bottom:0;border-bottom:0}.std-index-groups{columns:1}}
 @media (max-width:40rem){.empty-state{padding:22px}.std-index-groups{column-gap:10px}.std-index-link{font-size:13.5px;padding-left:9px}}
+
+/* A build being followed. The steps hang on one stem, each marked by a dot,
+   and every time on the sheet is a figure the build recorded. */
+.build{padding:clamp(36px,5vw,72px) 0 clamp(40px,6vw,88px)}
+.build-head{padding-bottom:clamp(24px,3vw,40px);border-bottom:var(--hair) solid var(--hairline)}
+.build-owner{margin:0 0 6px;font:500 15px/1.5 var(--font-mono);color:var(--mute)}
+.build-name{margin:0;font-weight:750;font-stretch:106%;font-size:var(--step-5);letter-spacing:-.04em;line-height:1.04;color:var(--ink)}
+.build-release{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px}
+.build-tag{margin:0;font:500 clamp(17px,1.8vw,25px)/1.2 var(--font-mono);letter-spacing:-.02em;color:var(--mute)}
+.build-sheet{display:grid;grid-template:"now steps" auto "more steps" 1fr/minmax(0,1fr) minmax(0,30rem);column-gap:clamp(40px,7vw,120px);align-items:start;padding-top:clamp(28px,3.4vw,48px)}
+.build-now{grid-area:now;min-width:0}
+.build-more{grid-area:more;min-width:0}
+.build-title{margin:0;font-weight:750;font-stretch:108%;font-size:var(--step-3);letter-spacing:-.035em;line-height:1.08;text-wrap:balance}
+.build-detail{margin:16px 0 0;max-width:52ch;font-size:18px;line-height:1.55;color:var(--graphite)}
+.build-detail:empty{display:none}
+.build-reason{margin:20px 0 0;padding:16px 18px;max-height:26rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.65 var(--font-mono);color:var(--ink);background:var(--code);border:var(--hair) solid var(--hairline);border-radius:var(--radius)}
+.build-reason:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.build-note{margin:14px 0 0;max-width:52ch;font-size:15px;color:var(--mute)}
+.build-links{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 0}
+.build-steps{grid-area:steps;list-style:none;margin:0;padding:0}
+.build-step{position:relative;display:flex;align-items:flex-start;justify-content:space-between;gap:20px;min-height:64px;padding:0 0 0 38px;font-size:18px;line-height:28px;color:var(--mute)}
+.build-step:last-child{min-height:28px}
+.build-step::before{content:"";position:absolute;left:5px;top:7px;width:14px;height:14px;border:2px solid var(--boundary);border-radius:50%;background:var(--paper)}
+.build-step:not(:last-child)::after{content:"";position:absolute;left:11px;top:25px;bottom:-3px;width:2px;background:var(--hairline)}
+.build-step-time{font:500 15px/28px var(--font-mono);font-variant-numeric:tabular-nums;color:var(--graphite)}
+.build-step[data-state=done]{color:var(--ink)}
+.build-step[data-state=done]::before{border-color:var(--ink);background:var(--ink)}
+.build-step[data-state=done]::after{background:var(--ink)}
+.build-step[data-state=current],.build-step[data-state=failed]{min-height:84px;font-weight:700;font-size:22px;color:var(--ink)}
+.build-step[data-state=current]::before{left:2px;top:4px;width:20px;height:20px;border:0;background:var(--brand);animation:build-beat 1.6s ease-in-out infinite}
+.build-step[data-state=current]::after,.build-step[data-state=failed]::after{top:31px}
+.build-step[data-state=current] .build-step-time{font-size:34px;letter-spacing:-.04em;color:var(--ink)}
+.build-step[data-state=failed]::before{left:2px;top:4px;width:20px;height:20px;border:0;border-radius:0;background:var(--brand-deep);clip-path:polygon(18% 0,50% 32%,82% 0,100% 18%,68% 50%,100% 82%,82% 100%,50% 68%,18% 100%,0 82%,32% 50%,0 18%)}
+.build-step[data-state=done]:last-child{font-weight:700;font-size:22px}
+.build-step[data-state=done]:last-child::before{left:2px;top:4px;width:20px;height:20px;border-color:var(--ok);background:var(--ok)}
+@keyframes build-beat{50%{transform:scale(.62)}}
+@media (max-width:60rem){.build-sheet{grid-template:"now" auto "steps" auto "more" auto/minmax(0,1fr)}.build-steps{margin-top:32px}.build-more{margin-top:22px}}
+@media (max-width:40rem){.build-detail{font-size:17px}.build-step{min-height:52px;font-size:17px}.build-step[data-state=current],.build-step[data-state=failed]{min-height:72px;font-size:20px}.build-step[data-state=current] .build-step-time{font-size:28px}}
+@media (prefers-reduced-motion:reduce){.build-step[data-state=current]::before{animation:none}}
