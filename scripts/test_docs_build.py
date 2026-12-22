@@ -196,13 +196,13 @@ class BuildTest(unittest.TestCase):
                 builder.build(IMAGE, "github.com/o/p", "v1.0.2", COMMIT, "p", "0.22.0", self.lines, self.root / "missing")
         self.assertFalse((self.root / "missing").exists())
 
-    def test_large_candidate_set_does_not_launch_checks(self):
+    def test_more_imports_than_the_limit_still_publish_docs(self):
         self.lines.write_text("#!/usr/bin/env python3\nimport json\nprint(json.dumps({'imports':[{'kind':'module','module':'p','line':'import p::{T%d}' % i} for i in range(129)]}))\n")
         with mock.patch.object(builder.docs_sandbox, "run", side_effect=self.fake_run) as sandbox:
             result = builder.build(IMAGE, "github.com/o/p", "v1.0.0", COMMIT, "p", "0.22.0", self.lines, self.root / "many")
-        self.assertEqual(result["docs"]["kind"], "budget")
-        self.assertEqual([call.args[2] for call in sandbox.call_args_list], ["fetch", "doc"])
-
+        self.assertEqual(result["docs"]["status"], "built")
+        self.assertEqual(len(result["imports"]), 128)
+        self.assertEqual([call.args[2] for call in sandbox.call_args_list].count("check"), 128)
 
     def test_repeated_candidates_count_once(self):
         # iyilang/db lists 70 candidates for 64 distinct imports; only the distinct ones are checked and kept.
