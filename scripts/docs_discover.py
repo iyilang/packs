@@ -24,7 +24,7 @@ MAX_REF_BYTES = 16 * 1024 * 1024
 MAX_TAGS = 50000
 MAX_SELECTED_PER_MODULE = 8
 MAX_SELECTED_PER_PLAN = 10000
-# Import lines one release may have type-checked; iyilang/db alone has 64.
+# Import lines type-checked per release; the rest are published unchecked.
 MAX_IMPORTS = 128
 
 

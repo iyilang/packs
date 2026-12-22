@@ -382,9 +382,9 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
             export_path.write_bytes(raw)
             line_env = {"PATH": os.defpath, "HOME": str(work), "DOCS_EXPORT": str(export_path),
                         "DOCS_PACKAGE": record["mod"]["module"], "DOCS_VERSION": tag, "DOCS_ALIAS": alias}
-            candidates = unique_candidates(helper_output(lines_command, line_env))
-            if len(candidates) > MAX_IMPORTS:
-                raise BudgetExceeded("tag exceeds the import-check limit")
+            # Only so many lines are compiled per release. A package with more still gets its
+            # docs; the page labels the rest "Not checked".
+            candidates = unique_candidates(helper_output(lines_command, line_env))[:MAX_IMPORTS]
             checks = {}
             for candidate in candidates:
                 check_deadline()
@@ -398,8 +398,6 @@ def build(image, module, tag, commit, alias, compiler, lines_command, output, *,
                         not isinstance(name, str) or len(name) > MAX_IMPORT_LINE):
                     raise Rejected("invalid generated import line")
                 if line not in checks:
-                    if len(checks) >= MAX_IMPORTS:
-                        raise BudgetExceeded("tag exceeds the import-check limit")
                     check_file = input_dir / "consumer" / "docs-check.iyi"
                     check_file.write_text(line + "\n")
                     check_file.chmod(0o644)
