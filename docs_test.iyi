@@ -113,6 +113,8 @@ assert renderer.page("/search/-/index.md", "Direction").body.includes?("miyrate/
 failed = renderer.page("/github.com/iyilang/miyrate@v0.1.0")
 assert failed.body.includes?("Documentation could not be built")
 assert failed.body.includes?("uninitialized Pool")
+assert failed.body.includes?("data-step=\"building\" data-state=\"failed\"") && !failed.body.includes?("data-build=")
+assert failed.body.includes?("/github.com/iyilang/miyrate@v0.1.0/-/index.md")
 failed_json = renderer.page("/github.com/iyilang/miyrate@v0.1.0/-/exports.json")
 assert failed_json.status == 404
 assert JSON.parse(failed_json.body)["error"].as_s == "Documentation could not be built"
@@ -137,6 +139,9 @@ assert renamed.page("/github.com/example/current").body.includes?("iyi get githu
 assert renamed.page("/github.com/example/no-release").status == 200
 assert renamed.page("/github.com/example/no-release@v1.0.0").status == 404
 assert renamed.page("/github.com/example/queued").status == 503
+# With no request database the page can only report the release is missing;
+# with one, the same path is a build to request (docs_requests_test.iyi).
+assert !renamed.missing_target("/github.com/example/no-release").nil?
 
 hostile_catalog = JSON.parse(%({"modules":[],"std":{"modules":[{"module":"std/x"},{"module":"std/missing"}],"exports":{"std/x":"x"}}}))
 hostile_exports = JSON.parse(%({"x":{"package":"std","modules":[{"module":"std/x","types":[{"name":"X","kind":"class","visibility":"pub","doc":"[click](javascript:alert(1)) <script>alert(1)</script>"},{"name":"Secret","kind":"struct","visibility":"private"}],"functions":[]}]}}))

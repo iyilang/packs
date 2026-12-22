@@ -6,7 +6,7 @@ import web/iyi_web/config::{config}
 import web/iyi_web/dsl::*
 import web/iyi_web/router::{Router}
 import src/chrome::{Chrome}
-import src/docs_renderer::{DocsRenderer, DocsRequestState, parse_docs_target}
+import src/docs_renderer::{DocsRenderer, parse_docs_target, docs_status_target}
 import src/docs_requests::{DocsRequestClient}
 import src/docs_store::{DocsStore, DocsStoreError, DocsMetadataCache}
 
@@ -93,8 +93,18 @@ router.get "/*path" do |env|
   else
     path = "/" + (env.params.url["path"]? || "")
     query = env.params.query["q"]? || ""
+    status_target = docs_status_target(path)
     search = path == "/search" || path == "/search/-/index.md" || path == "/search/-/exports.json"
-    if search && query.bytesize > SEARCH_MAX_QUERY_BYTES
+    if status_target
+      # The page polls this. Asking is a request like visiting is, so a reader
+      # of the endpoint alone also gets the build started.
+      renderer = DocsRenderer.new(metadata.index, metadata.exports)
+      state = renderer.published_state(status_target) || requests.request_state(status_target)
+      env.response.status_code = state.status == 429 || state.status == 503 ? state.status : 200
+      env.response.headers["Cache-Control"] = "no-store"
+      env.response.headers["Retry-After"] = state.retry_after.to_s if state.retry_after > 0
+      env.text(renderer.build_status_json(status_target, state), content_type: "application/json; charset=utf-8")
+    elsif search && query.bytesize > SEARCH_MAX_QUERY_BYTES
       env.response.status_code = 400
       env.text("Search query is too long.")
     else
@@ -124,23 +134,27 @@ router.get "/*path" do |env|
         repo_and_tag = parts.size > 3 ? parts[3].split('@', 2) : [] of String
         repo = repo_and_tag.empty? ? "" : repo_and_tag[0]
         wrong_case = parts.size > 3 && parts[1].downcase == "github.com" && (parts[1] != "github.com" || owner != owner.downcase || repo != repo.downcase)
+        lower : String? = nil
         if page.status == 404 && wrong_case
           parts[1] = "github.com"
           parts[2] = owner.downcase
           parts[3] = repo.downcase + (repo_and_tag.size == 2 ? "@" + repo_and_tag[1] : "")
           lower_path = parts.join("/")
-          lower = parse_docs_target(lower_path)
-          if lower
-            page = renderer.build_state_page(lower, DocsRequestState.new(404, 0, "Use a lowercase path", "GitHub module paths use lowercase. Try #{lower_path}."))
-          end
-        elsif page.status == 404 && target && !request_database_url.empty?
+          lower = lower_path if parse_docs_target(lower_path)
+        elsif target && !request_database_url.empty?
           state = requests.request_state(target)
-          page = renderer.build_state_page(target, state)
+          page = renderer.build_state_page(target, state, path)
           env.response.headers["Retry-After"] = state.retry_after.to_s if state.retry_after > 0
         end
-        env.response.status_code = page.status
-        env.response.headers.delete("X-Robots-Tag") if canonical_request && page.indexable
-        env.text(page.body, content_type: page.content_type)
+        if lower
+          # GitHub shows names in the case their owner typed; a module path is
+          # lowercase, so the address copied from there still finds the docs.
+          env.redirect(URI.encode_path(lower).gsub("%40", "@"), 301)
+        else
+          env.response.status_code = page.status
+          env.response.headers.delete("X-Robots-Tag") if canonical_request && page.indexable
+          env.text(page.body, content_type: page.content_type)
+        end
       end
     end
   end
