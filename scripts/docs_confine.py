@@ -24,7 +24,7 @@ MAX_SCRATCH = 768 * 1024 * 1024
 MAX_ENTRIES = 100000
 # RSS counts shared pages once per process, deliberately conservative. This
 # leaves room below the 4 GiB instance for scratch, the supervisor and bursts.
-MAX_PHASE_RSS = 1024 * 1024 * 1024
+MAX_PHASE_RSS = 2 * 1024 * 1024 * 1024
 MAX_PHASE_TASKS = 64
 MAX_PHASE_CPU_SECONDS = 300
 # The import helper reads an export of a few hundred KiB and uses a few MiB of
