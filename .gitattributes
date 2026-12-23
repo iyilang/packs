@@ -1,1 +1,5 @@
 public/chrome/** -text
+
+# GitHub has no iyi language yet (github-linguist/linguist#8424), so read .iyi
+# as Crystal, whose grammar it shares. Drop this once Linguist knows iyi.
+*.iyi linguist-language=Crystal
